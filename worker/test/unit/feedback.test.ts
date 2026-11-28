@@ -4,6 +4,7 @@ import {
   isFeedbackId,
   listServedLog,
   parseAgentSide,
+  parseAgentTitle,
   parseFeedbackInput,
   threadAgentState,
   titleOf,
@@ -136,4 +137,14 @@ test("the runner says an agent asks with a boolean, kept only when true", () => 
   assert.equal("asks" in parseAgentSide({ ...side, asks: false }, 7)!, false);
   assert.equal("asks" in parseAgentSide(side, 7)!, false, "a runner before questions");
   assert.equal(parseAgentSide({ ...side, asks: "yes" }, 7), null);
+});
+
+test("an optional runner-supplied title is normalized and validated", () => {
+  assert.equal(parseAgentTitle({}), undefined);
+  assert.equal(parseAgentTitle({ title: null }), undefined);
+  assert.equal(parseAgentTitle({ title: "  Bigger sync\n  button tap target  " }), "Bigger sync button tap target");
+  assert.equal(parseAgentTitle({ title: "   " }), null);
+  assert.equal(parseAgentTitle({ title: 42 }), null);
+  assert.equal(parseAgentTitle({ title: "x".repeat(141) }), null);
+  assert.equal(parseAgentTitle({ title: "x".repeat(140) }), "x".repeat(140));
 });

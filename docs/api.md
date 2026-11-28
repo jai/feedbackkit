@@ -10,7 +10,7 @@ App routes, on the app's backend with the app's own auth:
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /feedback` | | `{threads: [{id, title, createdAt, thread}], builderOnline, notice?}`, newest first |
+| `GET /feedback` | | `{threads: [{id, title, createdAt, initialMessage?, thread}], builderOnline, notice?}`, newest first |
 | `POST /feedback` | `{text, build?, images?, client_ref?}` | the new chat |
 | `GET /feedback/{id}` | | the chat; `404` none |
 | `POST /feedback/{id}` | as above | the chat, with the message added |

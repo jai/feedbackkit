@@ -25,6 +25,7 @@ import {
   keepRef,
   listServedLog,
   parseAgentSide,
+  parseAgentTitle,
   parseFeedbackInput,
   pendingWork,
   runnerAgent,
@@ -466,14 +467,15 @@ async function runnerRoute(
     );
   }
   const agent = parseAgentSide(body, now);
-  if (!agent) {
+  const title = parseAgentTitle(body);
+  if (!agent || title === null) {
     return Response.json({ error: "not an agent side" }, { status: 400 });
   }
   const before = await chatSide(sender.store, chat);
-  const status = await runnerAgent(sender.store, chat, agent);
+  const status = await runnerAgent(sender.store, chat, agent, title);
   if (status === 200) {
     await chatChanged(env, chat);
-    const push = before ? agentPush(sender.app, chat, before.title, before.agent, agent) : null;
+    const push = before ? agentPush(sender.app, chat, title ?? before.title, before.agent, agent) : null;
     if (push) {
       await later(pushTo(env, sender, push));
     }

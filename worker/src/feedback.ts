@@ -51,6 +51,8 @@ export interface FeedbackThread {
   id: string;
   title: string;
   createdAt: string;
+  /** The sender's full initial message text, for the row's expandable preview; omitted when empty. */
+  initialMessage?: string;
   /** The chat's coding thread, once the runner has found it; issue chats have none. */
   thread?: AgentSide["thread"];
   /** Where an agent chat stands, for its row: issue chats have none. */
@@ -396,6 +398,8 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
   const { results } = await store.db
     .prepare(
       "SELECT id, title, created_at, thread_host, thread_id, agent," +
+        " (SELECT text FROM messages WHERE chat = chats.id AND (status IS NULL OR status != 'removed')" +
+        " ORDER BY first DESC, at ASC, id ASC LIMIT 1) AS initial_message," +
         // A message that failed waits for nothing: it never makes the row Queued.
         " (SELECT max(at) FROM messages WHERE chat = chats.id AND (status IS NULL OR status NOT IN ('removed', 'failed')))" +
         " AS last_sent_at," +
@@ -404,13 +408,24 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
         " FROM chats WHERE app = ? AND login = ? AND kind = ? ORDER BY created_at DESC",
     )
     .bind(store.app, store.login, kind)
-    .all<ChatRow & { last_sent_at: number | null; waiting: number; last_agent_at: string | null }>();
-  return results.map((row) => ({
-    id: row.id,
-    title: row.title,
-    createdAt: new Date(row.created_at).toISOString(),
-    ...(kind === "agent" ? agentRow(row) : {}),
-  }));
+    .all<
+      ChatRow & {
+        initial_message: string | null;
+        last_sent_at: number | null;
+        waiting: number;
+        last_agent_at: string | null;
+      }
+    >();
+  return results.map((row) => {
+    const initialMessage = row.initial_message?.trim() ?? "";
+    return {
+      id: row.id,
+      title: row.title,
+      createdAt: new Date(row.created_at).toISOString(),
+      ...(initialMessage ? { initialMessage } : {}),
+      ...(kind === "agent" ? agentRow(row) : {}),
+    };
+  });
 }
 
 function agentRow(
@@ -999,6 +1014,22 @@ export async function runnerResult(
   return done.meta.changes ? 200 : 409;
 }
 
+/**
+ * An optional concise description/title from the runner (`POST /runner/agent`): `undefined` when omitted or null,
+ * normalized single-line text up to 140 characters when valid, or `null` when invalid.
+ */
+export function parseAgentTitle(body: unknown): string | undefined | null {
+  const { title } = (body ?? {}) as Record<string, unknown>;
+  if (title === undefined || title === null) {
+    return undefined;
+  }
+  if (typeof title !== "string") {
+    return null;
+  }
+  const normalized = title.replace(/\s+/g, " ").trim();
+  return normalized.length > 0 && normalized.length <= 140 ? normalized : null;
+}
+
 /** The runner's look at the agent: its messages so far, whether it is working, and where it runs. */
 export function parseAgentSide(body: unknown, now: number): AgentSide | null {
   const { messages, isWorking, activity, thread, shipped, ended, asks } = (body ?? {}) as Record<string, unknown>;
@@ -1118,7 +1149,12 @@ export async function deleteChat(store: FeedbackStore, chat: string): Promise<st
   return results.map((row) => row.r2_key);
 }
 
-export async function runnerAgent(store: FeedbackStore, chat: string, agent: AgentSide): Promise<404 | 200> {
+export async function runnerAgent(
+  store: FeedbackStore,
+  chat: string,
+  agent: AgentSide,
+  title?: string,
+): Promise<404 | 200> {
   const before = await chatSide(store, chat);
   if (!before) {
     return 404;
@@ -1158,11 +1194,32 @@ export async function runnerAgent(store: FeedbackStore, chat: string, agent: Age
     );
   }
   writes.push(
-    store.db
-      .prepare(
-        "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
-      )
-      .bind(JSON.stringify(agent), agent.thread?.host ?? null, agent.thread?.id ?? null, chat, store.app, store.login),
+    title !== undefined
+      ? store.db
+          .prepare(
+            "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ?, title = ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
+          )
+          .bind(
+            JSON.stringify(agent),
+            agent.thread?.host ?? null,
+            agent.thread?.id ?? null,
+            title,
+            chat,
+            store.app,
+            store.login,
+          )
+      : store.db
+          .prepare(
+            "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
+          )
+          .bind(
+            JSON.stringify(agent),
+            agent.thread?.host ?? null,
+            agent.thread?.id ?? null,
+            chat,
+            store.app,
+            store.login,
+          ),
   );
   await store.db.batch(writes);
   return 200;

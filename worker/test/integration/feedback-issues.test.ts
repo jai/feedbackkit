@@ -65,10 +65,13 @@ test("new feedback opens a public issue naming its sender, with its screenshots"
     opened[0].body,
     new RegExp(`!\\[Screenshot 1\\]\\(https://worker.example/feedback/images/${images[0]}\\)`),
   );
+  const listed = await issueThreads(context.store);
   assert.deepEqual(
-    (await issueThreads(context.store)).map((thread) => thread.id),
+    listed.map((thread) => thread.id),
     [id],
   );
+  assert.equal(listed[0].title, "The diff font is too small");
+  assert.equal(listed[0].initialMessage, "The diff font is too small\nOn an iPad");
 });
 
 test("a reply comments on the issue, and others' replies on GitHub show in the chat once", async () => {

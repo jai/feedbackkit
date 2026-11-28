@@ -5,6 +5,7 @@ import { test } from "node:test";
 import {
   addFeedback,
   builderStatusOf,
+  changePending,
   feedbackChat,
   feedbackList,
   type FeedbackStore,
@@ -283,4 +284,46 @@ test("a question the agent asks shows as needs you until the sender answers or t
   await runnerAgent(store, chat, parseAgentSide(working, 13_000)!);
   assert.deepEqual(await row(14_000), { state: "working", activity: "Building" });
   assert.ok((await chatSeq()) > asked, "taking a question back is a change");
+});
+
+test("the list returns each chat's title and full initial message, and runner updates keep the initial message", async () => {
+  const store = memoryStore();
+  const initialText =
+    "Make the sync button bigger on the toolbar.\n\n" +
+    "Right now I keep missing it one-handed and tapping the filter icon next to it by mistake.";
+  const chat = (await addFeedback(store, null, parseFeedbackInput({ text: initialText })!, 1_000))!;
+  const screenshotOnly = (await addFeedback(
+    store,
+    null,
+    parseFeedbackInput({ text: "", images: [{ media_type: "image/png", data: PNG }] })!,
+    2_000,
+  ))!;
+
+  // Follow-up message must never overwrite initialMessage.
+  await addFeedback(store, chat, parseFeedbackInput({ text: "Also add extra spacing." })!, 3_000);
+
+  const listed = (await feedbackList(store, 4_000)).threads;
+  const textRow = listed.find((t) => t.id === chat)!;
+  const imageRow = listed.find((t) => t.id === screenshotOnly)!;
+  assert.equal(textRow.title, "Make the sync button bigger on the toolbar.");
+  assert.equal(textRow.initialMessage, initialText);
+  assert.equal(imageRow.title, "Screenshot");
+  assert.equal("initialMessage" in imageRow, false, "screenshot-only feedback omits initialMessage");
+
+  // Runner sets a concise description/title when the worker starts; initialMessage stays verbatim.
+  const side = parseAgentSide({ messages: [], isWorking: true, activity: "Planning" }, 5_000)!;
+  assert.equal(await runnerAgent(store, chat, side, "Increase toolbar sync button size"), 200);
+  const updated = (await feedbackList(store, 6_000)).threads.find((t) => t.id === chat)!;
+  assert.equal(updated.title, "Increase toolbar sync button size");
+  assert.equal(updated.initialMessage, initialText);
+
+  // Editing a pending first message updates initialMessage in the list.
+  const [first] = await runnerPoll(store, true, 7_000);
+  assert.equal(first.chat, chat);
+  assert.equal(
+    await changePending(store, chat, first.message, { text: "Updated initial request\nWith details." }),
+    true,
+  );
+  const edited = (await feedbackList(store, 8_000)).threads.find((t) => t.id === chat)!;
+  assert.equal(edited.initialMessage, "Updated initial request\nWith details.");
 });
