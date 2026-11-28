@@ -338,50 +338,15 @@ private struct FeedbackListView: View {
         route: FeedbackRoute, title: String, date: Date?, isSelected: Bool, thread: FeedbackThread? = nil,
         custom: AnyView? = nil
     ) -> some View {
-        if isStacked {
-            NavigationLink(value: route) {
-                rowLabel(title: title, date: date, isSelected: false, thread: thread, custom: custom)
+        FeedbackThreadRow(
+            route: route, title: title, date: date, isStacked: isStacked, isSelected: isSelected,
+            thread: thread, custom: custom,
+            isExpanded: thread.map { model.isExpanded($0.id) } ?? false,
+            open: { open(route) },
+            toggleExpanded: {
+                guard let id = thread?.id else { return }
+                withAnimation(ChatMotion.fold) { model.toggleExpanded(id) }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("feedback-thread")
-        } else {
-            Button { open(route) } label: {
-                rowLabel(title: title, date: date, isSelected: isSelected, thread: thread, custom: custom)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("feedback-thread")
-        }
-    }
-
-    private func rowLabel(
-        title: String, date: Date?, isSelected: Bool, thread: FeedbackThread?, custom: AnyView?
-    ) -> some View {
-        Group {
-            if let custom {
-                custom
-            } else {
-                ChatThreadRow(title: title) {
-                    HStack(spacing: ChatSpace.sm) {
-                        if let thread {
-                            FeedbackRowStatus(thread: thread)
-                        }
-                        if let date {
-                            Text(ThreadTimeFormat().age(date, now: .now))
-                                .chatTextStyle(.meta)
-                                .monospacedDigit()
-                                .foregroundStyle(theme.inkQuiet)
-                        }
-                    }
-                } chips: {
-                    if let shipped = thread?.shipped {
-                        FeedbackShippedChips(shipped: shipped)
-                    }
-                }
-                // Greyed out: a reply can't reach its agent any more.
-                .environment(\.chatTheme, thread?.ended == true ? theme.readOnly : theme)
-            }
-        }
-        .rowGround(isSelected: isSelected && !isStacked)
-        .contentShape(.rect)
+        )
     }
 }

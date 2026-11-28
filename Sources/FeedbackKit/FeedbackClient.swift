@@ -14,17 +14,32 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     public let shipped: FeedbackShipped?
     /// The runner tidied its agent's chat away, so a reply can't reach it: the row shows it read-only.
     public let ended: Bool
+    /// The sender's full initial message text, for the row's expandable preview; nil from older Workers or media-only chats.
+    public let initialMessage: String?
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
         shipped: FeedbackShipped? = nil
     ) {
-        self.init(id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped, ended: false)
+        self.init(
+            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
+            ended: false, initialMessage: nil
+        )
     }
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread?, agent: FeedbackThreadAgent?,
         shipped: FeedbackShipped?, ended: Bool
+    ) {
+        self.init(
+            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
+            ended: ended, initialMessage: nil
+        )
+    }
+
+    public init(
+        id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
+        shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String?
     ) {
         self.id = id
         self.title = title
@@ -33,9 +48,10 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         self.agent = agent
         self.shipped = shipped
         self.ended = ended
+        self.initialMessage = FeedbackInitialMessage.normalized(initialMessage)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, title, createdAt, thread, agent, shipped, ended }
+    private enum CodingKeys: String, CodingKey { case id, title, createdAt, thread, agent, shipped, ended, initialMessage }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -46,6 +62,7 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         agent = try? container.decodeIfPresent(FeedbackThreadAgent.self, forKey: .agent)
         shipped = FeedbackShipped.decodeLenient(container, forKey: .shipped)
         ended = (try? container.decodeIfPresent(Bool.self, forKey: .ended)) ?? false
+        initialMessage = FeedbackInitialMessage.normalized(try? container.decodeIfPresent(String.self, forKey: .initialMessage))
     }
 }
 
@@ -346,6 +363,7 @@ extension FeedbackThread: Encodable {
         try fields.encodeIfPresent(agent, forKey: .agent)
         try fields.encodeIfPresent(shipped, forKey: .shipped)
         try fields.encode(ended, forKey: .ended)
+        try fields.encodeIfPresent(initialMessage, forKey: .initialMessage)
     }
 }
 

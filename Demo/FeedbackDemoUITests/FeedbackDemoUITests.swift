@@ -176,6 +176,49 @@ final class FeedbackDemoUITests: XCTestCase {
         XCTAssertTrue(row("Add a search field to the notes list").waitForExistence(timeout: 5))
     }
 
+    func testInitialMessagePreviewExpandsAndCollapsesWithoutOpeningChat() throws {
+        for appearance in ["light", "dark"] {
+            app.terminate()
+            app.launchEnvironment["FEEDBACKKIT_DEMO_APPEARANCE"] = appearance
+            app.launch()
+
+            let longTitle = "Make the sync button bigger, it's hard to hit"
+            let shortPreview = app.staticTexts["Settings still shows a bright white background even when the system is in dark mode."].firstMatch
+            XCTAssertTrue(shortPreview.waitForExistence(timeout: 10), "\(appearance): short distinct initial message shows below title")
+
+            // Only the overflowing initial message row renders an expand toggle; short and duplicate rows do not.
+            let toggles = app.buttons.matching(identifier: "feedback-row-toggle")
+            XCTAssertTrue(toggles.firstMatch.waitForExistence(timeout: 5), "\(appearance): overflowing initial message shows toggle")
+            XCTAssertEqual(toggles.count, 1, "\(appearance): short initial message should not show an expand button")
+            let toggle = toggles.firstMatch
+            XCTAssertEqual(toggle.label, "Show more for \(longTitle)")
+
+            let preview = app.staticTexts.matching(identifier: "feedback-row-initial-message").firstMatch
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            let collapsedHeight = preview.frame.height
+            screenshot("initial-message-collapsed-\(appearance)")
+
+            // Expanding shows the full message inline without opening the conversation.
+            toggle.tap()
+            let showLess = app.buttons["Show less for \(longTitle)"].firstMatch
+            XCTAssertTrue(showLess.waitForExistence(timeout: 5), "\(appearance): toggle switches to Show less")
+            XCTAssertFalse(app.descendants(matching: .any)["feedback-working"].exists, "\(appearance): tapping Show more must not open the chat")
+            let expandedHeight = preview.frame.height
+            XCTAssertGreaterThan(expandedHeight, collapsedHeight + 20, "\(appearance): expanded preview must grow taller")
+            screenshot("initial-message-expanded-\(appearance)")
+
+            // Collapsing shrinks it back cleanly without opening the chat.
+            showLess.tap()
+            XCTAssertTrue(app.buttons["Show more for \(longTitle)"].firstMatch.waitForExistence(timeout: 5), "\(appearance): toggle switches back to Show more")
+            XCTAssertLessThan(preview.frame.height, expandedHeight - 20, "\(appearance): collapsed preview shrinks back")
+            XCTAssertFalse(app.descendants(matching: .any)["feedback-working"].exists)
+        }
+
+        // Tapping the row itself still opens the conversation as expected.
+        open("Make the sync button bigger, it's hard to hit")
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-working"].waitForExistence(timeout: 5))
+    }
+
     func testWorkerBadgeMatchesConnectionMode() {
         for (direct, label) in [("0", "Live"), ("1", "Direct")] {
             app.terminate()

@@ -68,6 +68,7 @@ struct FeedbackKeepTests {
         let json = #"""
         {"threads": [
           {"id": "sesn_1", "title": "Bigger clock", "createdAt": "2026-11-05T09:00:00Z", "ended": true,
+           "initialMessage": "Make the clock bigger on the lock screen.\n\nIt is hard to read from across the room.",
            "thread": {"host": "builder", "id": "codex:session-1"},
            "agent": {"state": "needs_you", "activity": "Asked which clock", "queued": true, "asks": true},
            "shipped": {"commits": [{"sha": "abc1234", "title": "fix: bigger clock",

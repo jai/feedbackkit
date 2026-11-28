@@ -111,6 +111,7 @@ public final class FeedbackRequestsModel {
 
     /// The chats archived on this device (#14): out of the list until unarchived. Nothing changes on the Worker.
     private(set) var archived: Set<String>
+    var expandedThreads: Set<String> = []
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let build: String?
     @ObservationIgnored private let now: @Sendable () -> Date
@@ -359,15 +360,13 @@ extension FeedbackRequestsModel {
         let sent = "\(chat.messages.count + 1)"
         chat.messages.append(.init(id: sent, role: "you", text: message.text, anchor: nil))
         let attached = message.images.count + (message.videos?.count ?? 0)
-        if attached > 0 {
-            chat.screenshots[sent] = attached
-        }
+        if attached > 0 { chat.screenshots[sent] = attached }
         chat.isWorking = true
         chat.activity = "Reading the app"
         chats[id] = chat
         if case .new(let started) = route, thread == nil {
             self.started[started] = id
-            list.threads.insert(FeedbackThread(id: id, title: message.text, createdAt: now().ISO8601Format()), at: 0)
+            list.threads.insert(FeedbackInitialMessage.sampleThread(id: id, text: message.text, createdAt: now().ISO8601Format()), at: 0)
         }
         Task {
             try? await wait(.seconds(3))

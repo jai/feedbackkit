@@ -10,7 +10,8 @@ extension DemoRole {
             threads: chats.map {
                 FeedbackThread(
                     id: $0.chat.id, title: $0.title, createdAt: $0.age.before(now),
-                    agent: self == .everyone ? nil : Self.agent(of: $0.chat), shipped: $0.chat.shipped
+                    agent: self == .everyone ? nil : Self.agent(of: $0.chat), shipped: $0.chat.shipped,
+                    initialMessage: $0.chat.messages.first?.text
                 )
             },
             builderOnline: true,
@@ -68,13 +69,14 @@ private struct SeedChat {
         }
     }
 
-    init(_ id: String, age: Age, messages: [(String, String)], isWorking: Bool = false, activity: String? = nil,
-         problem: String? = nil, costCents: Int? = nil, delivery: FeedbackMessageDelivery = .delivered,
-         screenshots: [String: Int] = [:], shipped: FeedbackShipped? = nil) {
+    init(_ id: String, title: String? = nil, age: Age, messages: [(String, String)], isWorking: Bool = false,
+         activity: String? = nil, problem: String? = nil, costCents: Int? = nil,
+         delivery: FeedbackMessageDelivery = .delivered, screenshots: [String: Int] = [:],
+         shipped: FeedbackShipped? = nil) {
         let messages = messages.enumerated().map { index, message in
             FeedbackChat.Message(id: "m\(index + 1)", role: message.0, text: message.1)
         }
-        title = messages.first?.text ?? id
+        self.title = title ?? messages.first?.text ?? id
         self.age = age
         chat = FeedbackChat(
             id: id, messages: messages, isWorking: isWorking, activity: activity, problem: problem,
@@ -84,21 +86,28 @@ private struct SeedChat {
         )
     }
 
-    /// Owner: the agent is on it now.
+    /// Owner: the agent is on it now. Multi-paragraph initial request demonstrates preview truncation and inline expand.
     static let working = SeedChat(
-        "demo-sync-button", age: .minutes(2),
+        "demo-sync-button",
+        title: "Make the sync button bigger, it's hard to hit",
+        age: .minutes(2),
         messages: [
-            ("you", "Make the sync button bigger, it's hard to hit"),
+            ("you", "Make the sync button bigger, it's hard to hit when using the app one-handed on the phone.\n\n"
+                + "Right now I keep missing the sync icon and tapping the filter button next to it by mistake. "
+                + "Could we bump the tap target to at least 44 pt and add a bit more breathing room between the "
+                + "toolbar icons so it is easier to reach while walking?"),
             ("agent", "Found it in `SyncBar.swift`: it's 28 pt. Making it 44 pt, the smallest a finger hits reliably."),
         ],
         isWorking: true, activity: "Running the UI tests", costCents: 112, screenshots: ["m1": 1]
     )
 
-    /// Owner: done and shipped.
+    /// Owner: done and shipped. Short distinct initial request fits without an expand control.
     static let shipped = SeedChat(
-        "demo-dark-settings", age: .hours(3),
+        "demo-dark-settings",
+        title: "Settings should follow dark mode",
+        age: .hours(3),
         messages: [
-            ("you", "Settings should follow dark mode"),
+            ("you", "Settings still shows a bright white background even when the system is in dark mode."),
             ("agent", "Done. Settings follows the system appearance now, and build 41 is on TestFlight."),
             ("you", "Perfect, thanks"),
             ("agent", "Anytime."),

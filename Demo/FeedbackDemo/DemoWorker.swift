@@ -44,8 +44,15 @@ actor DemoWorker: FeedbackConnection {
         switch Route(path) {
         case .list:
             id = "demo-\(UUID().uuidString.prefix(8).lowercased())"
-            let title = message.text.split(separator: "\n").first.map(String.init) ?? "Screenshot"
-            list.threads.insert(FeedbackThread(id: id, title: title, createdAt: Date.now.ISO8601Format()), at: 0)
+            let firstLine = message.text.split(separator: "\n").first.map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            } ?? ""
+            let title = firstLine.isEmpty ? "Screenshot"
+                : (firstLine.count > 60 ? "\(firstLine.prefix(59))…" : firstLine)
+            list.threads.insert(
+                FeedbackThread(id: id, title: title, createdAt: Date.now.ISO8601Format(), initialMessage: message.text),
+                at: 0
+            )
             chats[id] = FeedbackChat(
                 id: id, messages: [], isWorking: false, activity: nil, problem: nil,
                 costCents: script.isIssue ? nil : 0, builderOnline: true
