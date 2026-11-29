@@ -35,10 +35,10 @@ jobs:
         run: |
           [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || {
             echo "::error::FEEDBACKKIT_CLOUDFLARE_API_TOKEN and FEEDBACKKIT_CLOUDFLARE_ACCOUNT_ID are not set"; exit 1; }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ env.TAG }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 26.13.1
       - run: deploy/deploy.sh
@@ -63,7 +63,7 @@ jobs:
       run:
         working-directory: runner/MenuBar
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ env.TAG }}
       # bundle.sh reads TAG from the job's env: the app's version is the tag without the `v`.
