@@ -52,7 +52,7 @@ bodies carry the item's `app` and `login`; a claim answers them back with `repo`
 | `/runner/claim` | `{chat, message}` | `{ok, text, build, first, title, images, videos}`; `409` not pending; `404` |
 | `/runner/media` | `{chat, message, index}` | the message's `index`th attachment, its bytes with their `Content-Type`; `404` |
 | `/runner/result` | `{chat, message, status: "delivered" \| "failed", detail?}` | `{ok}`; `409` not claimed |
-| `/runner/agent` | `{chat, messages: [{id, text, at}], isWorking, activity, thread, shipped?, ended?, asks?}` | `{ok}`; `404` no chat; `400` a bad side |
+| `/runner/agent` | `{chat, messages: [{id, text, at}], isWorking, activity, thread, shipped?, ended?, asks?, title?, summary?}` | `{ok}`; `404` no chat; `400` a bad side |
 | `/runner/wait` | `{since, ms}`: the wake count the runner last saw, and how long to hold (at most 25,000) | `{seq}`; `404` no long poll |
 
 - A message is `pending` → `delivering` (claim) → `delivered` or `failed` (result). A claim is a compare-and-swap on

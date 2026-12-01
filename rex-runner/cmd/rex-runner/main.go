@@ -245,6 +245,7 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	login := fs.String("login", "", "sender GitHub login (auto-resolved from chat record if omitted)")
 	working := fs.Bool("working", false, "whether the agent is still actively working")
 	activity := fs.String("activity", "", "optional short working status line (<=80 chars)")
+	title := fs.String("title", "", "optional concise agentic title/description of the feedback request (<=140 chars)")
 	var ships shipFlags
 	fs.Var(&ships, "ship", "what the chat shipped: owner/repo@sha[@release-tag]; repeatable. Sets the chat's status to On main / Released; kept for later replies")
 	ask := fs.Bool("ask", false, "this reply asks the sender a question: the chat shows Needs you until they answer, also with --working or after a release. A later reply without --ask clears it")
@@ -258,7 +259,7 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	}
 	return postReply(ctx, cfg, replyInput{
 		ChatID: *chatID, Text: *text, App: *app, Login: *login,
-		Working: *working, Activity: *activity, Ships: ships, Ask: *ask,
+		Working: *working, Activity: *activity, Title: *title, Ships: ships, Ask: *ask,
 	})
 }
 
@@ -267,6 +268,7 @@ type replyInput struct {
 	ChatID, Text, App, Login string
 	Working                  bool
 	Activity                 string
+	Title                    string
 	Ships                    []string
 	Ask                      bool
 }
@@ -306,6 +308,10 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 	}
 	// The latest reply says whether a question is open.
 	rec.Asks = in.Ask
+	normalizedTitle := normalizeTitle(in.Title, 140)
+	if normalizedTitle != "" {
+		rec.Title = normalizedTitle
+	}
 	if err := state.SaveChat(cfg.StateDir, rec); err != nil {
 		return err
 	}
@@ -328,6 +334,7 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 		Thread:    nil,
 		Shipped:   rec.Shipped,
 		Asks:      rec.Asks,
+		Title:     normalizedTitle,
 	}); err != nil {
 		return err
 	}
@@ -1015,7 +1022,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 						App:    claimed.App,
 						Repo:   claimed.Repo,
 						Summary: fmt.Sprintf(
-							"%s (%s): %s | Reply via: rex-runner reply --chat %s --text \"...\" (add --ask when the reply asks them a question)",
+							"%s (%s): %s | Reply via: rex-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
 							claimed.Login, claimed.Role, truncate(claimed.Text, 240), claimed.Chat,
 						),
 						// The claim is the one time the Worker hands these over: saved now, or never seen.
@@ -1108,6 +1115,18 @@ func truncate(s string, max int) string {
 		return s
 	}
 	return s[:max-1] + "…"
+}
+
+func normalizeTitle(s string, maxRunes int) string {
+	normalized := strings.Join(strings.Fields(s), " ")
+	if normalized == "" {
+		return ""
+	}
+	runes := []rune(normalized)
+	if len(runes) <= maxRunes {
+		return normalized
+	}
+	return string(runes[:maxRunes-1]) + "…"
 }
 
 func orNone(s string) string {

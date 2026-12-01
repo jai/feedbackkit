@@ -79,3 +79,31 @@ func TestReplyAskMarksAnOpenQuestionUntilTheNextReply(t *testing.T) {
 		t.Fatal("the chat record no longer asks")
 	}
 }
+
+func TestReplyTitleSetsNormalizedTitleWithoutResendingWhenOmitted(t *testing.T) {
+	cfg, posts := replyServer(t)
+	ctx := context.Background()
+
+	args := []string{"--chat", "fb_2", "--app", "notes", "--login", "octocat", "--title", "  Increase sync\n  button tap target  ", "--working", "--activity", "Building"}
+	if err := cmdReply(ctx, cfg, args); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*posts)[0]; got["title"] != "Increase sync button tap target" {
+		t.Fatalf("expected normalized title, got: %v", got)
+	}
+	rec, err := state.LoadChat(cfg.StateDir, "fb_2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Title != "Increase sync button tap target" {
+		t.Fatalf("chat record did not store title: %q", rec.Title)
+	}
+
+	// Follow-up reply without --title omits title so Worker keeps the stored title.
+	if err := cmdReply(ctx, cfg, []string{"--chat", "fb_2", "--text", "Done."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := (*posts)[1]["title"]; sent {
+		t.Fatalf("follow-up without --title should omit title: %v", (*posts)[1])
+	}
+}

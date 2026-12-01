@@ -317,6 +317,17 @@ test("the list returns each chat's title and full initial message, and runner up
   assert.equal(updated.title, "Increase toolbar sync button size");
   assert.equal(updated.initialMessage, initialText);
 
+  // A title-only follow-up update advances seq and preserves initialMessage.
+  const seqBefore = (await store.db.prepare("SELECT seq FROM chats WHERE id = ?").bind(chat).first<{ seq: number }>())!
+    .seq;
+  assert.equal(await runnerAgent(store, chat, side, "Increase sync button tap target"), 200);
+  const seqAfter = (await store.db.prepare("SELECT seq FROM chats WHERE id = ?").bind(chat).first<{ seq: number }>())!
+    .seq;
+  assert.equal(seqAfter, seqBefore + 1);
+  const renamed = (await feedbackList(store, 6_500)).threads.find((t) => t.id === chat)!;
+  assert.equal(renamed.title, "Increase sync button tap target");
+  assert.equal(renamed.initialMessage, initialText);
+
   // Editing a pending first message updates initialMessage in the list.
   const [first] = await runnerPoll(store, true, 7_000);
   assert.equal(first.chat, chat);

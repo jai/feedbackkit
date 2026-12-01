@@ -1015,18 +1015,20 @@ export async function runnerResult(
 }
 
 /**
- * An optional concise description/title from the runner (`POST /runner/agent`): `undefined` when omitted or null,
- * normalized single-line text up to 140 characters when valid, or `null` when invalid.
+ * An optional concise description/title from the runner (`POST /runner/agent`): accepts `title` (or `summary` as an
+ * alias when `title` is omitted). Returns `undefined` when omitted or null, normalized single-line text up to 140
+ * characters when valid, or `null` when invalid.
  */
 export function parseAgentTitle(body: unknown): string | undefined | null {
-  const { title } = (body ?? {}) as Record<string, unknown>;
-  if (title === undefined || title === null) {
+  const { title, summary } = (body ?? {}) as Record<string, unknown>;
+  const raw = title !== undefined ? title : summary;
+  if (raw === undefined || raw === null) {
     return undefined;
   }
-  if (typeof title !== "string") {
+  if (typeof raw !== "string") {
     return null;
   }
-  const normalized = title.replace(/\s+/g, " ").trim();
+  const normalized = raw.replace(/\s+/g, " ").trim();
   return normalized.length > 0 && normalized.length <= 140 ? normalized : null;
 }
 
@@ -1177,7 +1179,8 @@ export async function runnerAgent(
     (was.asks ?? false) !== (agent.asks ?? false) ||
     was.thread?.host !== agent.thread?.host ||
     was.thread?.id !== agent.thread?.id ||
-    JSON.stringify(was.shipped ?? null) !== JSON.stringify(agent.shipped ?? null);
+    JSON.stringify(was.shipped ?? null) !== JSON.stringify(agent.shipped ?? null) ||
+    (title !== undefined && title !== before.title);
   const steps = changed.length + (changed.length || stateMoved ? 1 : 0);
   const writes: D1PreparedStatement[] = [];
   if (steps) {

@@ -139,12 +139,24 @@ test("the runner says an agent asks with a boolean, kept only when true", () => 
   assert.equal(parseAgentSide({ ...side, asks: "yes" }, 7), null);
 });
 
-test("an optional runner-supplied title is normalized and validated", () => {
+test("an optional runner-supplied title or summary is normalized and validated", () => {
   assert.equal(parseAgentTitle({}), undefined);
   assert.equal(parseAgentTitle({ title: null }), undefined);
+  assert.equal(parseAgentTitle({ summary: null }), undefined);
   assert.equal(parseAgentTitle({ title: "  Bigger sync\n  button tap target  " }), "Bigger sync button tap target");
+  assert.equal(
+    parseAgentTitle({ summary: "  Fix swipe-to-archive\n  animation stutter  " }),
+    "Fix swipe-to-archive animation stutter",
+  );
+  assert.equal(
+    parseAgentTitle({ title: "Preferred title", summary: "Fallback summary" }),
+    "Preferred title",
+    "title takes precedence over summary when both are present",
+  );
   assert.equal(parseAgentTitle({ title: "   " }), null);
+  assert.equal(parseAgentTitle({ summary: "   " }), null);
   assert.equal(parseAgentTitle({ title: 42 }), null);
+  assert.equal(parseAgentTitle({ summary: 42 }), null);
   assert.equal(parseAgentTitle({ title: "x".repeat(141) }), null);
   assert.equal(parseAgentTitle({ title: "x".repeat(140) }), "x".repeat(140));
 });

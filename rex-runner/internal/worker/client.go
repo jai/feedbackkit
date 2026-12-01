@@ -289,6 +289,8 @@ type AgentSidePayload struct {
 	Shipped json.RawMessage `json:"shipped,omitempty"`
 	// Asks says the agent's last word is a question for the sender: the chat's row shows Needs you until they answer.
 	Asks bool `json:"asks,omitempty"`
+	// Title is an optional concise agentic summary/description of the request (<=140 chars), replacing the raw first-line title.
+	Title string `json:"title,omitempty"`
 }
 
 // PostAgent pushes the agent's messages and working status to `POST /runner/agent`.
