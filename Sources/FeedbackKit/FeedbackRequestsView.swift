@@ -137,9 +137,13 @@ public struct FeedbackRequestsView: View {
             }
             // The app's readable width is the window's; this column is narrower than it.
             .contentMargins(.horizontal, 0, for: .scrollContent)
-            // Without a width of its own the Mac lays the list out at 140 points: rows wrap word by word and New
-            // feedback, the column's toolbar item, falls into the toolbar's overflow menu.
-            .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 420)
+            // Match standard iPadOS/macOS conversation-list split proportions so titles and previews breathe on iPad
+            // portrait/landscape and the Mac never collapses the list or overflows its toolbar item.
+            .navigationSplitViewColumnWidth(
+                min: FeedbackSplitMetrics.currentPlatformSidebar.min,
+                ideal: FeedbackSplitMetrics.currentPlatformSidebar.ideal,
+                max: FeedbackSplitMetrics.currentPlatformSidebar.max
+            )
             .navigationTitle("Feedback")
             .sidebarSurface()
             .toolbar {
@@ -171,6 +175,31 @@ public struct FeedbackRequestsView: View {
             .readableContentWidth()
         }
         .navigationSplitViewStyle(.balanced)
+    }
+}
+
+/// Standard split-view sidebar width bounds for the Feedback conversation list beside a chat detail pane.
+enum FeedbackSplitMetrics {
+    struct SidebarWidth: Equatable, Sendable {
+        let min: CGFloat
+        let ideal: CGFloat
+        let max: CGFloat
+    }
+
+    /// Standard iPad conversation-list sidebar proportions (matching iPadOS Messages at 375 pt ideal, 320 pt min) so
+    /// titles, status metadata, and previews breathe without starving the detail chat column in portrait or landscape.
+    static let iPadSidebar = SidebarWidth(min: 320, ideal: 375, max: 440)
+
+    /// Standard macOS conversation-list sidebar proportions: wide enough that rows and the New feedback toolbar item
+    /// never clip or overflow while remaining resizable in standalone or host windows.
+    static let macSidebar = SidebarWidth(min: 280, ideal: 340, max: 440)
+
+    static var currentPlatformSidebar: SidebarWidth {
+        #if os(macOS)
+        macSidebar
+        #else
+        iPadSidebar
+        #endif
     }
 }
 
