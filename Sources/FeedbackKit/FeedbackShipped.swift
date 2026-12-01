@@ -153,7 +153,7 @@ struct FeedbackShippedChips: View {
                          checks: pr.checks, label: "Pull request \(pr.number), \(pr.state.rawValue)")
                 }
             case .onMain?:
-                chip("main", symbol: "arrow.trianglehead.merge", tint: tint(theme.inkQuiet), checks: shipped.checks,
+                chip("main", symbol: "arrow.trianglehead.merge", tint: tint(theme.toneGood), checks: shipped.checks,
                      label: "On main")
             case let .released(release)?:
                 // The checks are the commits' own runs on main; the release ran its tests again and passed them, so

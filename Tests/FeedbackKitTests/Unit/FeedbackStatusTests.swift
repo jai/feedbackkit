@@ -92,4 +92,18 @@ struct FeedbackStatusTests {
         #expect(FeedbackReleaseNote(shipped: FeedbackShipped(commits: [commit()], prs: [])) == nil)
         #expect(FeedbackReleaseNote(shipped: nil) == nil)
     }
+
+    @Test func compactStatusLabelsAndActiveWorkFlags() {
+        #expect(FeedbackStatus.queued.label == "Queued")
+        #expect(!FeedbackStatus.queued.showsLabelText, "queued shows only its clock icon to save space")
+        #expect(FeedbackStatus.queued.isActiveWork)
+
+        #expect(FeedbackStatus.building(activity: nil).label == "Building")
+        #expect(FeedbackStatus.building(activity: nil).showsLabelText)
+        #expect(FeedbackStatus.building(activity: nil).isActiveWork)
+
+        #expect(FeedbackStatus.onMain.label == "Merged")
+        #expect(FeedbackStatus.onMain.showsLabelText)
+        #expect(!FeedbackStatus.onMain.isActiveWork)
+    }
 }

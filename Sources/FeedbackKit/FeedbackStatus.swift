@@ -58,11 +58,24 @@ public enum FeedbackStatus: Equatable, Sendable {
         case .building: "Building"
         case .needsYou: "Needs you"
         case .pullRequestOpen: "PR open"
-        case .onMain: "On main"
+        case .onMain: "Merged"
         case .checksFailed: "Checks failed"
         case .released: "Released"
         case .idle: "Idle"
         }
+    }
+
+    /// True while the agent or runner has active work in flight.
+    var isActiveWork: Bool {
+        switch self {
+        case .queued, .building: true
+        default: false
+        }
+    }
+
+    /// Queued shows only the clock icon to save horizontal space; VoiceOver still reads "Queued".
+    var showsLabelText: Bool {
+        self != .queued
     }
 
     /// For accessibility identifiers and tests.
@@ -88,11 +101,15 @@ struct FeedbackStatusLabel: View {
     var body: some View {
         HStack(spacing: ChatSpace.xs) {
             if case .building = status {
-                ProgressView().controlSize(.mini)
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(tint)
             } else if let symbol {
                 Image(systemName: symbol).imageScale(.small)
             }
-            Text(status.label)
+            if status.showsLabelText {
+                Text(status.label)
+            }
         }
         .foregroundStyle(tint)
         .fontWeight(isLoud ? .semibold : nil)
@@ -117,16 +134,16 @@ struct FeedbackStatusLabel: View {
 
     private var tint: Color {
         switch status {
-        case .queued, .building, .onMain, .idle: theme.inkQuiet
+        case .queued, .building, .idle: theme.inkQuiet
         case .needsYou, .pullRequestOpen: theme.toneWaiting
         case .checksFailed: theme.toneBad
-        case .released: theme.toneGood
+        case .onMain, .released: theme.toneGood
         }
     }
 
     private var isLoud: Bool {
         switch status {
-        case .needsYou, .checksFailed, .released: true
+        case .needsYou, .checksFailed, .onMain, .released: true
         default: false
         }
     }
@@ -134,6 +151,7 @@ struct FeedbackStatusLabel: View {
     private var accessibilityText: String {
         switch status {
         case let .building(activity?): "Building: \(activity)"
+        case .onMain: "Merged to main"
         case let .released(release): "Released in \(release.name)"
         default: status.label
         }

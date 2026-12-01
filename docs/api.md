@@ -34,9 +34,9 @@ App routes, on the app's backend with the app's own auth:
   it spoke last and stopped; else `idle`. A failed message waits for nothing, so it never makes a row queued.
 - `ended: true`, on a chat and its row, once the runner tidied its agent's chat away (or it is gone from Orca): a reply
   can't reach it. FeedbackKit greys the row out and shows a note in place of the reply box. Absent: not ended.
-- **A row's status**, as FeedbackKit shows it (`FeedbackStatus`): Queued, Building (the agent works), then Needs you for
-  an open question (`asks`), then what shipped (Released, Checks failed, On main, PR open), then Needs you or Idle. An
-  ended chat is Read-only unless it shipped. An agent that stopped after it shipped without asking is done, not waiting. A released chat ends with the release that carries it (`FeedbackReleaseNote`); a host that shows its own
+- **A row's status**, as FeedbackKit shows it (`FeedbackStatus`): Queued (compact clock icon), Building (the agent works), then Needs you for
+  an open question (`asks`), then what shipped (Released, Checks failed, Merged in green, PR open), then Needs you or Idle. An
+  ended chat is Read-only unless it shipped. An agent that stopped after it shipped without asking is done, not waiting. Active work hides stale shipped chips and Merged omits the duplicate `main` chip. A released chat ends with the release that carries it (`FeedbackReleaseNote`); a host that shows its own
   conversation gets `shipped` in `FeedbackConversation`.
 
   `builderOnline`: the runner polled in the last 90 seconds and said its Mac answers. `notice`, when sending opens a public issue, says so;

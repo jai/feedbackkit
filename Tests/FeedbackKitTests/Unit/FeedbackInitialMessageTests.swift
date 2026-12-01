@@ -41,11 +41,76 @@ struct FeedbackInitialMessageTests {
         #expect(FeedbackInitialMessage.previewText(title: "Export CSV", initialMessage: "Export CSV") == nil)
         #expect(FeedbackInitialMessage.previewText(title: "Export CSV", initialMessage: "  Export CSV  ") == nil)
 
+        // Auto-derived first-line title strips the already-shown first line so the preview never duplicates it.
         let multiLine = "Export CSV\nInclude dates and tags."
-        #expect(FeedbackInitialMessage.previewText(title: "Export CSV", initialMessage: multiLine) == multiLine)
+        #expect(FeedbackInitialMessage.display(title: "Export CSV", initialMessage: multiLine) == .init(
+            primary: "Export CSV", primaryIsRawMessage: false, preview: "Include dates and tags."
+        ))
 
+        // Distinct agentic title shows the full original message cleanly underneath.
         let distinct = "Settings still shows a bright white background in dark mode."
-        #expect(FeedbackInitialMessage.previewText(title: "Settings dark mode", initialMessage: distinct) == distinct)
+        #expect(FeedbackInitialMessage.display(title: "Settings dark mode", initialMessage: distinct) == .init(
+            primary: "Settings dark mode", primaryIsRawMessage: false, preview: distinct
+        ))
+    }
+
+    @Test func autoTruncatedTitlesDoNotDuplicateRawMessageText() {
+        // Single-paragraph raw message whose title was auto-truncated at 60 chars renders once as the expandable
+        // primary message instead of repeating the same text across title and preview.
+        let singleParagraph = "Where is this supposed to show up? I tapped on it and could not find the screen after opening the alert."
+        let autoTitle = FeedbackInitialMessage.sampleTitle(from: singleParagraph)
+        #expect(autoTitle.hasSuffix("…"))
+        #expect(FeedbackInitialMessage.display(title: autoTitle, initialMessage: singleParagraph) == .init(
+            primary: singleParagraph, primaryIsRawMessage: true, preview: nil
+        ))
+
+        // ASCII "..." truncation from older callers is also recognized as auto-derived.
+        let asciiTruncated = "\(singleParagraph.prefix(40))..."
+        #expect(FeedbackInitialMessage.display(title: asciiTruncated, initialMessage: singleParagraph) == .init(
+            primary: singleParagraph, primaryIsRawMessage: true, preview: nil
+        ))
+
+        // Multi-line message whose line 1 was auto-truncated recovers the full line 1 as headline and shows only the
+        // remaining lines below as the preview.
+        let multiLine = "Release candidate v1.20.0 failed while validating the iOS package build\nStep: smoke test\nExit code: 1"
+        let multiTitle = FeedbackInitialMessage.sampleTitle(from: multiLine)
+        #expect(FeedbackInitialMessage.display(title: multiTitle, initialMessage: multiLine) == .init(
+            primary: "Release candidate v1.20.0 failed while validating the iOS package build",
+            primaryIsRawMessage: false,
+            preview: "Step: smoke test\nExit code: 1"
+        ))
+    }
+
+    @Test func shippedChipsHideDuringActiveWorkAndDeduplicateOnMain() {
+        let url = URL(string: "https://github.com/acme/app")!
+        let onMain = FeedbackShipped(commits: [
+            .init(sha: "a", title: "fix", url: url, checks: .success, release: nil),
+        ], prs: [])
+        let failedOnMain = FeedbackShipped(commits: [
+            .init(sha: "a", title: "fix", url: url, checks: .failure, release: nil),
+        ], prs: [])
+        let released = FeedbackShipped(commits: [
+            .init(sha: "a", title: "fix", url: url, checks: .success,
+                  release: .init(tag: "v1.0.0", name: "Build 41", url: url)),
+        ], prs: [])
+        let openPR = FeedbackShipped(commits: [], prs: [
+            .init(number: 57, title: "Fix typo", url: url, state: .open, checks: .pending),
+        ])
+
+        // Active work never shows a contradictory prior "main" or release chip.
+        #expect(!FeedbackInitialMessage.showsShippedChips(status: .queued, shipped: onMain))
+        #expect(!FeedbackInitialMessage.showsShippedChips(status: .building(activity: "Testing"), shipped: onMain))
+        #expect(!FeedbackInitialMessage.showsShippedChips(status: .building(activity: nil), shipped: released))
+
+        // Merged-on-main status already renders green "Merged", so the duplicate "main" chip is suppressed.
+        #expect(!FeedbackInitialMessage.showsShippedChips(status: .onMain, shipped: onMain))
+
+        // Distinct metadata chips (release name, PR number, failed-check location, or question context) remain visible.
+        #expect(FeedbackInitialMessage.showsShippedChips(status: .released(released.commits[0].release!), shipped: released))
+        #expect(FeedbackInitialMessage.showsShippedChips(status: .pullRequestOpen, shipped: openPR))
+        #expect(FeedbackInitialMessage.showsShippedChips(status: .checksFailed, shipped: failedOnMain))
+        #expect(FeedbackInitialMessage.showsShippedChips(status: .needsYou, shipped: onMain))
+        #expect(!FeedbackInitialMessage.showsShippedChips(status: .idle, shipped: nil))
     }
 
     @Test func truncationAndToggleVisibilityRulesHandleShortAndLongMessages() {

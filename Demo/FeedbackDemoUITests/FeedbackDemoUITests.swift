@@ -42,7 +42,7 @@ final class FeedbackDemoUITests: XCTestCase {
         app.terminate()
         app.launchArguments += ["-DemoThreadControls"]
         app.launch()
-        let title = "Make the sync button bigger, it's hard to hit"
+        let title = "Increase sync button tap target"
         let row = app.staticTexts[title].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["About: Shared conversation row"].firstMatch.exists)
@@ -138,11 +138,15 @@ final class FeedbackDemoUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["demo-badge"].label, "Demo")
         // Owner: the agent working, a message that failed, and new feedback answered.
         XCTAssertTrue(text("An agent makes the change, tests it and ships a build.").waitForExistence(timeout: 10))
-        // Each request's row says where it stands: the agent building, and the shipped one released.
-        XCTAssertTrue(app.descendants(matching: .any)["feedback-status-building"].waitForExistence(timeout: 5))
+        // Each request's row says where it stands: queued, building, merged, and released.
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-status-queued"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-status-building"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-status-on_main"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["feedback-status-released"].exists)
+        // Building (with a prior main commit) and Merged rows must not render a contradictory or duplicate "On main" chip.
+        XCTAssertFalse(text("On main").exists)
         screenshot("owner-list")
-        open("Make the sync button bigger, it's hard to hit")
+        open("Increase sync button tap target")
         XCTAssertTrue(app.descendants(matching: .any)["feedback-working"].waitForExistence(timeout: 5))
         back()
         open("Export my notes as CSV")
@@ -182,7 +186,7 @@ final class FeedbackDemoUITests: XCTestCase {
             app.launchEnvironment["FEEDBACKKIT_DEMO_APPEARANCE"] = appearance
             app.launch()
 
-            let longTitle = "Make the sync button bigger, it's hard to hit"
+            let longTitle = "Increase sync button tap target"
             let shortPreview = app.staticTexts["Settings still shows a bright white background even when the system is in dark mode."].firstMatch
             XCTAssertTrue(shortPreview.waitForExistence(timeout: 10), "\(appearance): short distinct initial message shows below title")
 
@@ -193,7 +197,7 @@ final class FeedbackDemoUITests: XCTestCase {
             let toggle = toggles.firstMatch
             XCTAssertEqual(toggle.label, "Show more for \(longTitle)")
 
-            let preview = app.staticTexts.matching(identifier: "feedback-row-initial-message").firstMatch
+            let preview = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Make the sync button bigger")).firstMatch
             XCTAssertTrue(preview.waitForExistence(timeout: 5))
             let collapsedHeight = preview.frame.height
             screenshot("initial-message-collapsed-\(appearance)")
@@ -215,7 +219,7 @@ final class FeedbackDemoUITests: XCTestCase {
         }
 
         // Tapping the row itself still opens the conversation as expected.
-        open("Make the sync button bigger, it's hard to hit")
+        open("Increase sync button tap target")
         XCTAssertTrue(app.descendants(matching: .any)["feedback-working"].waitForExistence(timeout: 5))
     }
 

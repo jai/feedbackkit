@@ -1,10 +1,23 @@
 import AgentChatKit
 import SwiftUI
 
-/// Pure display and truncation rules for a row's initial feedback message preview.
+/// Pure display, deduplication, and truncation rules for a feedback list row.
 enum FeedbackInitialMessage {
+    /// Resolved primary headline and optional secondary message preview for a feedback row.
+    struct Display: Equatable, Sendable {
+        let primary: String
+        /// True when no distinct agentic title exists yet and `primary` itself displays the raw initial message, so it
+        /// collapses to `collapsedLineLimit` lines with inline expand instead of repeating in a preview block below.
+        let primaryIsRawMessage: Bool
+        let preview: String?
+    }
+
     /// How many lines of the initial request show before the row offers an inline expand control.
     static let collapsedLineLimit = 3
+    /// Longest auto-derived first line kept as a headline above remaining lines before collapsing the whole message.
+    private static let maxAutoDerivedHeadlineLength = 140
+    /// Shortest truncated stem treated as an auto-derived prefix of the initial message.
+    private static let minTruncatedStemLength = 12
 
     /// Trimmed initial message text, or nil when absent or blank.
     static func normalized(_ raw: String?) -> String? {
@@ -14,13 +27,73 @@ enum FeedbackInitialMessage {
         return trimmed
     }
 
-    /// The initial message to show below a row's title, or nil when absent, blank, or already identical to the title.
-    static func previewText(title: String, initialMessage: String?) -> String? {
-        guard let message = normalized(initialMessage) else {
-            return nil
-        }
+    /// Resolves a row's bold primary text and optional secondary message preview without duplicating raw message text
+    /// when no distinct agentic title has been set yet.
+    static func display(title: String, initialMessage: String?) -> Display {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return message == cleanTitle ? nil : message
+        guard let message = normalized(initialMessage) else {
+            return Display(primary: cleanTitle, primaryIsRawMessage: false, preview: nil)
+        }
+        if cleanTitle.isEmpty {
+            return Display(primary: message, primaryIsRawMessage: true, preview: nil)
+        }
+        if message == cleanTitle {
+            return Display(primary: cleanTitle, primaryIsRawMessage: false, preview: nil)
+        }
+        let parts = message.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let firstLine = parts.first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? message
+        let rest = parts.count > 1 ? normalized(String(parts[1])) : nil
+
+        if isAutoDerivedTitle(cleanTitle, from: message, firstLine: firstLine) {
+            if let rest, !firstLine.isEmpty, firstLine.count <= maxAutoDerivedHeadlineLength {
+                return Display(primary: firstLine, primaryIsRawMessage: false, preview: rest)
+            }
+            return Display(primary: message, primaryIsRawMessage: true, preview: nil)
+        }
+        return Display(primary: cleanTitle, primaryIsRawMessage: false, preview: message)
+    }
+
+    /// The initial message to show below a row's title, or nil when absent, blank, or already shown as the primary line.
+    static func previewText(title: String, initialMessage: String?) -> String? {
+        display(title: title, initialMessage: initialMessage).preview
+    }
+
+    /// Whether a title was auto-derived from the raw message rather than written as a distinct agentic description.
+    static func isAutoDerivedTitle(_ title: String, from message: String, firstLine: String) -> Bool {
+        if title == firstLine || title == sampleTitle(from: message) {
+            return true
+        }
+        let stem: String? = if title.hasSuffix("…") {
+            String(title.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if title.hasSuffix("...") {
+            String(title.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            nil
+        }
+        guard let stem, stem.count >= minTruncatedStemLength else {
+            return false
+        }
+        if firstLine.hasPrefix(stem) {
+            return true
+        }
+        let collapsedMessage = message.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let collapsedStem = stem.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return collapsedMessage.hasPrefix(collapsedStem)
+    }
+
+    /// Whether the row should render `FeedbackShippedChips` below the preview. Active work (`.queued`, `.building`)
+    /// hides stale shipped chips so a row never shows both "Building" and "main"; `.onMain` hides the redundant "main"
+    /// chip because the green "Merged" status already conveys it.
+    static func showsShippedChips(status: FeedbackStatus?, shipped: FeedbackShipped?) -> Bool {
+        guard let shipped, shipped.stage != nil else {
+            return false
+        }
+        switch status {
+        case .queued, .building, .onMain:
+            return false
+        case .checksFailed, .pullRequestOpen, .released, .needsYou, .idle, nil:
+            return true
+        }
     }
 
     /// Collapses empty blank lines for the 3-line preview so paragraph breaks never leave an empty third line above
@@ -73,13 +146,19 @@ enum FeedbackInitialMessage {
     }
 }
 
-/// The sender's initial request in smaller secondary text under the row's title: 3 lines when collapsed, full text when
-/// expanded, measuring whether the collapsed text overflows at the row's actual width and Dynamic Type size.
+/// The sender's initial request text: 3 lines when collapsed, full text when expanded, measuring whether the collapsed
+/// text overflows at the row's actual width and Dynamic Type size.
 struct FeedbackInitialMessagePreview: View {
+    enum Style {
+        case preview
+        case primaryMessage
+    }
+
     @Environment(\.chatTheme) private var theme
     let text: String
     let isExpanded: Bool
     @Binding var isTruncated: Bool
+    var style: Style = .preview
     @State private var collapsedHeight: CGFloat = 0
     @State private var fullHeight: CGFloat = 0
 
@@ -88,9 +167,7 @@ struct FeedbackInitialMessagePreview: View {
     }
 
     var body: some View {
-        Text(isExpanded ? text : collapsedDisplayText)
-            .font(theme.font(.footnote))
-            .foregroundStyle(theme.inkQuiet)
+        styledText(isExpanded ? text : collapsedDisplayText)
             .lineLimit(isExpanded ? nil : FeedbackInitialMessage.collapsedLineLimit)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -103,8 +180,7 @@ struct FeedbackInitialMessagePreview: View {
             }
             .background {
                 // Measures full intrinsic height at the exact same width without changing the row's layout.
-                Text(collapsedDisplayText)
-                    .font(theme.font(.footnote))
+                styledText(collapsedDisplayText)
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -127,6 +203,20 @@ struct FeedbackInitialMessagePreview: View {
                 fullHeight = 0
                 isTruncated = FeedbackInitialMessage.hasMoreLinesThanPreview(next)
             }
+    }
+
+    @ViewBuilder
+    private func styledText(_ value: String) -> some View {
+        switch style {
+        case .preview:
+            Text(value)
+                .font(theme.font(.footnote))
+                .foregroundStyle(theme.inkQuiet)
+        case .primaryMessage:
+            Text(value)
+                .chatTextStyle(.objectTitle)
+                .foregroundStyle(theme.ink)
+        }
     }
 
     private func updateTruncation() {
@@ -161,88 +251,6 @@ struct FeedbackInitialMessageToggle: View {
         .buttonStyle(.borderless)
         .accessibilityLabel("\(label) for \(title)")
         .accessibilityIdentifier("feedback-row-toggle")
-    }
-}
-
-/// One feedback row: its title, status, age, optional initial-request preview, shipped chips, and a sibling expand
-/// control when the preview overflows so toggling never opens the chat.
-struct FeedbackThreadRow: View {
-    @Environment(\.chatTheme) private var theme
-    let route: FeedbackRoute
-    let title: String
-    let date: Date?
-    let isStacked: Bool
-    let isSelected: Bool
-    let thread: FeedbackThread?
-    let custom: AnyView?
-    let isExpanded: Bool
-    let open: () -> Void
-    let toggleExpanded: () -> Void
-    @State private var isTruncated = false
-
-    private var preview: String? {
-        guard custom == nil, let thread else { return nil }
-        return FeedbackInitialMessage.previewText(title: title, initialMessage: thread.initialMessage)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if isStacked {
-                NavigationLink(value: route) {
-                    rowLabel
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("feedback-thread")
-            } else {
-                Button(action: open) {
-                    rowLabel
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("feedback-thread")
-            }
-            if preview != nil, FeedbackInitialMessage.showsToggle(isExpanded: isExpanded, isTruncated: isTruncated) {
-                FeedbackInitialMessageToggle(title: title, isExpanded: isExpanded, toggle: toggleExpanded)
-            }
-        }
-        .rowGround(isSelected: isSelected && !isStacked)
-    }
-
-    private var rowLabel: some View {
-        Group {
-            if let custom {
-                custom
-            } else {
-                ChatThreadRow(title: title) {
-                    HStack(spacing: ChatSpace.sm) {
-                        if let thread {
-                            FeedbackRowStatus(thread: thread)
-                        }
-                        if let date {
-                            Text(ThreadTimeFormat().age(date, now: .now))
-                                .chatTextStyle(.meta)
-                                .monospacedDigit()
-                                .foregroundStyle(theme.inkQuiet)
-                        }
-                    }
-                } chips: {
-                    if preview != nil || thread?.shipped != nil {
-                        VStack(alignment: .leading, spacing: theme.spacing.xs) {
-                            if let preview {
-                                FeedbackInitialMessagePreview(
-                                    text: preview, isExpanded: isExpanded, isTruncated: $isTruncated
-                                )
-                            }
-                            if let shipped = thread?.shipped {
-                                FeedbackShippedChips(shipped: shipped)
-                            }
-                        }
-                    }
-                }
-                // Greyed out: a reply can't reach its agent any more.
-                .environment(\.chatTheme, thread?.ended == true ? theme.readOnly : theme)
-            }
-        }
-        .contentShape(.rect)
     }
 }
 

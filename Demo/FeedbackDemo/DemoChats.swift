@@ -10,7 +10,7 @@ extension DemoRole {
             threads: chats.map {
                 FeedbackThread(
                     id: $0.chat.id, title: $0.title, createdAt: $0.age.before(now),
-                    agent: self == .everyone ? nil : Self.agent(of: $0.chat), shipped: $0.chat.shipped,
+                    agent: self == .everyone ? nil : Self.agent(of: $0), shipped: $0.chat.shipped,
                     initialMessage: $0.chat.messages.first?.text
                 )
             },
@@ -31,17 +31,20 @@ extension DemoRole {
         )
     }
 
-    /// The list's state for a seeded chat, as the Worker derives it: working, the agent spoke last (needs you), or idle.
-    private static func agent(of chat: FeedbackChat) -> FeedbackThreadAgent {
-        if chat.isWorking {
-            return FeedbackThreadAgent(state: .working, activity: chat.activity)
+    /// The list's state for a seeded chat, as the Worker derives it: queued, working, the agent spoke last (needs you), or idle.
+    private static func agent(of seed: SeedChat) -> FeedbackThreadAgent {
+        if seed.isQueued {
+            return FeedbackThreadAgent(state: .working, activity: nil, isQueued: true)
         }
-        return chat.messages.last?.role == "agent" ? FeedbackThreadAgent(state: .needsYou) : FeedbackThreadAgent(state: .idle)
+        if seed.chat.isWorking {
+            return FeedbackThreadAgent(state: .working, activity: seed.chat.activity)
+        }
+        return seed.chat.messages.last?.role == "agent" ? FeedbackThreadAgent(state: .needsYou) : FeedbackThreadAgent(state: .idle)
     }
 
     private var chats: [SeedChat] {
         switch self {
-        case .owner: [.working, .shipped, .failed]
+        case .owner: [.queued, .working, .merged, .shipped, .failed]
         case .builder: [.reviewing, .pullRequest]
         case .everyone: [.issue]
         }
@@ -52,6 +55,7 @@ extension DemoRole {
 private struct SeedChat {
     let title: String
     let age: Age
+    let isQueued: Bool
     let chat: FeedbackChat
 
     enum Age {
@@ -70,7 +74,7 @@ private struct SeedChat {
     }
 
     init(_ id: String, title: String? = nil, age: Age, messages: [(String, String)], isWorking: Bool = false,
-         activity: String? = nil, problem: String? = nil, costCents: Int? = nil,
+         isQueued: Bool = false, activity: String? = nil, problem: String? = nil, costCents: Int? = nil,
          delivery: FeedbackMessageDelivery = .delivered, screenshots: [String: Int] = [:],
          shipped: FeedbackShipped? = nil) {
         let messages = messages.enumerated().map { index, message in
@@ -78,18 +82,31 @@ private struct SeedChat {
         }
         self.title = title ?? messages.first?.text ?? id
         self.age = age
+        self.isQueued = isQueued
         chat = FeedbackChat(
-            id: id, messages: messages, isWorking: isWorking, activity: activity, problem: problem,
+            id: id, messages: messages, isWorking: isWorking || isQueued, activity: activity, problem: problem,
             costCents: costCents, builderOnline: true, screenshots: screenshots,
             delivery: Dictionary(uniqueKeysWithValues: messages.filter(\.isJai).map { ($0.id, delivery) }),
             shipped: shipped
         )
     }
 
-    /// Owner: the agent is on it now. Multi-paragraph initial request demonstrates preview truncation and inline expand.
+    /// Owner: just sent and waiting in the runner queue. Shows compact clock icon + "now" on two lines.
+    static let queued = SeedChat(
+        "demo-swipe-stutter",
+        title: "Fix swipe-to-archive animation stutter",
+        age: .minutes(0),
+        messages: [
+            ("you", "Swiping a note to archive drops frames on older phones."),
+        ],
+        isQueued: true, delivery: .pending
+    )
+
+    /// Owner: building a follow-up after an earlier commit already landed on main (no contradictory "main" chip while
+    /// actively building). Multi-paragraph initial request demonstrates preview truncation and inline expand.
     static let working = SeedChat(
         "demo-sync-button",
-        title: "Make the sync button bigger, it's hard to hit",
+        title: "Increase sync button tap target",
         age: .minutes(2),
         messages: [
             ("you", "Make the sync button bigger, it's hard to hit when using the app one-handed on the phone.\n\n"
@@ -98,7 +115,29 @@ private struct SeedChat {
                 + "toolbar icons so it is easier to reach while walking?"),
             ("agent", "Found it in `SyncBar.swift`: it's 28 pt. Making it 44 pt, the smallest a finger hits reliably."),
         ],
-        isWorking: true, activity: "Running the UI tests", costCents: 112, screenshots: ["m1": 1]
+        isWorking: true, activity: "Running the UI tests", costCents: 112, screenshots: ["m1": 1],
+        shipped: FeedbackShipped(commits: [
+            .init(sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", title: "fix(sync): enlarge toolbar tap target",
+                  url: URL(string: "\(DemoRepo.url)/commit/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678")!, checks: .success,
+                  release: nil),
+        ], prs: [])
+    )
+
+    /// Owner: merged on main, awaiting next release. Shows green "Merged" status without a duplicate "main" chip.
+    static let merged = SeedChat(
+        "demo-sort-order",
+        title: "Remember last sort order in notes list",
+        age: .hours(1),
+        messages: [
+            ("you", "The notes list resets back to newest first every time I reopen the app."),
+            ("agent", "Landed on main: the selected sort order is now persisted across launches."),
+        ],
+        costCents: 44,
+        shipped: FeedbackShipped(commits: [
+            .init(sha: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d", title: "fix(list): persist notes sort order",
+                  url: URL(string: "\(DemoRepo.url)/commit/9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d")!, checks: .success,
+                  release: nil),
+        ], prs: [])
     )
 
     /// Owner: done and shipped. Short distinct initial request fits without an expand control.
