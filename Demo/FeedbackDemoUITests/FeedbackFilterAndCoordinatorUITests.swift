@@ -1,0 +1,93 @@
+import XCTest
+
+/// Verifies the native status filter bar (with live counts) and the pinned Coordinator chat on iOS.
+@MainActor
+final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
+        app.launch()
+    }
+
+    func testStatusFilterBarFiltersByLiveStatusWithCounts() throws {
+        let bar = app.descendants(matching: .any)["feedback-status-filter-bar"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 10), "status filter bar shows for agent-backed feedback")
+
+        let all = app.buttons["feedback-filter-all"].firstMatch
+        let needsYou = app.buttons["feedback-filter-needs_you"].firstMatch
+        let working = app.buttons["feedback-filter-working"].firstMatch
+        let shipped = app.buttons["feedback-filter-shipped"].firstMatch
+
+        XCTAssertEqual(all.label, "All, 6")
+        XCTAssertEqual(needsYou.label, "Needs you, 1")
+        XCTAssertEqual(working.label, "Working, 2")
+        XCTAssertEqual(shipped.label, "Shipped, 2")
+
+        needsYou.tap()
+        XCTAssertTrue(row("Group daily digest notes cleanly").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("Increase sync button tap target").exists)
+        screenshot("filter-needs-you")
+
+        working.tap()
+        XCTAssertTrue(row("Increase sync button tap target").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("Settings should follow dark mode").exists)
+
+        shipped.tap()
+        XCTAssertTrue(row("Settings should follow dark mode").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("Group daily digest notes cleanly").exists)
+
+        all.tap()
+        XCTAssertTrue(row("Export my notes as CSV").waitForExistence(timeout: 5))
+
+        // Public issue users have no coding agent or coordinator, so both stay hidden.
+        app.segmentedControls["demo-role"].buttons["Everyone else"].tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["feedback-coordinator-row"].firstMatch.exists)
+    }
+
+    func testPinnedCoordinatorChatStartsAndPersistsAtTopOfList() throws {
+        let pinned = app.buttons["feedback-coordinator-row"].firstMatch
+        XCTAssertTrue(pinned.waitForExistence(timeout: 10), "pinned Coordinator row sits at top of the feedback list")
+        screenshot("pinned-coordinator-list")
+        pinned.tap()
+
+        let field = app.textViews["sessionReplyField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("What is queued for the next release?")
+        app.buttons["sessionReplySend"].tap()
+        XCTAssertTrue(text("build 58 is on TestFlight").waitForExistence(timeout: 60))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        XCTAssertTrue(pinned.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "feedback-coordinator-row").count, 1)
+        let duplicateInThreads = app.buttons.matching(identifier: "feedback-thread")
+            .containing(NSPredicate(format: "label == %@", "Coordinator")).firstMatch
+        XCTAssertFalse(duplicateInThreads.exists, "Coordinator stays pinned and never duplicates in feedback rows")
+        screenshot("pinned-coordinator-active")
+        pinned.tap()
+        XCTAssertTrue(text("What is queued for the next release?").waitForExistence(timeout: 5))
+    }
+
+    private func row(_ title: String) -> XCUIElement {
+        app.buttons.containing(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
+    private func text(_ part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    private func screenshot(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let folder = ProcessInfo.processInfo.environment["FEEDBACKDEMO_SCREENSHOTS"] {
+            try? shot.pngRepresentation.write(to: URL(fileURLWithPath: folder).appending(path: "\(name).png"))
+        }
+    }
+}

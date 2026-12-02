@@ -40,27 +40,7 @@ actor DemoWorker: FeedbackConnection {
         let slow = ProcessInfo.processInfo.arguments.contains("-DemoSlowSend")
         try await Task.sleep(for: slow ? .seconds(10) : .milliseconds(300))
         let message = try JSONDecoder().decode(Sent.self, from: JSONEncoder().encode(body))
-        let id: String
-        switch Route(path) {
-        case .list:
-            id = "demo-\(UUID().uuidString.prefix(8).lowercased())"
-            let firstLine = message.text.split(separator: "\n").first.map {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            } ?? ""
-            let title = firstLine.isEmpty ? "Screenshot"
-                : (firstLine.count > 60 ? "\(firstLine.prefix(59))…" : firstLine)
-            list.threads.insert(
-                FeedbackThread(id: id, title: title, createdAt: Date.now.ISO8601Format(), initialMessage: message.text),
-                at: 0
-            )
-            chats[id] = FeedbackChat(
-                id: id, messages: [], isWorking: false, activity: nil, problem: nil,
-                costCents: script.isIssue ? nil : 0, builderOnline: true
-            )
-        case .chat(let thread):
-            _ = try chat(thread)
-            id = thread
-        }
+        let id = try targetThread(for: path, message: message)
         let isFirst = chats[id]?.messages.isEmpty ?? true
         let sent = add("you", message.text, to: id)
         update(id) { chat in
@@ -76,6 +56,39 @@ actor DemoWorker: FeedbackConnection {
         let answered = chats[id]
         Task { await work(on: id, message: sent, isFirst: isFirst) }
         return try cast(answered)
+    }
+
+    private func targetThread(for path: String, message: Sent) throws -> String {
+        switch Route(path) {
+        case .list:
+            if message.coordinator == true,
+               let existing = list.threads.first(where: { $0.isCoordinator && !$0.ended }) {
+                return existing.id
+            }
+            let isCoordinator = message.coordinator == true
+            let id = isCoordinator ? "demo-coordinator" : "demo-\(UUID().uuidString.prefix(8).lowercased())"
+            let firstLine = message.text.split(separator: "\n").first.map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            } ?? ""
+            let title = isCoordinator ? "Coordinator" : (firstLine.isEmpty ? "Screenshot"
+                : (firstLine.count > 60 ? "\(firstLine.prefix(59))…" : firstLine))
+            list.threads.insert(
+                FeedbackThread(
+                    id: id, title: title, createdAt: Date.now.ISO8601Format(),
+                    agent: script.isIssue ? nil : FeedbackThreadAgent(state: .working, activity: nil, isQueued: true),
+                    initialMessage: message.text, isCoordinator: isCoordinator
+                ),
+                at: 0
+            )
+            chats[id] = FeedbackChat(
+                id: id, messages: [], isWorking: false, activity: nil, problem: nil,
+                costCents: script.isIssue ? nil : 0, builderOnline: true
+            )
+            return id
+        case .chat(let thread):
+            _ = try chat(thread)
+            return thread
+        }
     }
 
     /// The runner claims the message, delivers it, and the agent works through its steps, then answers.
@@ -105,6 +118,14 @@ actor DemoWorker: FeedbackConnection {
             if !script.isIssue {
                 chat.costCents = (chat.costCents ?? 0) + Int.random(in: 20...60)
             }
+        }
+        if !script.isIssue, let idx = list.threads.firstIndex(where: { $0.id == id }) {
+            let old = list.threads[idx]
+            list.threads[idx] = FeedbackThread(
+                id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
+                agent: FeedbackThreadAgent(state: .needsYou), shipped: old.shipped, ended: old.ended,
+                initialMessage: old.initialMessage, isCoordinator: old.isCoordinator
+            )
         }
     }
 
@@ -150,8 +171,9 @@ actor DemoWorker: FeedbackConnection {
     private struct Sent: Decodable {
         var text: String
         var images: Int
+        var coordinator: Bool?
 
-        private enum CodingKeys: String, CodingKey { case text, images }
+        private enum CodingKeys: String, CodingKey { case text, images, coordinator }
 
         private struct Image: Decodable {}
 
@@ -159,6 +181,7 @@ actor DemoWorker: FeedbackConnection {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             text = try container.decode(String.self, forKey: .text)
             images = try container.decodeIfPresent([Image].self, forKey: .images)?.count ?? 0
+            coordinator = try container.decodeIfPresent(Bool.self, forKey: .coordinator)
         }
     }
 }

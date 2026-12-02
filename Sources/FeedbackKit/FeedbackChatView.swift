@@ -108,7 +108,7 @@ struct FeedbackChatView: View {
 
     private var feedbackConversation: some View {
         ChatView(
-            messages: displayedMessages, emptyText: model.list.notice ?? FeedbackList.agentNotice,
+            messages: displayedMessages, emptyText: route.emptyText(notice: model.list.notice),
             sent: displayedMessages.count(where: { $0.role == .mine }), readsEnd: $readsEnd, focus: $isWriting,
             extras: { message in
                 if message.id == Self.pendingID, !pendingMedia.isEmpty {
@@ -273,7 +273,7 @@ struct FeedbackChatView: View {
             }
             SessionComposer(
                 draft: model.binding(for: box), isSending: holdsReply, send: send,
-                placeholder: thread == nil ? "What should change?" : "Reply", focused: $isWriting,
+                placeholder: route.composerPlaceholder(hasThread: thread != nil), focused: $isWriting,
                 attachments: model.attachments(for: box)
             )
         }
@@ -298,6 +298,22 @@ struct FeedbackChatView: View {
 extension FeedbackList {
     /// What sending does when the Worker gives no notice: the owner's coding agent.
     static let agentNotice = "Say what to change in the app. An agent makes the change, tests it and ships a build."
+}
+
+extension FeedbackRoute {
+    func emptyText(notice: String?) -> String {
+        if case .coordinator = self {
+            return "Chat directly with the Coordinator for this app. Ask about status, priorities, or coordinate across threads."
+        }
+        return notice ?? FeedbackList.agentNotice
+    }
+
+    func composerPlaceholder(hasThread: Bool) -> String {
+        if case .coordinator = self {
+            return "Message Coordinator"
+        }
+        return hasThread ? "Reply" : "What should change?"
+    }
 }
 
 /// In place of a tidied chat's box: why it is gone, and what to do instead.

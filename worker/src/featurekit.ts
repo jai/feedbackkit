@@ -6,6 +6,7 @@
  */
 import { hasDashboardAuth } from "./access.ts";
 import { aboutInspectResponse, aboutResponse, aboutStatusResponse, putRexInspect, putRexStatus } from "./about.ts";
+import { boardChatJsonResponse, boardHtmlResponse, boardJsonResponse } from "./board.ts";
 import { aboutThreadsHtmlResponse, aboutThreadsJsonResponse } from "./tracker.ts";
 import { worldviewResponse } from "./worldview.ts";
 import {
@@ -190,6 +191,7 @@ const IMAGE_OF_CHAT_PATH = /^\/v2\/feedback\/([^/]+)\/images\/([^/]+)\/(\d{1,2})
 const UPLOADS_PATH = /^\/v2\/feedback\/uploads(?:\/([^/]+))?$/;
 const DEVICES_PATH = /^\/v2\/devices(?:\/([0-9a-f]{64,200}))?$/;
 const APNS_TOKEN = /^[0-9a-f]{64,200}$/;
+const BOARD_CHAT_PATH = /^\/board\/chats\/([^/]+)\.json$/;
 const RUNNER_PATH = /^\/runner\/(poll|claim|result|agent|wait|media)$/;
 
 function hasBearer(request: Request, token: string | undefined): boolean {
@@ -504,7 +506,22 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
     : async (work) => {
         await work;
       };
-  const { pathname } = new URL(request.url);
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (pathname === "/board" && request.method === "GET") {
+    return boardHtmlResponse();
+  }
+  if (pathname === "/board.json" && request.method === "GET") {
+    return (await hasDashboardAuth(request, env, hasBearer))
+      ? boardJsonResponse(env, parseApps(env.APPS), Date.now(), url.searchParams.get("app"))
+      : new Response("unauthorized\n", { status: 401 });
+  }
+  const boardChat = BOARD_CHAT_PATH.exec(pathname);
+  if (boardChat && request.method === "GET") {
+    return (await hasDashboardAuth(request, env, hasBearer))
+      ? boardChatJsonResponse(env, parseApps(env.APPS), boardChat[1], Date.now())
+      : new Response("unauthorized\n", { status: 401 });
+  }
   if (pathname === "/about" && request.method === "GET") {
     return aboutResponse();
   }

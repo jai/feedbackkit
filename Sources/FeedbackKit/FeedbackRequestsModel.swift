@@ -20,12 +20,14 @@ struct PendingMessage: Equatable, Sendable {
 enum FeedbackRoute: Hashable, Sendable {
     case new(UUID)
     case thread(String)
+    case coordinator
 
     /// Its draft, screenshots and words on their way.
     var box: String {
         switch self {
         case .new(let id): "new-\(id.uuidString)"
         case .thread(let id): id
+        case .coordinator: "coordinator"
         }
     }
 }
@@ -74,6 +76,10 @@ public final class FeedbackRequestsModel {
     private(set) var pending: [String: PendingMessage] = [:]
     /// The thread each new conversation became with its first message.
     private(set) var started: [UUID: String] = [:]
+    /// The persistent Coordinator thread started from this launch before the next list read returns it.
+    private(set) var startedCoordinatorID: String?
+    /// Active status filter on the individual feedback threads below the pinned Coordinator entry.
+    public var statusFilter: FeedbackStatusFilter = .all
     /// The screenshots in each box, kept with its draft.
     @ObservationIgnored private var attachmentBoxes: [String: ComposerAttachments] = [:]
     /// Which boxes are sending.
@@ -152,46 +158,6 @@ public final class FeedbackRequestsModel {
 
     func isSending(_ box: String) -> Bool { sending.contains(box) }
 
-    /// The thread a conversation is, once it is one.
-    func thread(for route: FeedbackRoute) -> String? {
-        switch route {
-        case .new(let id): started[id]
-        case .thread(let id): id
-        }
-    }
-
-    /// Native selection may echo the same thread after a refresh. Keep its starting route and draft box then.
-    func route(for selection: String?, keeping current: FeedbackRoute?) -> FeedbackRoute? {
-        if current.flatMap(thread(for:)) == selection { return current }
-        return selection.map(FeedbackRoute.thread)
-    }
-
-    /// Where a requested chat shows: alone over the list in the narrow layout, picked in the wide one. A conversation
-    /// started here that became that chat keeps its route, and so its draft.
-    func open(
-        _ request: FeedbackOpenRequest, stacked path: [FeedbackRoute], selected: FeedbackRoute?
-    ) -> (path: [FeedbackRoute], selection: FeedbackRoute?) {
-        let stacked = route(for: request.chat, keeping: path.last) ?? .thread(request.chat)
-        return ([stacked], route(for: request.chat, keeping: selected))
-    }
-
-    func compose(reusing route: FeedbackRoute?) -> FeedbackRoute {
-        if case .new(let id) = route, started[id] == nil {
-            return .new(id)
-        }
-        return .new(UUID())
-    }
-
-    /// Its title: the list's, else the first words sent, else nothing yet.
-    func title(for route: FeedbackRoute) -> String? {
-        guard let id = thread(for: route) else {
-            return nil
-        }
-        return list.threads.first { $0.id == id }?.title
-            ?? chats[id]?.messages.first { $0.isJai }?.text
-            ?? pending[route.box]?.text
-    }
-
     func attachments(for box: String) -> ComposerAttachments {
         let attachments = attachmentBoxes[box] ?? ComposerAttachments()
         attachmentBoxes[box] = attachments
@@ -227,10 +193,12 @@ public final class FeedbackRequestsModel {
             let images = outgoing.images.map { MessageImage(jpeg: $0) }
             let videos = try await upload(outgoing.videos.map(\.clip), for: box)
             let previous = attempted[box]
+            let isStartingCoordinator = route == .coordinator && thread == nil
             let message = FeedbackMessage(
                 text: text, build: previous?.build ?? build, images: images, videos: videos.isEmpty ? nil : videos,
                 client_ref: previous.flatMap { $0.repeats(text, images, videos) ? $0.client_ref : nil }
-                    ?? UUID().uuidString
+                    ?? UUID().uuidString,
+                coordinator: isStartingCoordinator ? true : nil
             )
             attempted[box] = message
             pending[box]?.clientRef = message.client_ref
@@ -242,20 +210,30 @@ public final class FeedbackRequestsModel {
                 return
             }
             let chat = try await client.send(message, to: thread)
-            // Once ACP has a snapshot, REST writes must not replace the visible transcript.
-            if liveChats[chat.id]?.chat.cursor == nil { chats[chat.id] = chat }
-            attempted[box] = nil
-            videosSent(box, taken, in: chat, message)
-            if case .new(let id) = route, thread == nil {
-                started[id] = chat.id
-                await refresh()
-            } else {
-                answered(chat.id)
-            }
+            await recordSent(chat, route: route, existingThread: thread, taken: taken, message: message)
         } catch {
             drafts[box] = text
             attachments.restore(taken)
             self.error = sendProblem(error)
+        }
+    }
+
+    private func recordSent(
+        _ chat: FeedbackChat, route: FeedbackRoute, existingThread: String?,
+        taken: [ComposerImage], message: FeedbackMessage
+    ) async {
+        // Once ACP has a snapshot, REST writes must not replace the visible transcript.
+        if liveChats[chat.id]?.chat.cursor == nil { chats[chat.id] = chat }
+        attempted[route.box] = nil
+        videosSent(route.box, taken, in: chat, message)
+        if case .new(let id) = route, existingThread == nil {
+            started[id] = chat.id
+            await refresh()
+        } else if case .coordinator = route, existingThread == nil {
+            startedCoordinatorID = chat.id
+            await refresh()
+        } else {
+            answered(chat.id)
         }
     }
 
@@ -367,6 +345,16 @@ extension FeedbackRequestsModel {
         if case .new(let started) = route, thread == nil {
             self.started[started] = id
             list.threads.insert(FeedbackInitialMessage.sampleThread(id: id, text: message.text, createdAt: now().ISO8601Format()), at: 0)
+        } else if case .coordinator = route, thread == nil {
+            startedCoordinatorID = id
+            list.threads.insert(
+                FeedbackThread(
+                    id: id, title: "Coordinator", createdAt: now().ISO8601Format(),
+                    agent: FeedbackThreadAgent(state: .working, activity: "Reading the app"),
+                    initialMessage: message.text, isCoordinator: true
+                ),
+                at: 0
+            )
         }
         Task {
             try? await wait(.seconds(3))
@@ -383,11 +371,6 @@ extension FeedbackRequestsModel {
 
 /// Archive on this device (#14).
 extension FeedbackRequestsModel {
-    /// The list's chats less the archived ones, newest first.
-    var visibleThreads: [FeedbackThread] { list.threads.filter { !archived.contains($0.id) } }
-    /// The archived chats the list still has, newest first.
-    var archivedThreads: [FeedbackThread] { list.threads.filter { archived.contains($0.id) } }
-
     func archive(_ thread: String) { setArchived(archived.union([thread])) }
 
     func unarchive(_ thread: String) { setArchived(archived.subtracting([thread])) }

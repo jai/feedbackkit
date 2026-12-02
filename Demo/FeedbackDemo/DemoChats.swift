@@ -31,7 +31,7 @@ extension DemoRole {
         )
     }
 
-    /// The list's state for a seeded chat, as the Worker derives it: queued, working, the agent spoke last (needs you), or idle.
+    /// The list's state for a seeded chat, as the Worker derives it: queued, working, asking, needs you, or idle.
     private static func agent(of seed: SeedChat) -> FeedbackThreadAgent {
         if seed.isQueued {
             return FeedbackThreadAgent(state: .working, activity: nil, isQueued: true)
@@ -39,12 +39,15 @@ extension DemoRole {
         if seed.chat.isWorking {
             return FeedbackThreadAgent(state: .working, activity: seed.chat.activity)
         }
+        if seed.asks {
+            return FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true)
+        }
         return seed.chat.messages.last?.role == "agent" ? FeedbackThreadAgent(state: .needsYou) : FeedbackThreadAgent(state: .idle)
     }
 
     private var chats: [SeedChat] {
         switch self {
-        case .owner: [.queued, .working, .merged, .shipped, .failed]
+        case .owner: [.queued, .working, .merged, .shipped, .failed, .question]
         case .builder: [.reviewing, .pullRequest]
         case .everyone: [.issue]
         }
@@ -56,6 +59,7 @@ private struct SeedChat {
     let title: String
     let age: Age
     let isQueued: Bool
+    let asks: Bool
     let chat: FeedbackChat
 
     enum Age {
@@ -74,8 +78,8 @@ private struct SeedChat {
     }
 
     init(_ id: String, title: String? = nil, age: Age, messages: [(String, String)], isWorking: Bool = false,
-         isQueued: Bool = false, activity: String? = nil, problem: String? = nil, costCents: Int? = nil,
-         delivery: FeedbackMessageDelivery = .delivered, screenshots: [String: Int] = [:],
+         isQueued: Bool = false, asks: Bool = false, activity: String? = nil, problem: String? = nil,
+         costCents: Int? = nil, delivery: FeedbackMessageDelivery = .delivered, screenshots: [String: Int] = [:],
          shipped: FeedbackShipped? = nil) {
         let messages = messages.enumerated().map { index, message in
             FeedbackChat.Message(id: "m\(index + 1)", role: message.0, text: message.1)
@@ -83,6 +87,7 @@ private struct SeedChat {
         self.title = title ?? messages.first?.text ?? id
         self.age = age
         self.isQueued = isQueued
+        self.asks = asks
         chat = FeedbackChat(
             id: id, messages: messages, isWorking: isWorking || isQueued, activity: activity, problem: problem,
             costCents: costCents, builderOnline: true, screenshots: screenshots,
@@ -164,6 +169,17 @@ private struct SeedChat {
         "demo-export-csv", age: .days(1),
         messages: [("you", "Export my notes as CSV")],
         problem: "This message didn't reach the builder Mac. Send it again to retry.", delivery: .failed
+    )
+
+    /// Owner: agent asked a clarifying question and is waiting on a reply.
+    static let question = SeedChat(
+        "demo-digest-order",
+        age: .days(2),
+        messages: [
+            ("you", "Group daily digest notes cleanly"),
+            ("agent", "Should the digest group notes by folder or by date?"),
+        ],
+        asks: true, costCents: 24
     )
 
     /// Builder: the agent is working toward a pull request.

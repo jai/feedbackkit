@@ -16,6 +16,8 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     public let ended: Bool
     /// The sender's full initial message text, for the row's expandable preview; nil from older Workers or media-only chats.
     public let initialMessage: String?
+    /// True when this thread is the app's persistent pinned Coordinator conversation.
+    public let isCoordinator: Bool
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
@@ -23,7 +25,7 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     ) {
         self.init(
             id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: false, initialMessage: nil
+            ended: false, initialMessage: nil, isCoordinator: false
         )
     }
 
@@ -33,13 +35,23 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     ) {
         self.init(
             id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: ended, initialMessage: nil
+            ended: ended, initialMessage: nil, isCoordinator: false
         )
     }
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
         shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String?
+    ) {
+        self.init(
+            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
+            ended: ended, initialMessage: initialMessage, isCoordinator: false
+        )
+    }
+
+    public init(
+        id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
+        shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String? = nil, isCoordinator: Bool
     ) {
         self.id = id
         self.title = title
@@ -49,9 +61,12 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         self.shipped = shipped
         self.ended = ended
         self.initialMessage = FeedbackInitialMessage.normalized(initialMessage)
+        self.isCoordinator = isCoordinator
     }
 
-    private enum CodingKeys: String, CodingKey { case id, title, createdAt, thread, agent, shipped, ended, initialMessage }
+    private enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, thread, agent, shipped, ended, initialMessage, coordinator
+    }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -63,6 +78,7 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         shipped = FeedbackShipped.decodeLenient(container, forKey: .shipped)
         ended = (try? container.decodeIfPresent(Bool.self, forKey: .ended)) ?? false
         initialMessage = FeedbackInitialMessage.normalized(try? container.decodeIfPresent(String.self, forKey: .initialMessage))
+        isCoordinator = (try? container.decodeIfPresent(Bool.self, forKey: .coordinator)) ?? false
     }
 }
 
@@ -283,6 +299,7 @@ struct FeedbackMessage: Encodable, Sendable {
     var videos: [MessageVideo]?
     // swiftlint:disable:next identifier_name
     let client_ref: String
+    var coordinator: Bool? = nil
 }
 
 /// Made-up requests and no Worker, for UI tests and screenshots: a send is answered a moment later.
@@ -364,6 +381,9 @@ extension FeedbackThread: Encodable {
         try fields.encodeIfPresent(shipped, forKey: .shipped)
         try fields.encode(ended, forKey: .ended)
         try fields.encodeIfPresent(initialMessage, forKey: .initialMessage)
+        if isCoordinator {
+            try fields.encode(true, forKey: .coordinator)
+        }
     }
 }
 

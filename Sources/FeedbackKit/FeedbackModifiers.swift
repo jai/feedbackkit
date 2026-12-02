@@ -23,6 +23,12 @@ extension View {
         modifier(UnsentRow())
     }
 
+    /// The pinned Coordinator row at the head of the list: matches the list rows' edge-to-edge card ground on iOS and
+    /// native selection fill on macOS.
+    func pinnedRow(isSelected: Bool) -> some View {
+        modifier(PinnedRow(isSelected: isSelected))
+    }
+
     /// A note or a button of the list's that is no row of feedback: on the page, with no hairline around it.
     func onPage() -> some View {
         #if os(iOS)
@@ -117,6 +123,24 @@ private struct UnsentRow: ViewModifier {
         content
             .listRowInsets(theme.spacing.rowInsets)
             .listRowBackground(FeedbackRowCard(isSelected: true))
+            .listRowSeparator(.hidden)
+        #endif
+    }
+}
+
+private struct PinnedRow: ViewModifier {
+    let isSelected: Bool
+    @Environment(\.chatTheme) private var theme
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .listRowInsets(theme.spacing.rowInsets)
+            .listRowBackground(isSelected ? theme.groundFill : Color.clear)
+        #else
+        content
+            .listRowInsets(theme.spacing.rowInsets)
+            .listRowBackground(FeedbackRowCard(isSelected: isSelected))
             .listRowSeparator(.hidden)
         #endif
     }

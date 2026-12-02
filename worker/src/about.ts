@@ -934,6 +934,7 @@ const ABOUT_HTML = `<!doctype html>
     </div>
     <div class="controls">
       <a class="btn" href="https://systems-floorplan.pages.dev/">← Systems Home</a>
+      <a class="btn worldview" href="/board">Kanban Board →</a>
       <a class="btn worldview" href="/about/threads">Full Tracker →</a>
       <a class="btn" href="/about/worldview">Mental Model (30s)</a>
       <button class="btn" id="openInspectorBtn" type="button">Inspector</button>

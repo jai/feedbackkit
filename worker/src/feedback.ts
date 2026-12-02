@@ -61,6 +61,8 @@ export interface FeedbackThread {
   shipped?: Shipped | null;
   /** The runner tidied the agent's chat away: a reply can't reach it, so the chat is read-only. */
   ended?: true;
+  /** Persistent coordinator chat for this app and sender, pinned separately from individual feedback threads. */
+  coordinator?: true;
 }
 
 /**
@@ -121,6 +123,8 @@ export interface FeedbackInput {
   images: FeedbackImage[];
   /** After the pictures; absent from callers before videos. */
   videos?: FeedbackVideo[];
+  /** True when starting or messaging the app's persistent coordinator conversation. */
+  coordinator?: true;
 }
 
 export type MessageStatus = "pending" | "delivering" | "delivered" | "failed" | "removed";
@@ -192,6 +196,8 @@ export interface RunnerWork {
   at: number;
   /** How the sender's app names them ("Jai"); null: by their login. */
   name: string | null;
+  /** True when this message belongs to the app's persistent coordinator conversation. */
+  coordinator?: true;
 }
 
 /** R2, as this needs it for screenshots and videos. */
@@ -238,6 +244,7 @@ interface ChatRow {
   thread_host: string | null;
   thread_id: string | null;
   sender_name: string | null;
+  is_coordinator?: number;
 }
 
 interface MessageRow {
@@ -275,7 +282,7 @@ async function chatRow(store: FeedbackStore, chat: string, kind: "agent" | "issu
   }
   return store.db
     .prepare(
-      "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name FROM chats" +
+      "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name, is_coordinator FROM chats" +
         " WHERE id = ? AND app = ? AND login = ? AND kind = ?",
     )
     .bind(chat, store.app, store.login, kind)
@@ -308,11 +315,12 @@ export function newId(prefix: string): string {
 
 /** Words, screenshots, videos or any of them; `null` for anything the agent should not get. */
 export function parseFeedbackInput(body: unknown): FeedbackInput | null {
-  const { text, build, images, videos } = (body ?? {}) as {
+  const { text, build, images, videos, coordinator } = (body ?? {}) as {
     text?: unknown;
     build?: unknown;
     images?: unknown;
     videos?: unknown;
+    coordinator?: unknown;
   };
   const pictures = parseImages(images);
   const films = parseVideos(videos);
@@ -322,7 +330,8 @@ export function parseFeedbackInput(body: unknown): FeedbackInput | null {
     pictures === null ||
     films === null ||
     pictures.length + films.length > MAX_ATTACHMENTS ||
-    (!text.trim() && !pictures.length && !films.length)
+    (!text.trim() && !pictures.length && !films.length) ||
+    (coordinator !== undefined && typeof coordinator !== "boolean")
   ) {
     return null;
   }
@@ -331,6 +340,7 @@ export function parseFeedbackInput(body: unknown): FeedbackInput | null {
     build: typeof build === "string" && /^[\w.-]{1,20}$/.test(build) ? build : null,
     images: pictures,
     videos: films,
+    ...(coordinator === true ? { coordinator: true as const } : {}),
   };
 }
 
@@ -397,7 +407,7 @@ export function titleOf(text: string, untitled = "Screenshot"): string {
 async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"): Promise<FeedbackThread[]> {
   const { results } = await store.db
     .prepare(
-      "SELECT id, title, created_at, thread_host, thread_id, agent," +
+      "SELECT id, title, created_at, thread_host, thread_id, agent, is_coordinator," +
         " (SELECT text FROM messages WHERE chat = chats.id AND (status IS NULL OR status != 'removed')" +
         " ORDER BY first DESC, at ASC, id ASC LIMIT 1) AS initial_message," +
         // A message that failed waits for nothing: it never makes the row Queued.
@@ -424,6 +434,7 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
       createdAt: new Date(row.created_at).toISOString(),
       ...(initialMessage ? { initialMessage } : {}),
       ...(kind === "agent" ? agentRow(row) : {}),
+      ...(row.is_coordinator === 1 ? { coordinator: true as const } : {}),
     };
   });
 }
@@ -629,32 +640,45 @@ export async function addMessage(
   now: number,
   clientRef: string | null = null,
 ): Promise<{ chat: string; message: string } | null> {
-  if (chat && !(await chatRow(store, chat))) {
+  let target = chat;
+  if (target && !(await chatRow(store, target))) {
     return null;
+  }
+  if (target === null && input.coordinator === true) {
+    const existing = await store.db
+      .prepare(
+        "SELECT id, agent FROM chats WHERE app = ? AND login = ? AND kind = 'agent' AND is_coordinator = 1" +
+          " ORDER BY created_at DESC LIMIT 1",
+      )
+      .bind(store.app, store.login)
+      .first<{ id: string; agent: string | null }>();
+    const existingAgent = existing?.agent ? (JSON.parse(existing.agent) as AgentSide) : null;
+    if (existing && !existingAgent?.ended) {
+      target = existing.id;
+    }
   }
   const videos = await readyUploads(store, input.videos ?? []);
   if (videos === null) {
     throw new Error("a video is not the sender's ready upload");
   }
-  const id = chat ?? newId("fb");
+  const id = target ?? newId("fb");
   const message = newId("m");
   const keys = input.images.map((_, index) => imageKey(store.prefix, id, message, index));
   await Promise.all(input.images.map((image, index) => store.bucket.put(keys[index], JSON.stringify(image))));
   const writes: D1PreparedStatement[] = [];
-  if (chat === null) {
+  if (target === null) {
+    const isCoordinator = input.coordinator === true ? 1 : 0;
+    const title =
+      input.coordinator === true
+        ? "Coordinator"
+        : titleOf(input.text, !input.images.length && videos.length ? "Video" : "Screenshot");
     writes.push(
       store.db
         .prepare(
-          "INSERT INTO chats (id, app, login, kind, title, created_at, sender_name) VALUES (?, ?, ?, 'agent', ?, ?, ?)",
+          "INSERT INTO chats (id, app, login, kind, title, created_at, sender_name, is_coordinator)" +
+            " VALUES (?, ?, ?, 'agent', ?, ?, ?, ?)",
         )
-        .bind(
-          id,
-          store.app,
-          store.login,
-          titleOf(input.text, !input.images.length && videos.length ? "Video" : "Screenshot"),
-          now,
-          store.name ?? null,
-        ),
+        .bind(id, store.app, store.login, title, now, store.name ?? null, isCoordinator),
     );
   } else if (store.name) {
     writes.push(store.db.prepare("UPDATE chats SET sender_name = ? WHERE id = ?").bind(store.name, id));
@@ -673,7 +697,7 @@ export async function addMessage(
         input.text,
         input.build,
         input.images.length + videos.length,
-        chat === null ? 1 : 0,
+        target === null ? 1 : 0,
         id,
         clientRef,
       ),
@@ -902,18 +926,27 @@ export async function runnerPoll(
 export async function pendingWork(store: FeedbackStore): Promise<RunnerWork[]> {
   const { results } = await store.db
     .prepare(
-      "SELECT m.chat AS chat, m.id AS message, m.first AS first, m.at AS at, c.sender_name AS name" +
+      "SELECT m.chat AS chat, m.id AS message, m.first AS first, m.at AS at, c.sender_name AS name," +
+        " c.is_coordinator AS is_coordinator" +
         " FROM messages m JOIN chats c ON c.id = m.chat" +
         " WHERE m.status = 'pending' AND c.app = ? AND c.login = ? AND c.kind = 'agent' ORDER BY m.at, m.id",
     )
     .bind(store.app, store.login)
-    .all<{ chat: string; message: string; first: number; at: number; name: string | null }>();
+    .all<{
+      chat: string;
+      message: string;
+      first: number;
+      at: number;
+      name: string | null;
+      is_coordinator: number;
+    }>();
   return results.map((row) => ({
     chat: row.chat,
     message: row.message,
     first: row.first === 1,
     at: row.at,
     name: row.name,
+    ...(row.is_coordinator === 1 ? { coordinator: true as const } : {}),
   }));
 }
 
@@ -947,6 +980,7 @@ export type ClaimAnswer =
       images: FeedbackImage[];
       videos: ClaimedVideo[];
       title: string;
+      coordinator?: true;
     }
   | { ok: false; status: 404 | 409 };
 
@@ -977,7 +1011,8 @@ export async function runnerClaim(store: FeedbackStore, chat: string, id: string
   const images = await Promise.all(
     pictures.map(async ({ r2_key }) => (await (await store.bucket.get(r2_key))?.json<FeedbackImage>()) ?? undefined),
   );
-  const title = (await chatRow(store, chat))?.title ?? titleOf(found.text);
+  const info = await chatRow(store, chat);
+  const title = info?.title ?? titleOf(found.text);
   return {
     ok: true,
     text: found.text,
@@ -988,6 +1023,7 @@ export async function runnerClaim(store: FeedbackStore, chat: string, id: string
       .filter((row) => isVideo(row.media_type))
       .map((row) => ({ index: row.idx, media_type: row.media_type, size: row.size, duration_ms: row.duration_ms })),
     title,
+    ...(info?.is_coordinator === 1 ? { coordinator: true as const } : {}),
   };
 }
 

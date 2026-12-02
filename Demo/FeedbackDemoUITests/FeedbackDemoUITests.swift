@@ -28,9 +28,15 @@ final class FeedbackDemoUITests: XCTestCase {
         app.buttons["Archive"].firstMatch.tap()
         XCTAssertTrue(row.waitForNonExistence(timeout: 5), "the archived chat left the list")
         let show = app.buttons["feedback-show-archived"]
+        if !show.waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
         XCTAssertTrue(show.waitForExistence(timeout: 5))
         XCTAssertEqual(show.label, "Show archived (1)")
         show.tap()
+        if !text(title).waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
         XCTAssertTrue(text(title).waitForExistence(timeout: 5))
         screenshot("archived-chats")
         app.buttons["feedback-unarchive"].firstMatch.tap()
