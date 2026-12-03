@@ -167,6 +167,23 @@ struct FeedbackInitialMessagePreview: View {
     }
 
     var body: some View {
+        switch style {
+        case .preview:
+            HStack(alignment: .firstTextBaseline, spacing: ChatSpace.xs) {
+                Image(systemName: "paperplane.fill")
+                    .symbolRenderingMode(.hierarchical)
+                    .font(theme.font(.caption2))
+                    .foregroundStyle(theme.inkQuiet)
+                    .accessibilityLabel("Your message")
+                    .accessibilityIdentifier("feedback-row-sent-marker")
+                measuredText
+            }
+        case .primaryMessage:
+            measuredText
+        }
+    }
+
+    private var measuredText: some View {
         styledText(isExpanded ? text : collapsedDisplayText)
             .lineLimit(isExpanded ? nil : FeedbackInitialMessage.collapsedLineLimit)
             .multilineTextAlignment(.leading)

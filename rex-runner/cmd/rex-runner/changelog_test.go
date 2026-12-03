@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+)
+
+func TestParseMediaSpecAndTypeInference(t *testing.T) {
+	p, capStr := parseMediaSpec("/tmp/after.png::Fixed dark mode header")
+	if p != "/tmp/after.png" || capStr != "Fixed dark mode header" {
+		t.Fatalf("got path=%q cap=%q", p, capStr)
+	}
+	p2, cap2 := parseMediaSpec("/tmp/clip.mp4")
+	if p2 != "/tmp/clip.mp4" || cap2 != "" {
+		t.Fatalf("got path=%q cap=%q", p2, cap2)
+	}
+
+	ct, kind, err := inferMediaTypeAndKind("shot.png", "")
+	if err != nil || ct != "image/png" || kind != "image" {
+		t.Fatalf("png: ct=%q kind=%q err=%v", ct, kind, err)
+	}
+	ct, kind, err = inferMediaTypeAndKind("strip.png", "contact_sheet")
+	if err != nil || ct != "image/png" || kind != "contact_sheet" {
+		t.Fatalf("sheet: ct=%q kind=%q err=%v", ct, kind, err)
+	}
+	ct, kind, err = inferMediaTypeAndKind("scroll.mp4", "")
+	if err != nil || ct != "video/mp4" || kind != "video" {
+		t.Fatalf("mp4: ct=%q kind=%q err=%v", ct, kind, err)
+	}
+	if _, _, err := inferMediaTypeAndKind("notes.txt", ""); err == nil {
+		t.Fatal("expected unsupported extension error")
+	}
+}
+
+func TestReportUploadsMediaUpsertsEntryAndQueuesChangelogLink(t *testing.T) {
+	oldProbe := probeMediaDimensions
+	defer func() { probeMediaDimensions = oldProbe }()
+	probeMediaDimensions = func(path, kind string) (int, int, int64) {
+		if kind == "video" {
+			return 1179, 2556, 8400
+		}
+		return 1179, 2556, 0
+	}
+
+	var mediaHeaders []http.Header
+	var entryBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/runner/changelog/media":
+			mediaHeaders = append(mediaHeaders, r.Header.Clone())
+			_, _ = io.ReadAll(r.Body)
+			_, _ = w.Write([]byte(`{"ok":true,"id":"cm_0123456789abcdef"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/runner/changelog/entry":
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &entryBody)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "after.png")
+	if err := os.WriteFile(pngPath, []byte{0x89, 0x50, 0x4e, 0x47, 1, 2, 3}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		StateDir:    filepath.Join(dir, "state"),
+		RunsDir:     filepath.Join(dir, "runs"),
+		WorkerURL:   srv.URL,
+		RunnerToken: "tok",
+	}
+	chatID := "fb_0123456789abcdef"
+	sha := strings.Repeat("a", 40)
+	err := cmdReport(context.Background(), cfg, []string{
+		"--chat", chatID,
+		"--status", "done",
+		"--summary", "Fixed banner spacing",
+		"--pr", "https://github.com/acme/notes/commit/" + sha,
+		"--media", pngPath + "::After on simulator",
+		"--category", "design",
+		"--area", "Alerts",
+		"--changelog-title", "Align reminder banner cleanly",
+		"--changelog-summary", "Moved banner above tab stack.",
+		"--grade", "verified",
+		"--platform", "iOS",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mediaHeaders) != 1 {
+		t.Fatalf("expected 1 media upload, got %d", len(mediaHeaders))
+	}
+	if mediaHeaders[0].Get("X-Chat-Id") != chatID || mediaHeaders[0].Get("X-Side") != "after" || mediaHeaders[0].Get("X-Width") != "1179" {
+		t.Fatalf("unexpected media headers: %+v", mediaHeaders[0])
+	}
+	if entryBody["headline"] != "Align reminder banner cleanly" || entryBody["area"] != "Alerts" || entryBody["grade"] != "verified" || entryBody["verified_sha"] != sha {
+		t.Fatalf("unexpected entry body: %+v", entryBody)
+	}
+	pending, _, err := inbox.New(cfg.StateDir).Pending()
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%d err=%v", len(pending), err)
+	}
+	if !strings.Contains(pending[0].Attachments, "/changelog#"+chatID) {
+		t.Fatalf("expected changelog link in inbox attachments, got %q", pending[0].Attachments)
+	}
+}
+
+func TestReplySupportsAreaAndAfterMedia(t *testing.T) {
+	oldProbe := probeMediaDimensions
+	defer func() { probeMediaDimensions = oldProbe }()
+	probeMediaDimensions = func(path, kind string) (int, int, int64) { return 800, 600, 0 }
+
+	var agentPost map[string]any
+	var mediaUploads int
+	var entryPost map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/runner/agent":
+			_ = json.Unmarshal(raw, &agentPost)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/runner/changelog/media":
+			mediaUploads++
+			_, _ = w.Write([]byte(`{"ok":true,"id":"cm_abcdef0123456789"}`))
+		case "/runner/changelog/entry":
+			_ = json.Unmarshal(raw, &entryPost)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "proof.jpg")
+	_ = os.WriteFile(imgPath, []byte{0xff, 0xd8, 0xff, 0xe0}, 0o600)
+	cfg := config.Config{StateDir: filepath.Join(dir, "state"), WorkerURL: srv.URL, RunnerToken: "tok"}
+
+	err := cmdReply(context.Background(), cfg, []string{
+		"--chat", "fb_1122334455667788",
+		"--app", "notes",
+		"--login", "octocat",
+		"--title", "Enlarge sync button",
+		"--area", "Sync",
+		"--category", "design",
+		"--after", imgPath + "::44pt button",
+		"--text", "Shipped!",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agentPost["area"] != "Sync" || agentPost["title"] != "Enlarge sync button" {
+		t.Fatalf("agentPost = %+v", agentPost)
+	}
+	if mediaUploads != 1 {
+		t.Fatalf("expected 1 after-media upload, got %d", mediaUploads)
+	}
+	if entryPost["category"] != "design" || entryPost["area"] != "Sync" {
+		t.Fatalf("entryPost = %+v", entryPost)
+	}
+	rec, err := state.LoadChat(cfg.StateDir, "fb_1122334455667788")
+	if err != nil || rec.Area != "Sync" {
+		t.Fatalf("saved chat record area = %q err=%v", rec.Area, err)
+	}
+}
+
+func TestBuilderRulesIncludeVisualProofHandback(t *testing.T) {
+	if !strings.Contains(builderRules, "--media") || !strings.Contains(builderRules, "Visual proof") {
+		t.Fatalf("builderRules missing visual proof handback guidance: %q", builderRules)
+	}
+}

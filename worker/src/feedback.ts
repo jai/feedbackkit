@@ -1,3 +1,4 @@
+import { buildAutoChangelogUpsert, normalizeArea } from "./changelog.ts";
 import type { Chat, ChatMessage } from "./chat.ts";
 import { parseShipped, type Shipped } from "./shipped.ts";
 
@@ -63,6 +64,8 @@ export interface FeedbackThread {
   ended?: true;
   /** Persistent coordinator chat for this app and sender, pinned separately from individual feedback threads. */
   coordinator?: true;
+  /** Optional Feature Area tag (e.g. "Alerts", "Workspaces", "PR Diff") for chip display and grouping. */
+  area?: string;
 }
 
 /**
@@ -245,6 +248,7 @@ interface ChatRow {
   thread_id: string | null;
   sender_name: string | null;
   is_coordinator?: number;
+  area?: string | null;
 }
 
 interface MessageRow {
@@ -282,7 +286,7 @@ async function chatRow(store: FeedbackStore, chat: string, kind: "agent" | "issu
   }
   return store.db
     .prepare(
-      "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name, is_coordinator FROM chats" +
+      "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name, is_coordinator, area FROM chats" +
         " WHERE id = ? AND app = ? AND login = ? AND kind = ?",
     )
     .bind(chat, store.app, store.login, kind)
@@ -407,7 +411,7 @@ export function titleOf(text: string, untitled = "Screenshot"): string {
 async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"): Promise<FeedbackThread[]> {
   const { results } = await store.db
     .prepare(
-      "SELECT id, title, created_at, thread_host, thread_id, agent, is_coordinator," +
+      "SELECT id, title, created_at, thread_host, thread_id, agent, is_coordinator, area," +
         " (SELECT text FROM messages WHERE chat = chats.id AND (status IS NULL OR status != 'removed')" +
         " ORDER BY first DESC, at ASC, id ASC LIMIT 1) AS initial_message," +
         // A message that failed waits for nothing: it never makes the row Queued.
@@ -428,6 +432,7 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
     >();
   return results.map((row) => {
     const initialMessage = row.initial_message?.trim() ?? "";
+    const area = normalizeArea(row.area);
     return {
       id: row.id,
       title: row.title,
@@ -435,6 +440,7 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
       ...(initialMessage ? { initialMessage } : {}),
       ...(kind === "agent" ? agentRow(row) : {}),
       ...(row.is_coordinator === 1 ? { coordinator: true as const } : {}),
+      ...(area ? { area } : {}),
     };
   });
 }
@@ -1068,6 +1074,21 @@ export function parseAgentTitle(body: unknown): string | undefined | null {
   return normalized.length > 0 && normalized.length <= 140 ? normalized : null;
 }
 
+/**
+ * An optional Feature Area tag from the runner (`POST /runner/agent`): accepts `area`. Returns `undefined` when
+ * omitted or null, normalized single-line text up to 40 characters when valid, or `null` when invalid.
+ */
+export function parseAgentArea(body: unknown): string | undefined | null {
+  const { area } = (body ?? {}) as Record<string, unknown>;
+  if (area === undefined || area === null) {
+    return undefined;
+  }
+  if (typeof area !== "string") {
+    return null;
+  }
+  return normalizeArea(area);
+}
+
 /** The runner's look at the agent: its messages so far, whether it is working, and where it runs. */
 export function parseAgentSide(body: unknown, now: number): AgentSide | null {
   const { messages, isWorking, activity, thread, shipped, ended, asks } = (body ?? {}) as Record<string, unknown>;
@@ -1154,29 +1175,36 @@ export async function messageImage(
   return { bytes: Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0)), mediaType: image.media_type };
 }
 
-/** A chat's title and its agent side as it stands, before the runner replaces the side. */
+/** A chat's title, area, and agent side as it stands, before the runner replaces the side. */
 export async function chatSide(
   store: FeedbackStore,
   chat: string,
-): Promise<{ title: string; agent: AgentSide | null } | null> {
+): Promise<{ title: string; area: string | null; agent: AgentSide | null } | null> {
   const row = await chatRow(store, chat);
-  return row ? { title: row.title, agent: row.agent ? (JSON.parse(row.agent) as AgentSide) : null } : null;
+  return row
+    ? { title: row.title, area: row.area ?? null, agent: row.agent ? (JSON.parse(row.agent) as AgentSide) : null }
+    : null;
 }
 
 /**
  * One of the sender's chats removed with all it keeps: its messages and their screenshots' and videos' rows, the
- * agent's words, and the send receipts that name it. Answers the screenshots' and videos' R2 keys, for the caller to
+ * agent's words, changelog rows/media, and the send receipts that name it. Answers the R2 keys for the caller to
  * remove; null when the chat is not the sender's.
  */
 export async function deleteChat(store: FeedbackStore, chat: string): Promise<string[] | null> {
   if (!(await chatRow(store, chat))) {
     return null;
   }
-  const { results } = await store.db
-    .prepare("SELECT i.r2_key AS r2_key FROM images i JOIN messages m ON m.id = i.message WHERE m.chat = ?")
-    .bind(chat)
-    .all<{ r2_key: string }>();
+  const [imageRows, changelogMediaRows] = await Promise.all([
+    store.db
+      .prepare("SELECT i.r2_key AS r2_key FROM images i JOIN messages m ON m.id = i.message WHERE m.chat = ?")
+      .bind(chat)
+      .all<{ r2_key: string }>(),
+    store.db.prepare("SELECT r2_key FROM changelog_media WHERE chat_id = ?").bind(chat).all<{ r2_key: string }>(),
+  ]);
   await store.db.batch([
+    store.db.prepare("DELETE FROM changelog_media WHERE chat_id = ?").bind(chat),
+    store.db.prepare("DELETE FROM changelog_entries WHERE chat_id = ?").bind(chat),
     store.db.prepare("DELETE FROM uploads WHERE message IN (SELECT id FROM messages WHERE chat = ?)").bind(chat),
     store.db.prepare("DELETE FROM images WHERE message IN (SELECT id FROM messages WHERE chat = ?)").bind(chat),
     store.db.prepare("DELETE FROM messages WHERE chat = ?").bind(chat),
@@ -1184,7 +1212,10 @@ export async function deleteChat(store: FeedbackStore, chat: string): Promise<st
     store.db.prepare("DELETE FROM refs WHERE app = ? AND login = ? AND chat = ?").bind(store.app, store.login, chat),
     store.db.prepare("DELETE FROM chats WHERE id = ? AND app = ? AND login = ?").bind(chat, store.app, store.login),
   ]);
-  return results.map((row) => row.r2_key);
+  return [
+    ...(imageRows.results ?? []).map((row) => row.r2_key),
+    ...(changelogMediaRows.results ?? []).map((row) => row.r2_key),
+  ];
 }
 
 export async function runnerAgent(
@@ -1192,6 +1223,7 @@ export async function runnerAgent(
   chat: string,
   agent: AgentSide,
   title?: string,
+  area?: string,
 ): Promise<404 | 200> {
   const before = await chatSide(store, chat);
   if (!before) {
@@ -1216,7 +1248,8 @@ export async function runnerAgent(
     was.thread?.host !== agent.thread?.host ||
     was.thread?.id !== agent.thread?.id ||
     JSON.stringify(was.shipped ?? null) !== JSON.stringify(agent.shipped ?? null) ||
-    (title !== undefined && title !== before.title);
+    (title !== undefined && title !== before.title) ||
+    (area !== undefined && area !== before.area);
   const steps = changed.length + (changed.length || stateMoved ? 1 : 0);
   const writes: D1PreparedStatement[] = [];
   if (steps) {
@@ -1232,34 +1265,39 @@ export async function runnerAgent(
       ),
     );
   }
+  const nextTitle = title !== undefined ? title : before.title;
+  const nextArea = area !== undefined ? area : before.area;
   writes.push(
-    title !== undefined
-      ? store.db
-          .prepare(
-            "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ?, title = ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
-          )
-          .bind(
-            JSON.stringify(agent),
-            agent.thread?.host ?? null,
-            agent.thread?.id ?? null,
-            title,
-            chat,
-            store.app,
-            store.login,
-          )
-      : store.db
-          .prepare(
-            "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
-          )
-          .bind(
-            JSON.stringify(agent),
-            agent.thread?.host ?? null,
-            agent.thread?.id ?? null,
-            chat,
-            store.app,
-            store.login,
-          ),
+    store.db
+      .prepare(
+        "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ?, title = ?, area = ?" +
+          " WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
+      )
+      .bind(
+        JSON.stringify(agent),
+        agent.thread?.host ?? null,
+        agent.thread?.id ?? null,
+        nextTitle,
+        nextArea,
+        chat,
+        store.app,
+        store.login,
+      ),
   );
+  if (agent.shipped && agent.shipped.commits.length > 0) {
+    writes.push(
+      buildAutoChangelogUpsert(store.db, {
+        chatId: chat,
+        app: store.app,
+        chatTitle: nextTitle,
+        commits: agent.shipped.commits,
+        area: nextArea,
+        now: agent.updatedAt,
+      }),
+    );
+  } else if (area !== undefined) {
+    writes.push(store.db.prepare("UPDATE changelog_entries SET area = ? WHERE chat_id = ?").bind(area, chat));
+  }
   await store.db.batch(writes);
   return 200;
 }

@@ -291,6 +291,10 @@ type AgentSidePayload struct {
 	Asks bool `json:"asks,omitempty"`
 	// Title is an optional concise agentic summary/description of the request (<=140 chars), replacing the raw first-line title.
 	Title string `json:"title,omitempty"`
+	// Area is an optional Feature Area tag (<=40 chars, e.g. "Alerts", "Workspaces", "PR Diff").
+	Area string `json:"area,omitempty"`
+	// Ended marks a tidied read-only chat (preserved when syncing releases on ended chats).
+	Ended bool `json:"ended,omitempty"`
 }
 
 // PostAgent pushes the agent's messages and working status to `POST /runner/agent`.
@@ -323,4 +327,181 @@ func (c *Client) Result(ctx context.Context, item WorkItem, status, detail strin
 		return nil
 	}
 	return err
+}
+
+// ChangelogMediaUpload describes one raw image or video upload to `PUT /runner/changelog/media`.
+type ChangelogMediaUpload struct {
+	ChatID      string
+	Side        string // before | after
+	Kind        string // image | video | contact_sheet
+	ContentType string
+	Caption     string
+	Width       int
+	Height      int
+	DurationMs  int64
+	Body        []byte
+}
+
+// ChangelogMediaResponse is returned by `PUT /runner/changelog/media`.
+type ChangelogMediaResponse struct {
+	OK        bool   `json:"ok"`
+	ID        string `json:"id"`
+	ChatID    string `json:"chat_id"`
+	Side      string `json:"side"`
+	Kind      string `json:"kind"`
+	MediaType string `json:"media_type"`
+	Size      int64  `json:"size"`
+	R2Key     string `json:"r2_key"`
+}
+
+// UploadChangelogMedia streams raw image/video bytes to `PUT /runner/changelog/media`.
+func (c *Client) UploadChangelogMedia(ctx context.Context, in ChangelogMediaUpload) (ChangelogMediaResponse, error) {
+	var out ChangelogMediaResponse
+	ctx, cancel := context.WithTimeout(ctx, mediaTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.BaseURL+"/runner/changelog/media", bytes.NewReader(in.Body))
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", in.ContentType)
+	req.Header.Set("User-Agent", "feedbackkit-rex-runner")
+	req.Header.Set("X-Chat-Id", in.ChatID)
+	if in.Side != "" {
+		req.Header.Set("X-Side", in.Side)
+	}
+	if in.Kind != "" {
+		req.Header.Set("X-Kind", in.Kind)
+	}
+	if strings.TrimSpace(in.Caption) != "" {
+		req.Header.Set("X-Caption", in.Caption)
+	}
+	if in.Width > 0 {
+		req.Header.Set("X-Width", fmt.Sprintf("%d", in.Width))
+	}
+	if in.Height > 0 {
+		req.Header.Set("X-Height", fmt.Sprintf("%d", in.Height))
+	}
+	if in.DurationMs > 0 {
+		req.Header.Set("X-Duration-Ms", fmt.Sprintf("%d", in.DurationMs))
+	}
+	client := &http.Client{Timeout: mediaTimeout, Transport: c.HTTP.Transport}
+	resp, err := client.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return out, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return out, fmt.Errorf("worker /runner/changelog/media status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return out, fmt.Errorf("decode /runner/changelog/media: %w", err)
+	}
+	return out, nil
+}
+
+// ChangelogEntryPayload is sent to `POST /runner/changelog/entry`.
+type ChangelogEntryPayload struct {
+	ChatID             string `json:"chat_id"`
+	Headline           string `json:"headline,omitempty"`
+	Summary            string `json:"summary,omitempty"`
+	Category           string `json:"category,omitempty"`
+	Area               string `json:"area,omitempty"`
+	ReleaseTag         string `json:"release_tag,omitempty"`
+	ReleaseName        string `json:"release_name,omitempty"`
+	ReleaseURL         string `json:"release_url,omitempty"`
+	ReleasePublishedAt string `json:"release_published_at,omitempty"`
+	Track              string `json:"track,omitempty"`
+	VerifiedSHA        string `json:"verified_sha,omitempty"`
+	Platform           string `json:"platform,omitempty"`
+	Grade              string `json:"grade,omitempty"`
+	Hidden             *bool  `json:"hidden,omitempty"`
+}
+
+// UpsertChangelogEntry pushes curated metadata to `POST /runner/changelog/entry`.
+func (c *Client) UpsertChangelogEntry(ctx context.Context, payload ChangelogEntryPayload) error {
+	_, err := c.postJSON(ctx, "changelog/entry", payload, nil)
+	return err
+}
+
+// UnreleasedRelease mirrors `ShippedRelease` in `GET /runner/changelog/unreleased`.
+type UnreleasedRelease struct {
+	Tag         string  `json:"tag"`
+	Name        string  `json:"name"`
+	URL         string  `json:"url"`
+	Prerelease  bool    `json:"prerelease"`
+	PublishedAt *string `json:"published_at,omitempty"`
+}
+
+// UnreleasedCommit mirrors `ShippedCommit` in `GET /runner/changelog/unreleased`.
+type UnreleasedCommit struct {
+	SHA     string             `json:"sha"`
+	Title   string             `json:"title"`
+	At      *string            `json:"at"`
+	URL     string             `json:"url"`
+	CI      *string            `json:"ci"`
+	Release *UnreleasedRelease `json:"release"`
+}
+
+// UnreleasedShipped mirrors `Shipped` in `GET /runner/changelog/unreleased`.
+type UnreleasedShipped struct {
+	Commits []UnreleasedCommit `json:"commits"`
+	PRs     []json.RawMessage  `json:"prs"`
+}
+
+// UnreleasedAgentSide mirrors the stored `AgentSide` JSON returned by `GET /runner/changelog/unreleased`.
+type UnreleasedAgentSide struct {
+	Messages  []AgentMessage    `json:"messages"`
+	IsWorking bool              `json:"isWorking"`
+	Activity  *string           `json:"activity"`
+	Thread    any               `json:"thread"`
+	Shipped   UnreleasedShipped `json:"shipped"`
+	Ended     bool              `json:"ended,omitempty"`
+	Asks      bool              `json:"asks,omitempty"`
+}
+
+// UnreleasedChat is one shipped chat returned by `GET /runner/changelog/unreleased`.
+type UnreleasedChat struct {
+	ChatID          string              `json:"chat_id"`
+	App             string              `json:"app"`
+	Login           string              `json:"login"`
+	Repo            string              `json:"repo"`
+	Title           string              `json:"title"`
+	Area            *string             `json:"area,omitempty"`
+	Agent           UnreleasedAgentSide `json:"agent"`
+	Commits         []UnreleasedCommit  `json:"commits"`
+	EntryReleaseTag *string             `json:"entry_release_tag,omitempty"`
+}
+
+// ListUnreleasedChangelog fetches `GET /runner/changelog/unreleased`.
+func (c *Client) ListUnreleasedChangelog(ctx context.Context) ([]UnreleasedChat, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/runner/changelog/unreleased", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("User-Agent", "feedbackkit-rex-runner")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, answerLimitBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("worker /runner/changelog/unreleased status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		Items []UnreleasedChat `json:"items"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("decode /runner/changelog/unreleased: %w", err)
+	}
+	return out.Items, nil
 }

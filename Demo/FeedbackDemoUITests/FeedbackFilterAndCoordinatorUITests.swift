@@ -40,7 +40,33 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertFalse(row("Group daily digest notes cleanly").exists)
 
         all.tap()
-        XCTAssertTrue(row("Export my notes as CSV").waitForExistence(timeout: 5))
+        let csvRow = row("Export my notes as CSV")
+        if !csvRow.waitForExistence(timeout: 3) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(csvRow.waitForExistence(timeout: 5))
+        app.swipeDown()
+
+        // Feature Area chips, area filtering, group-by-area sections, and sent-message subtitle markers render cleanly.
+        let areaBar = app.descendants(matching: .any)["feedback-area-filter-bar"].firstMatch
+        XCTAssertTrue(areaBar.waitForExistence(timeout: 5), "area filter bar shows when threads have areas")
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-row-sent-marker"].firstMatch.exists,
+                      "sent-message marker icon distinguishes user text under agent-updated titles")
+
+        let syncArea = app.buttons["feedback-area-filter-sync"].firstMatch
+        XCTAssertTrue(syncArea.waitForExistence(timeout: 5))
+        syncArea.tap()
+        XCTAssertTrue(row("Increase sync button tap target").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("Settings should follow dark mode").exists)
+        screenshot("area-filter-sync")
+        syncArea.tap()
+
+        let groupToggle = app.buttons["feedback-group-by-area"].firstMatch
+        XCTAssertTrue(groupToggle.waitForExistence(timeout: 5))
+        groupToggle.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-area-section-threads"].firstMatch.waitForExistence(timeout: 5))
+        screenshot("group-by-area")
+        groupToggle.tap()
 
         // Public issue users have no coding agent or coordinator, so both stay hidden.
         app.segmentedControls["demo-role"].buttons["Everyone else"].tap()

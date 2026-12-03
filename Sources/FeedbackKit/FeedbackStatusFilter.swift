@@ -58,6 +58,7 @@ struct FeedbackStatusFilterBar: View {
     @Environment(\.chatTheme) private var theme
     @Binding var selection: FeedbackStatusFilter
     let count: (FeedbackStatusFilter) -> Int
+    var showsBottomDivider = true
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -67,12 +68,15 @@ struct FeedbackStatusFilterBar: View {
                 }
             }
             .padding(.horizontal, theme.spacing.rowInsets.leading)
-            .padding(.vertical, verticalPadding)
+            .padding(.top, verticalPadding)
+            .padding(.bottom, showsBottomDivider ? verticalPadding : 3)
         }
         .scrollIndicators(.hidden)
         .background(theme.groundPage)
         .overlay(alignment: .bottom) {
-            Divider()
+            if showsBottomDivider {
+                Divider()
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedback-status-filter-bar")
@@ -185,14 +189,82 @@ extension FeedbackRequestsModel {
         return visibleThreads.filter { !$0.isCoordinator && $0.id != coordinatorID }
     }
 
-    /// Individual feedback threads matching the currently selected `statusFilter`.
+    /// Individual feedback threads matching the currently selected `statusFilter` and optional `areaFilter`.
     public var filteredFeedbackThreads: [FeedbackThread] {
-        feedbackThreads.filter { statusFilter.matches($0) }
+        let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
+        return feedbackThreads.filter { thread in
+            guard statusFilter.matches(thread) else { return false }
+            guard let selectedAreaKey else { return true }
+            return FeedbackArea.normalized(thread.area)?.lowercased() == selectedAreaKey
+        }
     }
 
-    /// Live count of individual feedback threads matching `filter`.
+    /// Live count of individual feedback threads matching `filter` (and `areaFilter` when set).
     public func count(for filter: FeedbackStatusFilter) -> Int {
-        feedbackThreads.count(where: filter.matches)
+        let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
+        return feedbackThreads.count { thread in
+            guard filter.matches(thread) else { return false }
+            guard let selectedAreaKey else { return true }
+            return FeedbackArea.normalized(thread.area)?.lowercased() == selectedAreaKey
+        }
+    }
+
+    /// Distinct Feature Areas present across individual feedback threads, sorted with active-agent areas first.
+    public var availableAreas: [FeedbackAreaSummary] {
+        var counts: [String: (area: FeedbackArea, total: Int, active: Int)] = [:]
+        for thread in feedbackThreads {
+            guard let normalized = FeedbackArea.normalized(thread.area) else { continue }
+            let area = FeedbackArea(name: normalized)
+            let isActive = FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped)?.isActiveWork == true
+            if var entry = counts[area.id] {
+                entry.total += 1
+                if isActive { entry.active += 1 }
+                counts[area.id] = entry
+            } else {
+                counts[area.id] = (area: area, total: 1, active: isActive ? 1 : 0)
+            }
+        }
+        return counts.values
+            .sorted { lhs, rhs in
+                if lhs.active != rhs.active { return lhs.active > rhs.active }
+                if lhs.total != rhs.total { return lhs.total > rhs.total }
+                return lhs.area.name.localizedCaseInsensitiveCompare(rhs.area.name) == .orderedAscending
+            }
+            .map { FeedbackAreaSummary(area: $0.area, totalCount: $0.total, activeCount: $0.active) }
+    }
+
+    /// Filtered feedback threads grouped by Feature Area, placing areas with active builders first and untagged
+    /// threads last under "General".
+    public var groupedFeedbackThreads: [FeedbackAreaGroup] {
+        var buckets: [String: (area: FeedbackArea, threads: [FeedbackThread], active: Int)] = [:]
+        var untagged: [FeedbackThread] = []
+        var untaggedActive = 0
+        for thread in filteredFeedbackThreads {
+            let isActive = FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped)?.isActiveWork == true
+            if let normalized = FeedbackArea.normalized(thread.area) {
+                let area = FeedbackArea(name: normalized)
+                if var bucket = buckets[area.id] {
+                    bucket.threads.append(thread)
+                    if isActive { bucket.active += 1 }
+                    buckets[area.id] = bucket
+                } else {
+                    buckets[area.id] = (area: area, threads: [thread], active: isActive ? 1 : 0)
+                }
+            } else {
+                untagged.append(thread)
+                if isActive { untaggedActive += 1 }
+            }
+        }
+        var groups = buckets.values
+            .sorted { lhs, rhs in
+                if lhs.active != rhs.active { return lhs.active > rhs.active }
+                return lhs.area.name.localizedCaseInsensitiveCompare(rhs.area.name) == .orderedAscending
+            }
+            .map { FeedbackAreaGroup(area: $0.area, threads: $0.threads, activeCount: $0.active) }
+        if !untagged.isEmpty {
+            groups.append(FeedbackAreaGroup(area: nil, threads: untagged, activeCount: untaggedActive))
+        }
+        return groups
     }
 
     /// The archived chats the list still has, newest first.

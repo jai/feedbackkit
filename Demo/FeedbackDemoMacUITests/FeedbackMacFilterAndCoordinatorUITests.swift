@@ -30,5 +30,11 @@ final class FeedbackMacFilterAndCoordinatorUITests: XCTestCase {
         app.buttons["feedback-filter-all"].firstMatch.click()
         XCTAssertTrue(shippedRow.waitForExistence(timeout: 5))
         XCTAssertTrue(field.exists, "changing status filters keeps the open Coordinator chat visible")
+
+        let groupToggle = app.buttons["feedback-group-by-area"].firstMatch
+        XCTAssertTrue(groupToggle.waitForExistence(timeout: 5))
+        groupToggle.click()
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-area-section-threads"].firstMatch.waitForExistence(timeout: 5))
+        groupToggle.click()
     }
 }

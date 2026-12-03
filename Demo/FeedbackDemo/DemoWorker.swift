@@ -124,7 +124,7 @@ actor DemoWorker: FeedbackConnection {
             list.threads[idx] = FeedbackThread(
                 id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
                 agent: FeedbackThreadAgent(state: .needsYou), shipped: old.shipped, ended: old.ended,
-                initialMessage: old.initialMessage, isCoordinator: old.isCoordinator
+                initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area
             )
         }
     }

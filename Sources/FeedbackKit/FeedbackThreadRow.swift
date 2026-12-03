@@ -15,9 +15,17 @@ struct FeedbackThreadRow: View {
     let thread: FeedbackThread?
     let custom: AnyView?
     let isExpanded: Bool
+    var showsAreaChip = true
     let open: () -> Void
     let toggleExpanded: () -> Void
     @State private var isTruncated = false
+
+    private var areaBadge: FeedbackArea? {
+        guard custom == nil, showsAreaChip, let name = FeedbackArea.normalized(thread?.area) else {
+            return nil
+        }
+        return FeedbackArea(name: name)
+    }
 
     private var display: FeedbackInitialMessage.Display {
         guard custom == nil, let thread else {
@@ -94,9 +102,16 @@ struct FeedbackThreadRow: View {
                             text: preview, isExpanded: isExpanded, isTruncated: $isTruncated
                         )
                     }
-                    if showsShippedChips, let shipped = thread?.shipped {
-                        FeedbackShippedChips(shipped: shipped)
-                            .chatTextStyle(.meta)
+                    if areaBadge != nil || (showsShippedChips && thread?.shipped != nil) {
+                        HStack(spacing: ChatSpace.xs) {
+                            if let areaBadge {
+                                FeedbackAreaChip(area: areaBadge)
+                            }
+                            if showsShippedChips, let shipped = thread?.shipped {
+                                FeedbackShippedChips(shipped: shipped)
+                                    .chatTextStyle(.meta)
+                            }
+                        }
                     }
                 }
                 .padding(.vertical, theme.spacing.xs)

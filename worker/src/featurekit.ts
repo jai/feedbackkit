@@ -7,6 +7,15 @@
 import { hasDashboardAuth } from "./access.ts";
 import { aboutInspectResponse, aboutResponse, aboutStatusResponse, putRexInspect, putRexStatus } from "./about.ts";
 import { boardChatJsonResponse, boardHtmlResponse, boardJsonResponse } from "./board.ts";
+import {
+  changelogAfterMediaResponse,
+  changelogChatMediaResponse,
+  changelogHtmlResponse,
+  changelogJsonResponse,
+  runnerPutChangelogMedia,
+  runnerUnreleasedChangelog,
+  runnerUpsertChangelogEntry,
+} from "./changelog.ts";
 import { aboutThreadsHtmlResponse, aboutThreadsJsonResponse } from "./tracker.ts";
 import { worldviewResponse } from "./worldview.ts";
 import {
@@ -25,6 +34,7 @@ import {
   isFeedbackId,
   keepRef,
   listServedLog,
+  parseAgentArea,
   parseAgentSide,
   parseAgentTitle,
   parseFeedbackInput,
@@ -192,6 +202,8 @@ const UPLOADS_PATH = /^\/v2\/feedback\/uploads(?:\/([^/]+))?$/;
 const DEVICES_PATH = /^\/v2\/devices(?:\/([0-9a-f]{64,200}))?$/;
 const APNS_TOKEN = /^[0-9a-f]{64,200}$/;
 const BOARD_CHAT_PATH = /^\/board\/chats\/([^/]+)\.json$/;
+const CHANGELOG_CHAT_MEDIA_PATH = /^\/changelog\/media\/chat\/([^/]+)\/([^/]+)\/(\d{1,2})$/;
+const CHANGELOG_AFTER_MEDIA_PATH = /^\/changelog\/media\/after\/([^/]+)$/;
 const RUNNER_PATH = /^\/runner\/(poll|claim|result|agent|wait|media)$/;
 
 function hasBearer(request: Request, token: string | undefined): boolean {
@@ -470,11 +482,12 @@ async function runnerRoute(
   }
   const agent = parseAgentSide(body, now);
   const title = parseAgentTitle(body);
-  if (!agent || title === null) {
+  const area = parseAgentArea(body);
+  if (!agent || title === null || area === null) {
     return Response.json({ error: "not an agent side" }, { status: 400 });
   }
   const before = await chatSide(sender.store, chat);
-  const status = await runnerAgent(sender.store, chat, agent, title);
+  const status = await runnerAgent(sender.store, chat, agent, title, area);
   if (status === 200) {
     await chatChanged(env, chat);
     const push = before ? agentPush(sender.app, chat, title ?? before.title, before.agent, agent) : null;
@@ -508,6 +521,47 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
       };
   const url = new URL(request.url);
   const { pathname } = url;
+  if (pathname === "/changelog" && request.method === "GET") {
+    return changelogHtmlResponse();
+  }
+  if (pathname === "/changelog.json" && request.method === "GET") {
+    return (await hasDashboardAuth(request, env, hasBearer))
+      ? changelogJsonResponse(request, env, parseApps(env.APPS), Date.now())
+      : new Response("unauthorized\n", { status: 401 });
+  }
+  const clChatMedia = CHANGELOG_CHAT_MEDIA_PATH.exec(pathname);
+  if (clChatMedia && (request.method === "GET" || request.method === "HEAD")) {
+    const auth = await hasDashboardAuth(request, env, hasBearer);
+    return changelogChatMediaResponse(
+      request,
+      env,
+      clChatMedia[1],
+      clChatMedia[2],
+      Number(clChatMedia[3]),
+      auth,
+      Date.now(),
+    );
+  }
+  const clAfterMedia = CHANGELOG_AFTER_MEDIA_PATH.exec(pathname);
+  if (clAfterMedia && (request.method === "GET" || request.method === "HEAD")) {
+    const auth = await hasDashboardAuth(request, env, hasBearer);
+    return changelogAfterMediaResponse(request, env, clAfterMedia[1], auth, Date.now());
+  }
+  if (pathname === "/runner/changelog/media" && request.method === "PUT") {
+    return hasBearer(request, env.RUNNER_TOKEN)
+      ? runnerPutChangelogMedia(request, env, Date.now())
+      : new Response("unauthorized\n", { status: 401 });
+  }
+  if (pathname === "/runner/changelog/entry" && request.method === "POST") {
+    return hasBearer(request, env.RUNNER_TOKEN)
+      ? runnerUpsertChangelogEntry(request, env, Date.now())
+      : new Response("unauthorized\n", { status: 401 });
+  }
+  if (pathname === "/runner/changelog/unreleased" && request.method === "GET") {
+    return hasBearer(request, env.RUNNER_TOKEN)
+      ? runnerUnreleasedChangelog(env, parseApps(env.APPS))
+      : new Response("unauthorized\n", { status: 401 });
+  }
   if (pathname === "/board" && request.method === "GET") {
     return boardHtmlResponse();
   }

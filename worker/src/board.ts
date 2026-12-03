@@ -4,8 +4,9 @@
  * GitHub synchronization glue.
  */
 
+import { normalizeArea, signedChatMediaUrl } from "./changelog.ts";
 import type { AppConfig, FeatureKitEnv } from "./featurekit.ts";
-import { isFeedbackId, threadAgentState, type AgentSide } from "./feedback.ts";
+import { isFeedbackId, isVideo, threadAgentState, type AgentSide } from "./feedback.ts";
 import { parseShipped, type CiState, type Shipped, type ShippedRelease } from "./shipped.ts";
 
 const MAX_BOARD_CHATS = 250;
@@ -74,6 +75,10 @@ export interface BoardCard {
   repo: string | null;
   kind: "agent" | "issue";
   coordinator: boolean;
+  area: string | null;
+  has_changelog: boolean;
+  changelog_media_count: number;
+  changelog_has_video: boolean;
   title: string;
   sender: string;
   created_at: number;
@@ -116,6 +121,7 @@ export interface BoardDetailMessage {
   at: number | null;
   status: string | null;
   images: number;
+  media?: Array<{ idx: number; media_type: string; is_video: boolean; url: string }>;
 }
 
 interface BoardChatRow {
@@ -130,6 +136,7 @@ interface BoardChatRow {
   issue_url: string | null;
   agent: string | null;
   is_coordinator: number;
+  area: string | null;
 }
 
 interface BoardMessageRow {
@@ -318,22 +325,39 @@ export async function boardJsonResponse(
 
   const chatsStatement = appFilter
     ? env.DB.prepare(
-        "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator" +
+        "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator, area" +
           " FROM chats WHERE app = ? ORDER BY created_at DESC LIMIT ?",
       ).bind(appFilter, MAX_BOARD_CHATS)
     : env.DB.prepare(
-        "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator" +
+        "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator, area" +
           " FROM chats ORDER BY created_at DESC LIMIT ?",
       ).bind(MAX_BOARD_CHATS);
 
-  const [chatRows, msgRows, agentMsgRows] = await Promise.all([
+  const [chatRows, msgRows, agentMsgRows, changelogRows, changelogMediaRows] = await Promise.all([
     chatsStatement.all<BoardChatRow>(),
     env.DB.prepare(
       "SELECT chat, id, at, text, images, first, status, detail FROM messages" +
         " WHERE status IS NULL OR status != 'removed' ORDER BY at ASC, id ASC",
     ).all<BoardMessageRow>(),
     env.DB.prepare("SELECT chat, id, text, at, seq FROM agent_messages ORDER BY seq ASC").all<BoardAgentMsgRow>(),
+    env.DB.prepare("SELECT chat_id, area FROM changelog_entries").all<{ chat_id: string; area: string | null }>(),
+    env.DB.prepare(
+      "SELECT chat_id, COUNT(*) AS media_count, SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END) AS video_count" +
+        " FROM changelog_media GROUP BY chat_id",
+    ).all<{ chat_id: string; media_count: number; video_count: number }>(),
   ]);
+
+  const changelogByChat = new Map<string, { area: string | null }>();
+  for (const row of changelogRows.results ?? []) {
+    changelogByChat.set(row.chat_id, { area: row.area });
+  }
+  const clMediaByChat = new Map<string, { count: number; hasVideo: boolean }>();
+  for (const row of changelogMediaRows.results ?? []) {
+    clMediaByChat.set(row.chat_id, {
+      count: Number(row.media_count) || 0,
+      hasVideo: (Number(row.video_count) || 0) > 0,
+    });
+  }
 
   const msgsByChat = new Map<string, BoardMessageRow[]>();
   for (const row of msgRows.results ?? []) {
@@ -459,12 +483,22 @@ export async function boardJsonResponse(
       typeof agent?.updatedAt === "number" ? agent.updatedAt : 0,
     );
 
+    const clEntry = changelogByChat.get(row.id);
+    const clMedia = clMediaByChat.get(row.id);
+    const userImgCount = userMsgs.reduce((acc, m) => acc + (m.images || 0), 0);
+    const area = normalizeArea(row.area) ?? normalizeArea(clEntry?.area);
+
     const card: BoardCard = {
       id: row.id,
       app: row.app,
       repo: appCfg?.repo ?? null,
       kind: row.kind,
       coordinator: row.is_coordinator === 1,
+      area,
+      has_changelog:
+        clEntry !== undefined || classification.column === "on_main" || classification.column === "released",
+      changelog_media_count: (clMedia?.count ?? 0) + userImgCount,
+      changelog_has_video: clMedia?.hasVideo === true,
       title: clipText(row.title || initialMessage || row.id, 140),
       sender: row.sender_name || row.login,
       created_at: Number(row.created_at) || 0,
@@ -552,7 +586,7 @@ export async function boardChatJsonResponse(
     return Response.json({ error: "Not found." }, { status: 404 });
   }
   const row = await env.DB.prepare(
-    "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator" +
+    "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator, area" +
       " FROM chats WHERE id = ?",
   )
     .bind(chatId)
@@ -561,7 +595,7 @@ export async function boardChatJsonResponse(
     return Response.json({ error: "Not found." }, { status: 404 });
   }
 
-  const [msgRows, agentMsgRows] = await Promise.all([
+  const [msgRows, agentMsgRows, imageRows, clEntry] = await Promise.all([
     env.DB.prepare(
       "SELECT chat, id, at, text, images, first, status, detail FROM messages" +
         " WHERE chat = ? AND (status IS NULL OR status != 'removed') ORDER BY at ASC, id ASC",
@@ -571,7 +605,28 @@ export async function boardChatJsonResponse(
     env.DB.prepare("SELECT chat, id, text, at, seq FROM agent_messages WHERE chat = ? ORDER BY seq ASC")
       .bind(chatId)
       .all<BoardAgentMsgRow>(),
+    env.DB.prepare(
+      "SELECT i.message, i.idx, i.media_type FROM images i JOIN messages m ON m.id = i.message" +
+        " WHERE m.chat = ? AND (m.status IS NULL OR m.status != 'removed') ORDER BY m.at ASC, i.idx ASC",
+    )
+      .bind(chatId)
+      .all<{ message: string; idx: number; media_type: string }>(),
+    env.DB.prepare("SELECT chat_id, area FROM changelog_entries WHERE chat_id = ?")
+      .bind(chatId)
+      .first<{ chat_id: string; area: string | null }>(),
   ]);
+
+  const mediaByMessage = new Map<string, Array<{ idx: number; media_type: string; is_video: boolean; url: string }>>();
+  for (const img of imageRows.results ?? []) {
+    const signed = await signedChatMediaUrl(chatId, img.message, img.idx, env, now);
+    const list = mediaByMessage.get(img.message);
+    const entry = { idx: img.idx, media_type: img.media_type, is_video: isVideo(img.media_type), url: signed };
+    if (list) {
+      list.push(entry);
+    } else {
+      mediaByMessage.set(img.message, [entry]);
+    }
+  }
 
   const agent = parseStoredAgent(row.agent);
   const shipped = agent?.shipped ? (parseShipped(agent.shipped) ?? null) : null;
@@ -601,6 +656,7 @@ export async function boardChatJsonResponse(
     if (m.status !== "failed" && (lastNonFailedSentAt === null || m.at >= lastNonFailedSentAt)) {
       lastNonFailedSentAt = m.at;
     }
+    const attachments = mediaByMessage.get(m.id);
     messages.push({
       id: m.id,
       role: "user",
@@ -608,6 +664,7 @@ export async function boardChatJsonResponse(
       at: m.at,
       status: m.status,
       images: m.images || 0,
+      ...(attachments?.length ? { media: attachments } : {}),
     });
   }
 
@@ -665,6 +722,8 @@ export async function boardChatJsonResponse(
         repo: apps[row.app]?.repo ?? null,
         kind: row.kind,
         coordinator: row.is_coordinator === 1,
+        area: normalizeArea(row.area) ?? normalizeArea(clEntry?.area),
+        has_changelog: clEntry !== null || classification.column === "on_main" || classification.column === "released",
         title: clipText(row.title || userMsgs[0]?.text || row.id, 140),
         sender: row.sender_name || row.login,
         created_at: Number(row.created_at) || 0,
@@ -1110,6 +1169,23 @@ const BOARD_HTML = `<!doctype html>
     margin-bottom: 0.25rem;
   }
   .msg-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.94rem; }
+  .msg-media { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.45rem; }
+  .msg-media img {
+    max-width: 10.5rem;
+    max-height: 11rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    object-fit: cover;
+    display: block;
+  }
+  .msg-media video {
+    max-width: 14rem;
+    max-height: 12rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0d0f12;
+  }
+  .gh-chip.changelog { border-color: var(--purple); background: var(--purple-soft); color: var(--purple); }
 </style>
 </head>
 <body>
@@ -1124,6 +1200,7 @@ const BOARD_HTML = `<!doctype html>
       <p class="subtitle">Backed directly by D1 chats. Filter by app and click any card to inspect messages and GitHub links.</p>
     </div>
     <nav class="nav" aria-label="Dashboard navigation">
+      <a class="btn" href="/changelog">Changelog</a>
       <a class="btn" href="/about">System Tree</a>
       <a class="btn" href="/about/threads">Live Threads</a>
       <a class="btn" href="/about/worldview">Mental Model</a>
@@ -1231,6 +1308,11 @@ function substatusPill(card) {
 function renderGitHubChips(card, stopProp) {
   const stop = stopProp ? ' onclick="event.stopPropagation()"' : "";
   const chips = [];
+  if (card.has_changelog || card.column === "on_main" || card.column === "released") {
+    const mediaIcon = card.changelog_has_video ? "🎬 " : (card.changelog_media_count > 0 ? "📸 " : "");
+    const href = "/changelog?app=" + encodeURIComponent(card.app) + "#" + encodeURIComponent(card.id);
+    chips.push('<a class="gh-chip changelog" href="' + href + '"' + stop + '>' + mediaIcon + 'Changelog ↗</a>');
+  }
   if (card.issue && card.issue.url) {
     chips.push('<a class="gh-chip issue" href="' + esc(card.issue.url) + '" target="_blank" rel="noopener noreferrer"' + stop + '>Issue #' + esc(card.issue.number) + ' ↗</a>');
   }
@@ -1256,6 +1338,7 @@ function matchesCard(card) {
   const extra = [
     card.id,
     card.app,
+    card.area || "",
     card.title,
     card.sender,
     card.activity || "",
@@ -1312,6 +1395,7 @@ function render() {
         html += '<button class="card' + (card.coordinator ? ' is-coordinator' : '') + '" type="button" data-chat="' + esc(card.id) + '">';
         html += '<div class="card-top">' +
           '<span class="pill muted">' + esc(formatAppName(card.app)) + '</span>' +
+          (card.area ? '<span class="pill purple">' + esc(card.area) + '</span>' : '') +
           '<span class="pill ' + pillCls + '">' + (card.substatus === "working" ? '<span class="dot pulsing"></span>' : '') + esc(pillLabel) + '</span>' +
           (card.coordinator ? '<span class="pill purple">Coordinator</span>' : '') +
           '<span class="card-age">' + esc(fmtAge(card.updated_at)) + '</span>' +
@@ -1368,6 +1452,7 @@ async function openChat(id) {
     titleEl.textContent = chat.title;
     badgesEl.innerHTML =
       '<span class="pill muted">' + esc(formatAppName(chat.app)) + '</span>' +
+      (chat.area ? '<span class="pill purple">' + esc(chat.area) + '</span>' : '') +
       '<span class="pill ' + pillCls + '">' + esc(pillLabel) + '</span>' +
       (chat.coordinator ? '<span class="pill purple">Coordinator</span>' : '');
 
@@ -1375,12 +1460,13 @@ async function openChat(id) {
       '<span>ID: <code>' + esc(chat.id) + '</code></span>' +
       '<span>Sender: ' + esc(chat.sender) + '</span>' +
       '<span>Updated ' + esc(fmtAge(chat.updated_at)) + '</span>' +
+      (chat.has_changelog ? '<a href="/changelog?app=' + encodeURIComponent(chat.app) + '#' + encodeURIComponent(chat.id) + '">Changelog ↗</a>' : '') +
       (chat.kind === "agent" ? '<a href="/about/threads#chat=' + esc(chat.id) + '">Open in Live Threads ↗</a>' : '') +
       '</div>';
 
     const chips = renderGitHubChips(chat, false);
     if (chips) {
-      detail += '<div><h3 class="drawer-section-title">GitHub Links</h3>' + chips + '</div>';
+      detail += '<div><h3 class="drawer-section-title">Links</h3>' + chips + '</div>';
     }
     detail += '<div><h3 class="drawer-section-title">Messages (' + (chat.messages || []).length + ')</h3><div class="msg-list">';
     for (const m of chat.messages || []) {
@@ -1389,9 +1475,17 @@ async function openChat(id) {
         m.status && m.status !== "delivered" ? m.status : "",
         m.images ? (m.images + " attachment" + (m.images === 1 ? "" : "s")) : "",
       ].filter(Boolean).join(" · ");
+      const mediaHtml = (m.media && m.media.length)
+        ? '<div class="msg-media">' + m.media.map((att) =>
+            att.is_video
+              ? '<video controls playsinline preload="metadata" src="' + esc(att.url) + '"></video>'
+              : '<a href="' + esc(att.url) + '" target="_blank" rel="noopener noreferrer"><img loading="lazy" src="' + esc(att.url) + '" alt="Attachment"/></a>'
+          ).join("") + '</div>'
+        : "";
       detail += '<div class="msg-bubble ' + m.role + '">' +
         '<div class="msg-meta"><strong>' + esc(who) + (extra ? (" · " + esc(extra)) : "") + '</strong><span>' + esc(fmtAge(m.at)) + '</span></div>' +
         '<p class="msg-text">' + esc(m.text || "(attachment)") + '</p>' +
+        mediaHtml +
         '</div>';
     }
     detail += '</div></div>';
@@ -1407,6 +1501,19 @@ function closeDrawer() {
   drawer.classList.remove("open");
   drawer.setAttribute("aria-hidden", "true");
   document.getElementById("backdrop").classList.remove("open");
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("chat")) {
+    url.searchParams.delete("chat");
+    window.history.replaceState(null, "", url.toString());
+  }
+}
+
+let INITIAL_CHAT_HANDLED = false;
+function requestedChatId() {
+  const fromQuery = new URLSearchParams(window.location.search).get("chat");
+  if (fromQuery) return fromQuery;
+  const hashMatch = /^#chat=([^&]+)/.exec(window.location.hash || "");
+  return hashMatch ? decodeURIComponent(hashMatch[1]) : null;
 }
 
 async function poll() {
@@ -1422,6 +1529,11 @@ async function poll() {
     document.getElementById("authBox").classList.remove("open");
     DATA = await res.json();
     render();
+    if (!INITIAL_CHAT_HANDLED) {
+      INITIAL_CHAT_HANDLED = true;
+      const target = requestedChatId();
+      if (target) openChat(target);
+    }
   } catch (err) {
     document.getElementById("syncStatus").textContent = "Sync error: " + err.message;
   }

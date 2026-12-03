@@ -768,6 +768,7 @@ const TRACKER_HTML = `<!doctype html>
     <nav class="nav">
       <a class="btn" href="https://systems-floorplan.pages.dev/">← Systems Home</a>
       <a class="btn" href="/board">Kanban Board</a>
+      <a class="btn" href="/changelog">Changelog</a>
       <a class="btn" href="/about">← System Tree</a>
       <a class="btn" href="/about/worldview">Mental Model (30s)</a>
       <div class="size-group" role="group" aria-label="Text size">

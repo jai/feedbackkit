@@ -61,13 +61,18 @@ extension FeedbackRequestsModel {
     /// URLs. The rows above it are the last ones read; the list is read again at each opening, pull and foreground.
     static let listProblem = "Could not refresh this list. It is read again each time you open it."
 
-    /// The list as it stands, written for the next launch. Off the main actor: the encode and the write.
+    /// The list as it stands, written for the next launch. Off the main actor: the encode and the write, chained so
+    /// an earlier snapshot never overtakes and overwrites a newer one.
     private func keepList() {
         guard let keep else {
             return
         }
         let list = list
-        keeping = Task.detached(priority: .utility) { keep.keep(list) }
+        let previous = keeping
+        keeping = Task.detached(priority: .utility) {
+            await previous?.value
+            keep.keep(list)
+        }
     }
 
     /// One listed chat, changed on the device ahead of the Worker's next list; nil from `change` leaves it as it is.

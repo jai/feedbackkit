@@ -11,10 +11,11 @@ import (
 
 // shippedRelease, shippedCommit and shipped mirror the Worker's `shipped` contract (worker/src/shipped.ts).
 type shippedRelease struct {
-	Tag        string `json:"tag"`
-	Name       string `json:"name"`
-	URL        string `json:"url"`
-	Prerelease bool   `json:"prerelease"`
+	Tag         string  `json:"tag"`
+	Name        string  `json:"name"`
+	URL         string  `json:"url"`
+	Prerelease  bool    `json:"prerelease"`
+	PublishedAt *string `json:"published_at,omitempty"`
 }
 
 type shippedCommit struct {
@@ -96,10 +97,11 @@ func resolveShipped(specs []string) (json.RawMessage, error) {
 				return nil, err
 			}
 			var r struct {
-				TagName    string `json:"tag_name"`
-				Name       string `json:"name"`
-				HTMLURL    string `json:"html_url"`
-				Prerelease bool   `json:"prerelease"`
+				TagName     string `json:"tag_name"`
+				Name        string `json:"name"`
+				HTMLURL     string `json:"html_url"`
+				Prerelease  bool   `json:"prerelease"`
+				PublishedAt string `json:"published_at"`
 			}
 			if err := json.Unmarshal(raw, &r); err != nil || r.TagName == "" {
 				return nil, fmt.Errorf("--ship %q: release %s not readable from GitHub", spec, tag)
@@ -108,7 +110,14 @@ func resolveShipped(specs []string) (json.RawMessage, error) {
 			if name == "" {
 				name = r.TagName
 			}
-			commit.Release = &shippedRelease{Tag: r.TagName, Name: name, URL: r.HTMLURL, Prerelease: r.Prerelease}
+			var pub *string
+			if strings.TrimSpace(r.PublishedAt) != "" {
+				s := strings.TrimSpace(r.PublishedAt)
+				pub = &s
+			}
+			commit.Release = &shippedRelease{
+				Tag: r.TagName, Name: name, URL: r.HTMLURL, Prerelease: r.Prerelease, PublishedAt: pub,
+			}
 		}
 		out.Commits = append(out.Commits, commit)
 	}

@@ -24,6 +24,7 @@ type ChatRecord struct {
 	Repo     string      `json:"repo,omitempty"`
 	Role     string      `json:"role,omitempty"`
 	Title    string      `json:"title,omitempty"`
+	Area     string      `json:"area,omitempty"`
 	Messages []ChatReply `json:"messages"`
 	// Shipped is the last `shipped` object sent for this chat; every reply resends it, as the Worker replaces the side.
 	Shipped json.RawMessage `json:"shipped,omitempty"`

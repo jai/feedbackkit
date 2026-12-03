@@ -68,3 +68,34 @@ public struct FeedbackKeep: Sendable {
         save(data)
     }
 }
+
+// The list as the Worker sends it, written back with the Worker's own names (`FeedbackKeep`), so a kept list is read
+// by the same decoders as a fresh one.
+
+extension FeedbackThread: Encodable {
+    public func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(title, forKey: .title)
+        try fields.encode(createdAt, forKey: .createdAt)
+        try fields.encodeIfPresent(thread, forKey: .thread)
+        try fields.encodeIfPresent(agent, forKey: .agent)
+        try fields.encodeIfPresent(shipped, forKey: .shipped)
+        try fields.encode(ended, forKey: .ended)
+        try fields.encodeIfPresent(initialMessage, forKey: .initialMessage)
+        if isCoordinator {
+            try fields.encode(true, forKey: .coordinator)
+        }
+        try fields.encodeIfPresent(area, forKey: .area)
+    }
+}
+
+extension FeedbackThreadAgent: Encodable {
+    public func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(state, forKey: .state)
+        try fields.encodeIfPresent(activity, forKey: .activity)
+        try fields.encode(isQueued, forKey: .queued)
+        try fields.encode(asks, forKey: .asks)
+    }
+}

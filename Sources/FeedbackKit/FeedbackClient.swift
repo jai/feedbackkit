@@ -18,6 +18,8 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     public let initialMessage: String?
     /// True when this thread is the app's persistent pinned Coordinator conversation.
     public let isCoordinator: Bool
+    /// Optional Feature Area tag (for example "Alerts", "Workspaces", "PR Diff") for chip display and grouping.
+    public let area: String?
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
@@ -25,7 +27,7 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     ) {
         self.init(
             id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: false, initialMessage: nil, isCoordinator: false
+            ended: false, initialMessage: nil, isCoordinator: false, area: nil
         )
     }
 
@@ -35,7 +37,7 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     ) {
         self.init(
             id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: ended, initialMessage: nil, isCoordinator: false
+            ended: ended, initialMessage: nil, isCoordinator: false, area: nil
         )
     }
 
@@ -45,13 +47,24 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     ) {
         self.init(
             id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: ended, initialMessage: initialMessage, isCoordinator: false
+            ended: ended, initialMessage: initialMessage, isCoordinator: false, area: nil
         )
     }
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
         shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String? = nil, isCoordinator: Bool
+    ) {
+        self.init(
+            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
+            ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: nil
+        )
+    }
+
+    public init(
+        id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
+        shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String? = nil,
+        isCoordinator: Bool = false, area: String?
     ) {
         self.id = id
         self.title = title
@@ -62,10 +75,11 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         self.ended = ended
         self.initialMessage = FeedbackInitialMessage.normalized(initialMessage)
         self.isCoordinator = isCoordinator
+        self.area = FeedbackArea.normalized(area)
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, thread, agent, shipped, ended, initialMessage, coordinator
+    enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, thread, agent, shipped, ended, initialMessage, coordinator, area
     }
 
     public init(from decoder: any Decoder) throws {
@@ -79,6 +93,7 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         ended = (try? container.decodeIfPresent(Bool.self, forKey: .ended)) ?? false
         initialMessage = FeedbackInitialMessage.normalized(try? container.decodeIfPresent(String.self, forKey: .initialMessage))
         isCoordinator = (try? container.decodeIfPresent(Bool.self, forKey: .coordinator)) ?? false
+        area = FeedbackArea.normalized(try? container.decodeIfPresent(String.self, forKey: .area))
     }
 }
 
@@ -114,7 +129,7 @@ public struct FeedbackThreadAgent: Decodable, Equatable, Hashable, Sendable {
         self.asks = asks
     }
 
-    private enum CodingKeys: String, CodingKey { case state, activity, queued, asks }
+    enum CodingKeys: String, CodingKey { case state, activity, queued, asks }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -364,35 +379,5 @@ public struct FeedbackClient: Sendable {
     /// To the thread, or as a new request when there is none: that makes the thread.
     func send(_ message: FeedbackMessage, to thread: String?) async throws -> FeedbackChat {
         try await connection.send(thread.map { "\(Self.root)/\($0)" } ?? Self.root, message, as: FeedbackChat.self)
-    }
-}
-
-// The list as the Worker sends it, written back with the Worker's own names (`FeedbackKeep`), so a kept list is read
-// by the same decoders as a fresh one.
-
-extension FeedbackThread: Encodable {
-    public func encode(to encoder: any Encoder) throws {
-        var fields = encoder.container(keyedBy: CodingKeys.self)
-        try fields.encode(id, forKey: .id)
-        try fields.encode(title, forKey: .title)
-        try fields.encode(createdAt, forKey: .createdAt)
-        try fields.encodeIfPresent(thread, forKey: .thread)
-        try fields.encodeIfPresent(agent, forKey: .agent)
-        try fields.encodeIfPresent(shipped, forKey: .shipped)
-        try fields.encode(ended, forKey: .ended)
-        try fields.encodeIfPresent(initialMessage, forKey: .initialMessage)
-        if isCoordinator {
-            try fields.encode(true, forKey: .coordinator)
-        }
-    }
-}
-
-extension FeedbackThreadAgent: Encodable {
-    public func encode(to encoder: any Encoder) throws {
-        var fields = encoder.container(keyedBy: CodingKeys.self)
-        try fields.encode(state, forKey: .state)
-        try fields.encodeIfPresent(activity, forKey: .activity)
-        try fields.encode(isQueued, forKey: .queued)
-        try fields.encode(asks, forKey: .asks)
     }
 }

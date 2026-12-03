@@ -87,21 +87,27 @@ type MemoryObject = { body: string | Uint8Array; etag: string; contentType?: str
 export function memoryBucket(): R2Bucket & { objects: Map<string, MemoryObject> } {
   const objects = new Map<string, MemoryObject>();
   let version = 0;
-  const object = (key: string) => {
+  const object = (key: string, range?: { offset?: number; length?: number }) => {
     const found = objects.get(key)!;
+    const raw = typeof found.body === "string" ? new TextEncoder().encode(found.body) : found.body;
+    const total = typeof found.body === "string" ? found.body.length : found.body.byteLength;
+    const body =
+      range && range.offset !== undefined && range.length !== undefined
+        ? raw.subarray(range.offset, range.offset + range.length)
+        : found.body;
     return {
       key,
       etag: found.etag,
       json: async () => JSON.parse(String(found.body)),
-      body: found.body,
-      size: typeof found.body === "string" ? found.body.length : found.body.byteLength,
+      body,
+      size: range?.length !== undefined ? Math.min(range.length, Math.max(0, total - (range.offset ?? 0))) : total,
       httpMetadata: { contentType: found.contentType },
     };
   };
   return {
     objects,
-    async get(key: string) {
-      return objects.has(key) ? object(key) : null;
+    async get(key: string, options?: { range?: { offset?: number; length?: number } }) {
+      return objects.has(key) ? object(key, options?.range) : null;
     },
     async put(
       key: string,

@@ -23,6 +23,9 @@ final class FeedbackDemoUITests: XCTestCase {
     func testArchiveHidesAChatAndUnarchiveBringsItBack() throws {
         let title = "Export my notes as CSV"
         let row = self.row(title)
+        if !row.waitForExistence(timeout: 3) {
+            app.swipeUp()
+        }
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.press(forDuration: 1.2)
         app.buttons["Archive"].firstMatch.tap()
@@ -242,25 +245,30 @@ final class FeedbackDemoUITests: XCTestCase {
             XCTAssertEqual(badge.label, label)
         }
     }
+}
 
-    private func role(_ label: String) {
+private extension FeedbackDemoUITests {
+    func role(_ label: String) {
         app.segmentedControls["demo-role"].buttons[label].tap()
     }
 
-    private func open(_ title: String) {
+    func open(_ title: String) {
         let row = self.row(title)
+        if !row.waitForExistence(timeout: 3) {
+            app.swipeUp()
+        }
         XCTAssertTrue(row.waitForExistence(timeout: 5), "No row \(title)")
         row.tap()
     }
 
     /// A list row: its title, then its age.
-    private func row(_ title: String) -> XCUIElement {
+    func row(_ title: String) -> XCUIElement {
         // The row's button holds its title as a text of its own on iOS 26, not as its label.
         app.buttons.containing(NSPredicate(format: "label == %@", title)).firstMatch
     }
 
     /// iOS 26 shows a row's confirmation dialog without a Cancel button; a tap on the dimmed screen outside it cancels.
-    private func cancelConfirmation() {
+    func cancelConfirmation() {
         let cancel = app.buttons["Cancel"].firstMatch
         if cancel.waitForExistence(timeout: 2) {
             cancel.tap()
@@ -274,11 +282,11 @@ final class FeedbackDemoUITests: XCTestCase {
         XCTAssertTrue(dialog.waitForNonExistence(timeout: 3), "the confirmation dialog stayed open")
     }
 
-    private func back() {
+    func back() {
         app.navigationBars.buttons.element(boundBy: 0).tap()
     }
 
-    private func send(_ words: String) {
+    func send(_ words: String) {
         app.buttons["feedback-new"].tap()
         let field = app.textViews["sessionReplyField"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -287,11 +295,11 @@ final class FeedbackDemoUITests: XCTestCase {
         app.buttons["sessionReplySend"].tap()
     }
 
-    private func text(_ part: String) -> XCUIElement {
+    func text(_ part: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
-    private func screenshot(_ name: String) {
+    func screenshot(_ name: String) {
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name

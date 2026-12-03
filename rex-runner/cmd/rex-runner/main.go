@@ -52,9 +52,11 @@ func main() {
 	case "spawn":
 		err = cmdSpawn(ctx, cfg, os.Args[2:])
 	case "report":
-		err = cmdReport(cfg, os.Args[2:])
+		err = cmdReport(ctx, cfg, os.Args[2:])
 	case "reply":
 		err = cmdReply(ctx, cfg, os.Args[2:])
+	case "sync-releases":
+		err = cmdSyncReleases(ctx, cfg, os.Args[2:])
 	case "drain":
 		err = cmdDrain(ctx, cfg, os.Args[2:])
 	case "reap":
@@ -86,9 +88,10 @@ Commands:
   push-status  Publish sanitized Rex status snapshot to Worker (/about live dashboard)
   boot         Ensure feedback-loop session, Fable Tab 1, and resume unfinished runs
   spawn    Create an isolated run folder + run.json, open a Rex tab, enqueue inbox
-  report       Record builder progress/completion and append to Fable's FIFO inbox
-  reply        Post a user-facing reply/status back to the FeedbackKit Worker (phone/app)
-  drain        Deliver queued inbox.jsonl events to Fable's Rex block and ack cursor
+  report         Record builder progress/completion, upload visual proof media, and append to Fable's FIFO inbox
+  reply          Post a user-facing reply/status/area/after-media back to the FeedbackKit Worker (phone/app)
+  sync-releases  Promote on_main shipped commits to their GitHub Release tags across /board and /changelog
+  drain          Deliver queued inbox.jsonl events to Fable's Rex block and ack cursor
   reap     Deterministically close/prune clean, pushed runs idle past TTL
   serve    Run the long-lived wake-up loop (boot + OSC 7501 drain + reap + optional opt-in Worker poll)
 `)
@@ -246,8 +249,12 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	working := fs.Bool("working", false, "whether the agent is still actively working")
 	activity := fs.String("activity", "", "optional short working status line (<=80 chars)")
 	title := fs.String("title", "", "optional concise agentic title/description of the feedback request (<=140 chars)")
+	area := fs.String("area", "", "optional Feature Area tag (<=40 chars, e.g. Alerts, Workspaces, PR Diff)")
+	category := fs.String("category", "", "optional changelog category override (feature|fix|design|perf|ops)")
 	var ships shipFlags
 	fs.Var(&ships, "ship", "what the chat shipped: owner/repo@sha[@release-tag]; repeatable. Sets the chat's status to On main / Released; kept for later replies")
+	var afterMedia mediaFlags
+	fs.Var(&afterMedia, "after", "optional after-state verification screenshot or video: <path>[::<caption>]; repeatable")
 	ask := fs.Bool("ask", false, "this reply asks the sender a question: the chat shows Needs you until they answer, also with --working or after a release. A later reply without --ask clears it")
 	_ = fs.Parse(args)
 
@@ -259,7 +266,8 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	}
 	return postReply(ctx, cfg, replyInput{
 		ChatID: *chatID, Text: *text, App: *app, Login: *login,
-		Working: *working, Activity: *activity, Title: *title, Ships: ships, Ask: *ask,
+		Working: *working, Activity: *activity, Title: *title, Area: *area,
+		Category: *category, Ships: ships, AfterMedia: afterMedia, Ask: *ask,
 	})
 }
 
@@ -269,7 +277,10 @@ type replyInput struct {
 	Working                  bool
 	Activity                 string
 	Title                    string
+	Area                     string
+	Category                 string
 	Ships                    []string
+	AfterMedia               []string
 	Ask                      bool
 }
 
@@ -312,6 +323,10 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 	if normalizedTitle != "" {
 		rec.Title = normalizedTitle
 	}
+	normalizedArea := normalizeTitle(in.Area, 40)
+	if normalizedArea != "" {
+		rec.Area = normalizedArea
+	}
 	if err := state.SaveChat(cfg.StateDir, rec); err != nil {
 		return err
 	}
@@ -324,7 +339,8 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 		s := truncate(in.Activity, 80)
 		act = &s
 	}
-	if err := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken).PostAgent(ctx, worker.AgentSidePayload{
+	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
+	if err := wc.PostAgent(ctx, worker.AgentSidePayload{
 		App:       rec.App,
 		Login:     rec.Login,
 		Chat:      rec.ChatID,
@@ -335,8 +351,24 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 		Shipped:   rec.Shipped,
 		Asks:      rec.Asks,
 		Title:     normalizedTitle,
+		Area:      normalizedArea,
 	}); err != nil {
 		return err
+	}
+	if len(in.AfterMedia) > 0 {
+		if _, err := uploadChangelogMediaSpecs(ctx, wc, rec.ChatID, "after", "", in.AfterMedia); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(in.Category) != "" || (len(in.AfterMedia) > 0 && (normalizedTitle != "" || normalizedArea != "")) {
+		if err := wc.UpsertChangelogEntry(ctx, worker.ChangelogEntryPayload{
+			ChatID:   rec.ChatID,
+			Headline: normalizedTitle,
+			Category: strings.TrimSpace(in.Category),
+			Area:     normalizedArea,
+		}); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("replied to %s (%s/%s): %d message(s) working=%v asks=%v\n", rec.ChatID, rec.App, rec.Login, len(msgs), in.Working, rec.Asks)
 	return nil
@@ -688,12 +720,21 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	return nil
 }
 
-func cmdReport(cfg config.Config, args []string) error {
+func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	chatID := fs.String("chat", "", "feedback chat ID")
 	statusStr := fs.String("status", "done", "status: active | blocked | done | failed")
 	summary := fs.String("summary", "", "concise update for Fable coordinator")
 	pr := fs.String("pr", "", "optional PR URL or commit reference")
+	var media mediaFlags
+	fs.Var(&media, "media", "after-state verification screenshot or video: <path>[::<caption>]; repeatable")
+	mediaKind := fs.String("kind", "", "optional media kind override: image | video | contact_sheet")
+	category := fs.String("category", "", "optional changelog category: feature | fix | design | perf | ops")
+	changelogTitle := fs.String("changelog-title", "", "optional curated changelog headline")
+	changelogSummary := fs.String("changelog-summary", "", "optional curated changelog summary")
+	area := fs.String("area", "", "optional Feature Area tag (e.g. Alerts, Workspaces, PR Diff)")
+	grade := fs.String("grade", "", "optional verification grade: verified | partial | unverified")
+	platform := fs.String("platform", "", "optional verified platform (e.g. iOS, macOS, Worker)")
 	_ = fs.Parse(args)
 
 	if *chatID == "" || strings.TrimSpace(*summary) == "" {
@@ -717,16 +758,54 @@ func cmdReport(cfg config.Config, args []string) error {
 			return saveErr
 		}
 	}
+
+	var attachmentsNote string
+	hasChangelogInput := len(media) > 0 ||
+		strings.TrimSpace(*category) != "" ||
+		strings.TrimSpace(*changelogTitle) != "" ||
+		strings.TrimSpace(*changelogSummary) != "" ||
+		strings.TrimSpace(*area) != "" ||
+		strings.TrimSpace(*grade) != "" ||
+		strings.TrimSpace(*platform) != ""
+
+	if hasChangelogInput && cfg.WorkerURL != "" && cfg.RunnerToken != "" && feedbackChatIDRe.MatchString(*chatID) {
+		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
+		uploaded, upErr := uploadChangelogMediaSpecs(ctx, wc, *chatID, "after", *mediaKind, media)
+		if upErr != nil {
+			return upErr
+		}
+		if entryErr := wc.UpsertChangelogEntry(ctx, worker.ChangelogEntryPayload{
+			ChatID:      *chatID,
+			Headline:    normalizeTitle(*changelogTitle, 180),
+			Summary:     strings.TrimSpace(*changelogSummary),
+			Category:    strings.TrimSpace(*category),
+			Area:        normalizeTitle(*area, 40),
+			VerifiedSHA: extractCommitSHA(*pr),
+			Platform:    strings.TrimSpace(*platform),
+			Grade:       strings.TrimSpace(*grade),
+		}); entryErr != nil {
+			log.Printf("report changelog entry %s: %v", *chatID, entryErr)
+		} else {
+			base := strings.TrimRight(cfg.WorkerURL, "/")
+			if len(uploaded) > 0 {
+				attachmentsNote = fmt.Sprintf("%d visual proof item(s) uploaded -> %s/changelog#%s", len(uploaded), base, *chatID)
+			} else {
+				attachmentsNote = fmt.Sprintf("changelog updated -> %s/changelog#%s", base, *chatID)
+			}
+		}
+	}
+
 	ev, err := inbox.New(cfg.StateDir).Append(inbox.Event{
-		Kind:      kind,
-		ChatID:    *chatID,
-		App:       m.App,
-		Repo:      m.Repo,
-		Status:    *statusStr,
-		Summary:   *summary,
-		PR:        *pr,
-		RunDir:    m.Dir,
-		RexWindow: m.RexWindowLabel,
+		Kind:        kind,
+		ChatID:      *chatID,
+		App:         m.App,
+		Repo:        m.Repo,
+		Status:      *statusStr,
+		Summary:     *summary,
+		PR:          *pr,
+		RunDir:      m.Dir,
+		RexWindow:   m.RexWindowLabel,
+		Attachments: attachmentsNote,
 	})
 	if err != nil {
 		return err
@@ -1046,6 +1125,9 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	defer builderTicker.Stop()
 	reapTicker := time.NewTicker(*reapEvery)
 	defer reapTicker.Stop()
+	syncReleasesTicker := time.NewTicker(10 * time.Minute)
+	defer syncReleasesTicker.Stop()
+	var syncReleasesBusy sync.Mutex
 
 	if cfg.WorkerURL != "" && cfg.RunnerToken != "" {
 		cfg.ClaimApps = config.LoadRuntimeClaimApps(cfg.StateDir, baseClaimApps)
@@ -1082,6 +1164,18 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 				startCoordStream(nextCoord)
 			}
 			checkBuilders(ctx, cfg, rc)
+		case <-syncReleasesTicker.C:
+			if cfg.WorkerURL != "" && cfg.RunnerToken != "" && syncReleasesBusy.TryLock() {
+				go func() {
+					defer syncReleasesBusy.Unlock()
+					res, err := syncReleases(ctx, cfg, false)
+					if err != nil {
+						log.Printf("sync-releases error: %v", err)
+					} else if res.Promoted > 0 {
+						log.Printf("sync-releases promoted=%d checked=%d errors=%d", res.Promoted, res.Checked, res.Errors)
+					}
+				}()
+			}
 		case <-reapTicker.C:
 			decisions, err := reaper.Sweep(ctx, reaper.Options{
 				RunsDir:     cfg.RunsDir,

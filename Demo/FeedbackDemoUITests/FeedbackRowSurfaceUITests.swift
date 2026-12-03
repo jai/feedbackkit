@@ -28,6 +28,9 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         for appearance in ["light", "dark"] {
             launch(appearance: appearance)
             let title = app.staticTexts["Export my notes as CSV"].firstMatch
+            if !title.waitForExistence(timeout: 3) {
+                app.swipeUp()
+            }
             XCTAssertTrue(title.waitForExistence(timeout: 10))
             let shot = XCUIScreen.main.screenshot()
             let attachment = XCTAttachment(screenshot: shot)

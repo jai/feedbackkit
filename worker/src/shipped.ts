@@ -13,6 +13,8 @@ export interface ShippedRelease {
   name: string;
   url: string;
   prerelease: boolean;
+  /** Optional ISO 8601 release publish timestamp, used for reverse-chronological changelog grouping. */
+  published_at?: string | null;
 }
 
 export interface ShippedCommit {
@@ -54,9 +56,22 @@ function release(value: unknown): ShippedRelease | null | undefined {
   if (value === null) {
     return null;
   }
-  const { tag, name, url, prerelease } = (value ?? {}) as Record<string, unknown>;
+  const { tag, name, url, prerelease, published_at: publishedAt } = (value ?? {}) as Record<string, unknown>;
+  if (
+    publishedAt !== undefined &&
+    publishedAt !== null &&
+    (typeof publishedAt !== "string" || Number.isNaN(Date.parse(publishedAt)))
+  ) {
+    return undefined;
+  }
   return text(tag, 100) && tag && text(name, 200) && link(url) && typeof prerelease === "boolean"
-    ? { tag, name, url, prerelease }
+    ? {
+        tag,
+        name,
+        url,
+        prerelease,
+        ...(typeof publishedAt === "string" ? { published_at: publishedAt } : {}),
+      }
     : undefined;
 }
 

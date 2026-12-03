@@ -86,8 +86,12 @@ export async function verifyCloudflareAccessJwt(
   if (payload.iss !== expectedIss) {
     return false;
   }
+  const expectedAuds = aud
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
   const audiences = Array.isArray(payload.aud) ? payload.aud : typeof payload.aud === "string" ? [payload.aud] : [];
-  if (!audiences.includes(aud)) {
+  if (expectedAuds.length === 0 || !audiences.some((value) => expectedAuds.includes(value))) {
     return false;
   }
   if (typeof payload.exp !== "number" || payload.exp <= nowSec) {

@@ -80,6 +80,10 @@ public final class FeedbackRequestsModel {
     private(set) var startedCoordinatorID: String?
     /// Active status filter on the individual feedback threads below the pinned Coordinator entry.
     public var statusFilter: FeedbackStatusFilter = .all
+    /// Active Feature Area filter (nil shows all areas).
+    public var areaFilter: String? = nil
+    /// Groups individual feedback threads under Feature Area section headers when true.
+    public var groupByArea = false
     /// The screenshots in each box, kept with its draft.
     @ObservationIgnored private var attachmentBoxes: [String: ComposerAttachments] = [:]
     /// Which boxes are sending.

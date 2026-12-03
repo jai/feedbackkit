@@ -11,7 +11,7 @@ extension DemoRole {
                 FeedbackThread(
                     id: $0.chat.id, title: $0.title, createdAt: $0.age.before(now),
                     agent: self == .everyone ? nil : Self.agent(of: $0), shipped: $0.chat.shipped,
-                    initialMessage: $0.chat.messages.first?.text
+                    initialMessage: $0.chat.messages.first?.text, area: $0.area
                 )
             },
             builderOnline: true,
@@ -57,6 +57,7 @@ extension DemoRole {
 /// A chat the demo starts with, and how long ago it was asked.
 private struct SeedChat {
     let title: String
+    let area: String?
     let age: Age
     let isQueued: Bool
     let asks: Bool
@@ -77,7 +78,7 @@ private struct SeedChat {
         }
     }
 
-    init(_ id: String, title: String? = nil, age: Age, messages: [(String, String)], isWorking: Bool = false,
+    init(_ id: String, title: String? = nil, area: String? = nil, age: Age, messages: [(String, String)], isWorking: Bool = false,
          isQueued: Bool = false, asks: Bool = false, activity: String? = nil, problem: String? = nil,
          costCents: Int? = nil, delivery: FeedbackMessageDelivery = .delivered, screenshots: [String: Int] = [:],
          shipped: FeedbackShipped? = nil) {
@@ -85,6 +86,7 @@ private struct SeedChat {
             FeedbackChat.Message(id: "m\(index + 1)", role: message.0, text: message.1)
         }
         self.title = title ?? messages.first?.text ?? id
+        self.area = area
         self.age = age
         self.isQueued = isQueued
         self.asks = asks
@@ -100,6 +102,7 @@ private struct SeedChat {
     static let queued = SeedChat(
         "demo-swipe-stutter",
         title: "Fix swipe-to-archive animation stutter",
+        area: "Threads",
         age: .minutes(0),
         messages: [
             ("you", "Swiping a note to archive drops frames on older phones."),
@@ -112,6 +115,7 @@ private struct SeedChat {
     static let working = SeedChat(
         "demo-sync-button",
         title: "Increase sync button tap target",
+        area: "Sync",
         age: .minutes(2),
         messages: [
             ("you", "Make the sync button bigger, it's hard to hit when using the app one-handed on the phone.\n\n"
@@ -132,6 +136,7 @@ private struct SeedChat {
     static let merged = SeedChat(
         "demo-sort-order",
         title: "Remember last sort order in notes list",
+        area: "Threads",
         age: .hours(1),
         messages: [
             ("you", "The notes list resets back to newest first every time I reopen the app."),
@@ -149,6 +154,7 @@ private struct SeedChat {
     static let shipped = SeedChat(
         "demo-dark-settings",
         title: "Settings should follow dark mode",
+        area: "Settings",
         age: .hours(3),
         messages: [
             ("you", "Settings still shows a bright white background even when the system is in dark mode."),
@@ -174,6 +180,7 @@ private struct SeedChat {
     /// Owner: agent asked a clarifying question and is waiting on a reply.
     static let question = SeedChat(
         "demo-digest-order",
+        area: "Alerts",
         age: .days(2),
         messages: [
             ("you", "Group daily digest notes cleanly"),

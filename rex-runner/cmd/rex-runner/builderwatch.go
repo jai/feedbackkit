@@ -18,7 +18,12 @@ import (
 // builderRules is appended to every new builder's prompt.
 const builderRules = "\n\nStanding rules from rex-runner:\n" +
 	"- Do not rename the Rex session you run in, and ignore any startup hint that tells you to name it. " +
-	"The session is shared with the coordinator and the other builders; the runner finds the coordinator by its label."
+	"The session is shared with the coordinator and the other builders; the runner finds the coordinator by its label.\n" +
+	"- Visual proof for UI and animation changes: whenever your change alters UI layout, styling, responsiveness, " +
+	"or animations, capture verified after-state screenshots (and a short MP4 screen recording or 10fps contact sheet " +
+	"for animation or scroll changes) and attach them on your final handback with `rex-runner report --chat <chat> " +
+	"--status done --media <path>[::<caption>] --category <feature|fix|design|perf> --area <feature-area> " +
+	"--changelog-title \"...\" --changelog-summary \"...\" --grade verified`."
 
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
 const transcriptGrace = 2 * time.Minute
