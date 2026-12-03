@@ -18,7 +18,11 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
 
-var commitScopeRe = regexp.MustCompile(`^[a-z]+\(([\w.-]+)\)!?:`)
+var (
+	commitScopeRe      = regexp.MustCompile(`^[a-z]+\(([^)]+)\)!?:`)
+	releaseComponentRe = regexp.MustCompile(`^([a-z][a-z0-9-]*)-v\d`)
+	unprefixedTagRe    = regexp.MustCompile(`^v\d`)
+)
 
 type ghRelease struct {
 	TagName     string `json:"tag_name"`
@@ -29,46 +33,215 @@ type ghRelease struct {
 	PublishedAt string `json:"published_at"`
 }
 
-// firstRelease mirrors Python `runner/feedbackkit_runner/github.py`'s component-aware `first_release()`:
-// returns the earliest published release (by published_at ascending) whose tag contains the commit. In repos that cut
-// separate component releases (`ios-v*`, `worker-v*`, `mac-services-v*`), a commit scoped like `fix(ios): ...` is
-// promoted only by that component's releases.
-func firstRelease(releases []ghRelease, containingTags map[string]bool, commitTitle string) *ghRelease {
-	candidates := filterComponentReleases(releases, commitTitle)
-	for i := range candidates {
-		if containingTags[candidates[i].TagName] {
-			rel := candidates[i]
-			return &rel
-		}
+func releaseComponentPrefix(tag string) string {
+	m := releaseComponentRe.FindStringSubmatch(strings.ToLower(strings.TrimSpace(tag)))
+	if m == nil {
+		return ""
 	}
-	return nil
+	return m[1]
 }
 
-// filterComponentReleases restricts releases to `<scope>-*` when the commit title has a conventional scope matching
-// at least one release prefix in the repo.
-func filterComponentReleases(releases []ghRelease, commitTitle string) []ghRelease {
+func knownReleaseComponents(releases []ghRelease) (map[string]bool, bool) {
+	known := map[string]bool{}
+	hasUnprefixed := false
+	for _, r := range releases {
+		if comp := releaseComponentPrefix(r.TagName); comp != "" {
+			known[comp] = true
+		} else if unprefixedTagRe.MatchString(strings.ToLower(strings.TrimSpace(r.TagName))) {
+			hasUnprefixed = true
+		}
+	}
+	return known, hasUnprefixed
+}
+
+func commitScopeTokens(commitTitle string) []string {
 	m := commitScopeRe.FindStringSubmatch(strings.TrimSpace(commitTitle))
 	if m == nil {
-		return releases
+		return nil
 	}
-	prefix := strings.ToLower(m[1]) + "-"
-	hasPrefix := false
-	for _, r := range releases {
-		if strings.HasPrefix(strings.ToLower(r.TagName), prefix) {
-			hasPrefix = true
-			break
+	raw := strings.FieldsFunc(m[1], func(r rune) bool {
+		return r == ',' || r == '/' || r == '+' || r == ' ' || r == '\t'
+	})
+	var out []string
+	for _, tok := range raw {
+		tok = strings.ToLower(strings.TrimSpace(tok))
+		if tok != "" {
+			out = append(out, tok)
 		}
 	}
-	if !hasPrefix {
-		return releases
+	return out
+}
+
+// resolveCommitComponents determines which release component prefixes a commit belongs to in a multi-component repo.
+// It matches conventional commit scopes first (including multi-scopes like `feat(ios,mac):`), then falls back to
+// top-level directories in touchedFiles so feature-scoped commits (like `feat(search):` touching `ios/...`) are never
+// misattributed to an unrelated component's release.
+func resolveCommitComponents(releases []ghRelease, commitTitle string, touchedFiles []string) (components []string, unprefixedOnly bool, restricted bool) {
+	known, hasUnprefixed := knownReleaseComponents(releases)
+	if len(known) == 0 {
+		return nil, false, false
 	}
-	filtered := make([]ghRelease, 0, len(releases))
-	for _, r := range releases {
-		if strings.HasPrefix(strings.ToLower(r.TagName), prefix) {
-			filtered = append(filtered, r)
+
+	matched := map[string]bool{}
+	for _, tok := range commitScopeTokens(commitTitle) {
+		if known[tok] {
+			matched[tok] = true
 		}
 	}
-	return filtered
+
+	if len(matched) == 0 && len(touchedFiles) > 0 {
+		for _, path := range touchedFiles {
+			parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+			if len(parts) < 2 {
+				continue
+			}
+			dir := strings.ToLower(parts[0])
+			if known[dir] {
+				matched[dir] = true
+				continue
+			}
+			sub := strings.ToLower(parts[1])
+			if known[sub] {
+				matched[sub] = true
+				continue
+			}
+			// Unambiguous prefix match (e.g. `infra/` -> `infrastructure-v*`).
+			if len(dir) >= 4 {
+				var candidate string
+				ambiguous := false
+				for comp := range known {
+					if strings.HasPrefix(comp, dir) {
+						if candidate != "" && candidate != comp {
+							ambiguous = true
+							break
+						}
+						candidate = comp
+					}
+				}
+				if candidate != "" && !ambiguous {
+					matched[candidate] = true
+				}
+			}
+		}
+	}
+
+	if len(matched) > 0 {
+		out := make([]string, 0, len(matched))
+		for comp := range matched {
+			out = append(out, comp)
+		}
+		sort.Strings(out)
+		return out, false, true
+	}
+	if hasUnprefixed {
+		return nil, true, true
+	}
+	if len(touchedFiles) > 0 {
+		// Commit only touched directories with no matching component release (e.g. docs/ or scripts/).
+		return nil, false, true
+	}
+	return nil, false, false
+}
+
+func releasesForComponent(releases []ghRelease, component string) []ghRelease {
+	prefix := strings.ToLower(component) + "-"
+	out := make([]ghRelease, 0, len(releases))
+	for _, r := range releases {
+		if strings.HasPrefix(strings.ToLower(r.TagName), prefix) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func unprefixedReleases(releases []ghRelease) []ghRelease {
+	out := make([]ghRelease, 0, len(releases))
+	for _, r := range releases {
+		if releaseComponentPrefix(r.TagName) == "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// firstRelease mirrors Python `runner/feedbackkit_runner/github.py`'s component-aware `first_release()` and extends it
+// with multi-scope (`feat(ios,mac):`) and touched-file component attribution.
+func firstRelease(releases []ghRelease, containingTags map[string]bool, commitTitle string) *ghRelease {
+	return firstReleaseWithFiles(releases, containingTags, commitTitle, nil)
+}
+
+func firstReleaseWithFiles(releases []ghRelease, containingTags map[string]bool, commitTitle string, touchedFiles []string) *ghRelease {
+	components, unprefixedOnly, restricted := resolveCommitComponents(releases, commitTitle, touchedFiles)
+	if !restricted {
+		for i := range releases {
+			if containingTags[releases[i].TagName] {
+				rel := releases[i]
+				return &rel
+			}
+		}
+		return nil
+	}
+	if unprefixedOnly {
+		for _, r := range unprefixedReleases(releases) {
+			if containingTags[r.TagName] {
+				rel := r
+				return &rel
+			}
+		}
+		return nil
+	}
+	if len(components) == 0 {
+		return nil
+	}
+	// Require every matched component to have a containing release; return the latest published among their first
+	// containing releases so multi-component commits aren't reported released before all changed components ship.
+	var latest *ghRelease
+	for _, comp := range components {
+		var firstForComp *ghRelease
+		for _, r := range releasesForComponent(releases, comp) {
+			if containingTags[r.TagName] {
+				rel := r
+				firstForComp = &rel
+				break
+			}
+		}
+		if firstForComp == nil {
+			return nil
+		}
+		if latest == nil || firstForComp.PublishedAt > latest.PublishedAt {
+			latest = firstForComp
+		}
+	}
+	return latest
+}
+
+func fetchCommitFiles(repo, sha string, cache map[string][]string) []string {
+	key := repo + "|" + sha
+	if known, ok := cache[key]; ok {
+		return known
+	}
+	raw, err := ghAPI(repo, "repos/"+repo+"/commits/"+sha)
+	if err != nil {
+		cache[key] = nil
+		return nil
+	}
+	var payload struct {
+		Files []struct {
+			Filename string `json:"filename"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		cache[key] = nil
+		return nil
+	}
+	files := make([]string, 0, len(payload.Files))
+	for _, f := range payload.Files {
+		if f.Filename != "" {
+			files = append(files, f.Filename)
+		}
+	}
+	cache[key] = files
+	return files
 }
 
 func fetchRepoReleases(repo string) ([]ghRelease, error) {
@@ -118,16 +291,7 @@ func tagContainsCommit(repo, sha, tag string, cache map[string]bool) bool {
 	return contains
 }
 
-// findFirstReleaseForCommit evaluates candidate releases in ascending publish order and returns the first release
-// whose tag contains sha. Skips releases published more than 5 minutes before the commit's timestamp to minimize API calls.
-func findFirstReleaseForCommit(repo string, releases []ghRelease, commit worker.UnreleasedCommit, cache map[string]bool) *ghRelease {
-	candidates := filterComponentReleases(releases, commit.Title)
-	var commitAt time.Time
-	if commit.At != nil {
-		if parsed, err := time.Parse(time.RFC3339, *commit.At); err == nil {
-			commitAt = parsed
-		}
-	}
+func firstContainingInList(repo, sha string, commitAt time.Time, candidates []ghRelease, cache map[string]bool) *ghRelease {
 	for i := range candidates {
 		rel := candidates[i]
 		if !commitAt.IsZero() && rel.PublishedAt != "" {
@@ -137,11 +301,57 @@ func findFirstReleaseForCommit(repo string, releases []ghRelease, commit worker.
 				}
 			}
 		}
-		if tagContainsCommit(repo, commit.SHA, rel.TagName, cache) {
+		if tagContainsCommit(repo, sha, rel.TagName, cache) {
 			return &rel
 		}
 	}
 	return nil
+}
+
+// findFirstReleaseForCommit evaluates candidate releases in ascending publish order and returns the first release
+// whose tag contains sha. In multi-component repos, it matches conventional scopes first and falls back to the
+// commit's touched directories so unrelated component releases never falsely claim a commit.
+func findFirstReleaseForCommit(
+	repo string,
+	releases []ghRelease,
+	commit worker.UnreleasedCommit,
+	cache map[string]bool,
+	fileCache map[string][]string,
+) *ghRelease {
+	var commitAt time.Time
+	if commit.At != nil {
+		if parsed, err := time.Parse(time.RFC3339, *commit.At); err == nil {
+			commitAt = parsed
+		}
+	}
+
+	known, _ := knownReleaseComponents(releases)
+	components, unprefixedOnly, restricted := resolveCommitComponents(releases, commit.Title, nil)
+	if len(known) > 0 && len(components) == 0 {
+		touched := fetchCommitFiles(repo, commit.SHA, fileCache)
+		components, unprefixedOnly, restricted = resolveCommitComponents(releases, commit.Title, touched)
+	}
+
+	if !restricted {
+		return firstContainingInList(repo, commit.SHA, commitAt, releases, cache)
+	}
+	if unprefixedOnly {
+		return firstContainingInList(repo, commit.SHA, commitAt, unprefixedReleases(releases), cache)
+	}
+	if len(components) == 0 {
+		return nil
+	}
+	var latest *ghRelease
+	for _, comp := range components {
+		found := firstContainingInList(repo, commit.SHA, commitAt, releasesForComponent(releases, comp), cache)
+		if found == nil {
+			return nil
+		}
+		if latest == nil || found.PublishedAt > latest.PublishedAt {
+			latest = found
+		}
+	}
+	return latest
 }
 
 type syncReleasesSummary struct {
@@ -170,6 +380,7 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun bool) (syncRele
 
 	releasesByRepo := map[string][]ghRelease{}
 	compareCache := map[string]bool{}
+	fileCache := map[string][]string{}
 
 	for _, item := range items {
 		if ctx.Err() != nil {
@@ -198,7 +409,7 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun bool) (syncRele
 			if commits[i].Release != nil {
 				continue
 			}
-			found := findFirstReleaseForCommit(item.Repo, releases, commits[i], compareCache)
+			found := findFirstReleaseForCommit(item.Repo, releases, commits[i], compareCache, fileCache)
 			if found == nil {
 				continue
 			}

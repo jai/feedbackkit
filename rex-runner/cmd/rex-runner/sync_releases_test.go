@@ -35,7 +35,27 @@ func TestFirstReleaseIsComponentAware(t *testing.T) {
 		t.Fatalf("expected worker-v1.0.0 for worker-scoped commit, got %+v", gotWorker)
 	}
 
-	// Unscoped commit or unknown scope matches earliest containing release overall.
+	// Multi-scope commit (`feat(ios,mac):`) still maps to the known `ios` release prefix.
+	gotMulti := firstRelease(releases, tags, "feat(ios,mac): separate topic headers")
+	if gotMulti == nil || gotMulti.TagName != "ios-v2.0.0" {
+		t.Fatalf("expected ios-v2.0.0 for multi-scope ios,mac commit, got %+v", gotMulti)
+	}
+
+	// Feature-scoped commit touching both ios/ and worker/ waits until BOTH components ship, returning the later tag.
+	onlyWorkerTags := map[string]bool{"worker-v1.0.0": true}
+	if got := firstReleaseWithFiles(releases, onlyWorkerTags, "feat(questions): add voice mode", []string{"ios/App.swift", "worker/src/index.ts"}); got != nil {
+		t.Fatalf("expected nil when ios has not released yet, got %+v", got)
+	}
+	if got := firstReleaseWithFiles(releases, tags, "feat(questions): add voice mode", []string{"ios/App.swift", "worker/src/index.ts"}); got == nil || got.TagName != "ios-v2.0.0" {
+		t.Fatalf("expected ios-v2.0.0 once both worker and ios released, got %+v", got)
+	}
+
+	// Docs-only commit in a component-only repo is never misattributed to an unrelated service release.
+	if got := firstReleaseWithFiles(releases, tags, "docs: update architecture", []string{"docs/readme.md"}); got != nil {
+		t.Fatalf("expected nil for docs-only commit in component-only repo, got %+v", got)
+	}
+
+	// Unscoped commit with no touched file list falls back to earliest containing release.
 	gotUnscoped := firstRelease(releases, tags, "fix: global helper")
 	if gotUnscoped == nil || gotUnscoped.TagName != "worker-v1.0.0" {
 		t.Fatalf("expected earliest release for unscoped commit, got %+v", gotUnscoped)
