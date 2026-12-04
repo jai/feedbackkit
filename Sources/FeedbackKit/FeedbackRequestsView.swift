@@ -100,32 +100,34 @@ public struct FeedbackRequestsView: View {
     /// empty, else a fresh one.
     private var stack: some View {
         NavigationStack(path: $path) {
-            FeedbackListView(model: model, selected: nil, isStacked: true, customLabel: rowLabel, actions: rowActions) { _ in }
-                .inlineNavigationTitle()
-                .featureTitle("Feedback")
-                .toolbar {
-                    #if os(iOS)
-                    if let more {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(action: more.back) {
-                                Image(systemName: theme.symbols.back)
-                            }
-                            .accessibilityLabel("More")
-                            .accessibilityIdentifier("feedback-back-to-more")
+            FeedbackListView(model: model, selected: nil, isStacked: true, customLabel: rowLabel, actions: rowActions) { route in
+                path.append(route)
+            }
+            .inlineNavigationTitle()
+            .featureTitle("Feedback")
+            .toolbar {
+                #if os(iOS)
+                if let more {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: more.back) {
+                            Image(systemName: theme.symbols.back)
                         }
-                    }
-                    #endif
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("New feedback", systemImage: theme.symbols.compose) {
-                            newRoute = model.compose(reusing: newRoute)
-                            path = [newRoute]
-                        }
-                        .accessibilityIdentifier("feedback-new")
+                        .accessibilityLabel("More")
+                        .accessibilityIdentifier("feedback-back-to-more")
                     }
                 }
-                .navigationDestination(for: FeedbackRoute.self) { route in
-                    FeedbackChatView(model: model, route: route, conversation: conversation, identifiers: liveIdentifiers)
+                #endif
+                ToolbarItem(placement: .primaryAction) {
+                    Button("New feedback", systemImage: theme.symbols.compose) {
+                        newRoute = model.compose(reusing: newRoute)
+                        path = [newRoute]
+                    }
+                    .accessibilityIdentifier("feedback-new")
                 }
+            }
+            .navigationDestination(for: FeedbackRoute.self) { route in
+                FeedbackChatView(model: model, route: route, conversation: conversation, identifiers: liveIdentifiers)
+            }
         }
     }
 

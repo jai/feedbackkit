@@ -36,6 +36,62 @@ struct FeedbackAreaTests {
         #expect(FeedbackArea(name: "PR Diff").accessibilityKey == "pr-diff")
     }
 
+    @Test func areaTonesAreDeterministicDistinctForKnownAreasAndSpreadCustomNames() {
+        let knownNames = ["Threads", "Workspaces", "Sync", "Alerts", "Ask AI", "PR Diff", "Search", "Questions", "Settings"]
+        let knownTones = knownNames.map { FeedbackArea(name: $0).tone }
+        #expect(Set(knownTones).count == knownNames.count)
+
+        // Normalization and case folding produce identical tones.
+        #expect(FeedbackArea(name: "  PR   Diff \n").tone == FeedbackArea(name: "pr diff").tone)
+        #expect(FeedbackArea(name: "Workspaces").tone == FeedbackArea(name: "workspaces").tone)
+        #expect(FeedbackArea(name: "  Billing  ").tone == FeedbackArea(name: "billing").tone)
+        #expect(FeedbackArea(name: "Billing").tone == FeedbackArea(name: "Billing").tone)
+
+        // Custom area names spread across multiple tones deterministically.
+        let customNames = [
+            "Billing", "Onboarding", "Exports", "Widgets", "Shortcuts", "Permissions",
+            "Analytics", "Calendar", "Offline", "Imports", "Templates", "Sharing",
+        ]
+        let customTones = Set(customNames.map { FeedbackArea(name: $0).tone })
+        #expect(customTones.count >= 5)
+    }
+
+    @Test func allAreaTonesMeetWCAGAAContrastInLightAndDarkModes() {
+        let lightCard = FeedbackAreaTone.RGB(255, 255, 255)
+        let lightPage = FeedbackAreaTone.RGB(242, 242, 247)
+        let darkCard = FeedbackAreaTone.RGB(28, 28, 30)
+        let darkElevated = FeedbackAreaTone.RGB(44, 44, 46)
+
+        for tone in FeedbackAreaTone.allCases {
+            let lightPillBg = tone.lightTintRGB.blended(over: lightCard, alpha: 0.12)
+            let lightSelectedBg = tone.lightTintRGB.blended(over: lightPage, alpha: 0.16)
+            let darkPillBg = tone.darkTintRGB.blended(over: darkCard, alpha: 0.18)
+            let darkSelectedBg = tone.darkTintRGB.blended(over: darkElevated, alpha: 0.22)
+
+            let lightPillRatio = FeedbackAreaTone.RGB.contrastRatio(between: tone.lightForegroundRGB, and: lightPillBg)
+            let lightSelectedRatio = FeedbackAreaTone.RGB.contrastRatio(between: tone.lightForegroundRGB, and: lightSelectedBg)
+            let darkPillRatio = FeedbackAreaTone.RGB.contrastRatio(between: tone.darkForegroundRGB, and: darkPillBg)
+            let darkSelectedRatio = FeedbackAreaTone.RGB.contrastRatio(between: tone.darkForegroundRGB, and: darkSelectedBg)
+
+            #expect(lightPillRatio >= 4.5, "\(tone.rawValue) light pill contrast \(lightPillRatio) < 4.5")
+            #expect(lightSelectedRatio >= 4.5, "\(tone.rawValue) light selected contrast \(lightSelectedRatio) < 4.5")
+            #expect(darkPillRatio >= 4.5, "\(tone.rawValue) dark pill contrast \(darkPillRatio) < 4.5")
+            #expect(darkSelectedRatio >= 4.5, "\(tone.rawValue) dark selected contrast \(darkSelectedRatio) < 4.5")
+
+            // High-contrast mode increases contrast in both appearances.
+            let lightHigh = FeedbackAreaTone.RGB.contrastRatio(
+                between: tone.foregroundRGB(isDark: false, highContrast: true),
+                and: lightPillBg
+            )
+            let darkHigh = FeedbackAreaTone.RGB.contrastRatio(
+                between: tone.foregroundRGB(isDark: true, highContrast: true),
+                and: darkPillBg
+            )
+            #expect(lightHigh > lightPillRatio)
+            #expect(darkHigh > darkPillRatio)
+        }
+    }
+
     @Test func areaDecodesEncodesAndSurvivesAttentionUpdates() throws {
         let withArea = #"{"id":"fb_1","title":"Fix banner","createdAt":"2026-12-03T00:00:00Z","area":"  Alerts  "}"#
         let decoded = try JSONDecoder().decode(FeedbackThread.self, from: Data(withArea.utf8))

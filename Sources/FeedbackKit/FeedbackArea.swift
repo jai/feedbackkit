@@ -50,6 +50,32 @@ public struct FeedbackArea: Equatable, Hashable, Identifiable, Sendable {
         }
     }
 
+    /// Deterministic accent tone for this Feature Area so row pills, filter chips, and section headers connect visually.
+    public var tone: FeedbackAreaTone {
+        switch id {
+        case "threads", "thread", "chat", "agents":
+            .blue
+        case "workspaces", "workspace":
+            .purple
+        case "sync", "network":
+            .teal
+        case "alerts", "alert", "reminders", "notifications":
+            .amber
+        case "ask ai", "ai", "assistant":
+            .pink
+        case "pr diff", "diff", "review", "pull requests", "prs":
+            .indigo
+        case "search", "health", "food", "sleep":
+            .emerald
+        case "questions", "question":
+            .coral
+        case "settings", "preferences", "feedback", "changelog", "board":
+            .plum
+        default:
+            Self.stableTone(for: id)
+        }
+    }
+
     /// Lowercase hyphenated identifier segment for accessibility identifiers and UI tests.
     public var accessibilityKey: String {
         let scalars = id.unicodeScalars.map { scalar -> Character in
@@ -58,6 +84,17 @@ public struct FeedbackArea: Equatable, Hashable, Identifiable, Sendable {
         return String(scalars)
             .split(separator: "-")
             .joined(separator: "-")
+    }
+
+    /// Stable 64-bit FNV-1a tone index so custom areas keep the same color across launches and platforms.
+    private static func stableTone(for key: String) -> FeedbackAreaTone {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in key.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        let all = FeedbackAreaTone.allCases
+        return all[Int(hash % UInt64(all.count))]
     }
 }
 
@@ -96,12 +133,17 @@ public struct FeedbackAreaGroup: Equatable, Identifiable, Sendable {
     public var symbolName: String { area?.symbolName ?? "tray" }
 }
 
-/// Compact native capsule showing a thread's Feature Area icon and label (`axiom: design/sf-symbols`).
+/// Compact native capsule showing a thread's Feature Area icon and label in its deterministic accent tone
+/// (`axiom: design/sf-symbols`).
 struct FeedbackAreaChip: View {
     @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let area: FeedbackArea
+    var isMuted = false
 
     var body: some View {
+        let tone = area.tone
         HStack(spacing: 4) {
             Image(systemName: area.symbolName)
                 .symbolRenderingMode(.hierarchical)
@@ -110,14 +152,17 @@ struct FeedbackAreaChip: View {
             Text(area.name)
                 .lineLimit(1)
         }
-        .font(theme.font(.caption2).weight(.medium))
-        .foregroundStyle(theme.inkQuiet)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(theme.groundFill, in: .capsule)
+        .font(theme.font(.caption2).weight(.semibold))
+        .foregroundStyle(isMuted ? theme.inkQuiet : tone.foreground(for: colorScheme, contrast: contrast))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(isMuted ? theme.groundFill : tone.pillBackground(for: colorScheme), in: .capsule)
         .overlay {
             Capsule()
-                .strokeBorder(theme.line.opacity(0.6), lineWidth: 1)
+                .strokeBorder(
+                    isMuted ? theme.line.opacity(0.6) : tone.pillBorder(for: colorScheme, contrast: contrast),
+                    lineWidth: 1
+                )
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Area: \(area.name)")
@@ -129,6 +174,8 @@ struct FeedbackAreaChip: View {
 /// threads carry Feature Area tags. Highlights areas with active builders so running work is obvious at a glance.
 struct FeedbackAreaFilterBar: View {
     @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let areas: [FeedbackAreaSummary]
     @Binding var selectedArea: String?
     @Binding var groupByArea: Bool
@@ -191,7 +238,8 @@ struct FeedbackAreaFilterBar: View {
 
     private func areaPill(for summary: FeedbackAreaSummary) -> some View {
         let isSelected = FeedbackArea.normalized(selectedArea)?.lowercased() == summary.area.id
-        let hasActive = summary.activeCount > 0
+        let tone = summary.area.tone
+        let accent = tone.foreground(for: colorScheme, contrast: contrast)
         return Button {
             withAnimation(ChatMotion.fold) {
                 selectedArea = isSelected ? nil : summary.area.name
@@ -201,35 +249,26 @@ struct FeedbackAreaFilterBar: View {
                 Image(systemName: summary.area.symbolName)
                     .symbolRenderingMode(.hierarchical)
                     .imageScale(.small)
-                    .foregroundStyle(isSelected ? Color.accentColor : (hasActive ? theme.toneGood : theme.inkQuiet))
+                    .foregroundStyle(accent)
                 Text(summary.area.name)
                     .font(theme.font(.caption).weight(isSelected ? .semibold : .medium))
                     .lineLimit(1)
-                if hasActive {
-                    Circle()
-                        .fill(theme.toneGood)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text("\(summary.activeCount)")
-                        .font(theme.font(.caption2).weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(isSelected ? Color.accentColor : theme.toneGood)
-                } else {
-                    Text("\(summary.totalCount)")
-                        .font(theme.font(.caption2).weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(isSelected ? Color.accentColor : theme.inkQuiet)
-                }
+                areaPillCount(for: summary, isSelected: isSelected, accent: accent)
             }
-            .foregroundStyle(isSelected ? Color.accentColor : theme.ink)
+            .foregroundStyle(isSelected ? accent : theme.ink)
             .padding(.horizontal, ChatSpace.sm)
             .padding(.vertical, pillVerticalPadding)
             .frame(minHeight: pillMinHeight)
-            .background(isSelected ? Color.accentColor.opacity(0.16) : theme.groundCard, in: .capsule)
+            .background(
+                isSelected ? tone.selectedPillBackground(for: colorScheme) : theme.groundCard,
+                in: .capsule
+            )
             .overlay {
                 Capsule()
                     .strokeBorder(
-                        isSelected ? Color.accentColor.opacity(0.55) : theme.line.opacity(0.6),
+                        isSelected
+                            ? tone.selectedPillBorder(for: colorScheme, contrast: contrast)
+                            : tone.filterBorder(for: colorScheme, contrast: contrast),
                         lineWidth: 1
                     )
             }
@@ -239,6 +278,25 @@ struct FeedbackAreaFilterBar: View {
         .accessibilityLabel(accessibilityLabel(for: summary))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("feedback-area-filter-\(summary.area.accessibilityKey)")
+    }
+
+    @ViewBuilder
+    private func areaPillCount(for summary: FeedbackAreaSummary, isSelected: Bool, accent: Color) -> some View {
+        if summary.activeCount > 0 {
+            Circle()
+                .fill(theme.toneGood)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text("\(summary.activeCount)")
+                .font(theme.font(.caption2).weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(isSelected ? accent : theme.toneGood)
+        } else {
+            Text("\(summary.totalCount)")
+                .font(theme.font(.caption2).weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(isSelected ? accent : theme.inkQuiet)
+        }
     }
 
     private func accessibilityLabel(for summary: FeedbackAreaSummary) -> String {
@@ -276,6 +334,8 @@ struct FeedbackAreaFilterBar: View {
 /// Section header shown for each Feature Area group when group-by-area is enabled.
 struct FeedbackAreaSectionHeader: View {
     @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let group: FeedbackAreaGroup
 
     var body: some View {
@@ -283,7 +343,7 @@ struct FeedbackAreaSectionHeader: View {
             Image(systemName: group.symbolName)
                 .symbolRenderingMode(.hierarchical)
                 .imageScale(.small)
-                .foregroundStyle(group.activeCount > 0 ? theme.toneGood : theme.inkQuiet)
+                .foregroundStyle(group.area?.tone.foreground(for: colorScheme, contrast: contrast) ?? theme.inkQuiet)
                 .accessibilityHidden(true)
             Text(group.title)
                 .chatTextStyle(.meta)

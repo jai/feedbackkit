@@ -47,11 +47,25 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertTrue(csvRow.waitForExistence(timeout: 5))
         app.swipeDown()
 
-        // Feature Area chips, area filtering, group-by-area sections, and sent-message subtitle markers render cleanly.
+        // Feature Area chips sit on the trailing side of each row, connect visually to the area filter bar, and filter cleanly.
+        verifyAreaFiltersAndTrailingChips()
+
+        // Public issue users have no coding agent or coordinator, so both stay hidden.
+        app.segmentedControls["demo-role"].buttons["Everyone else"].tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["feedback-coordinator-row"].firstMatch.exists)
+    }
+
+    private func verifyAreaFiltersAndTrailingChips() {
         let areaBar = app.descendants(matching: .any)["feedback-area-filter-bar"].firstMatch
         XCTAssertTrue(areaBar.waitForExistence(timeout: 5), "area filter bar shows when threads have areas")
         XCTAssertTrue(app.descendants(matching: .any)["feedback-row-sent-marker"].firstMatch.exists,
                       "sent-message marker icon distinguishes user text under agent-updated titles")
+        let areaChip = app.descendants(matching: .any)["feedback-area-chip"].firstMatch
+        XCTAssertTrue(areaChip.waitForExistence(timeout: 5), "area chip renders on tagged feedback rows")
+        let screen = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(areaChip.frame.midX, screen.midX,
+                             "area chip must sit on the trailing half of the row (chip=\(areaChip.frame), screen=\(screen))")
 
         let syncArea = app.buttons["feedback-area-filter-sync"].firstMatch
         XCTAssertTrue(syncArea.waitForExistence(timeout: 5))
@@ -67,11 +81,6 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["feedback-area-section-threads"].firstMatch.waitForExistence(timeout: 5))
         screenshot("group-by-area")
         groupToggle.tap()
-
-        // Public issue users have no coding agent or coordinator, so both stay hidden.
-        app.segmentedControls["demo-role"].buttons["Everyone else"].tap()
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(app.descendants(matching: .any)["feedback-coordinator-row"].firstMatch.exists)
     }
 
     func testPinnedCoordinatorChatStartsAndPersistsAtTopOfList() throws {

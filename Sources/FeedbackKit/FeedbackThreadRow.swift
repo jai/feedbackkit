@@ -19,6 +19,7 @@ struct FeedbackThreadRow: View {
     let open: () -> Void
     let toggleExpanded: () -> Void
     @State private var isTruncated = false
+    @State private var rowLabelWidth: CGFloat = 0
 
     private var areaBadge: FeedbackArea? {
         guard custom == nil, showsAreaChip, let name = FeedbackArea.normalized(thread?.area) else {
@@ -59,6 +60,20 @@ struct FeedbackThreadRow: View {
         custom == nil && (display.preview != nil || display.primaryIsRawMessage)
     }
 
+    private var showsToggle: Bool {
+        hasExpandableBody && FeedbackInitialMessage.showsToggle(isExpanded: isExpanded, isTruncated: isTruncated)
+    }
+
+    /// When `Show more` is visible, pair it with the trailing Area pill on one compact footer row so the row avoids an
+    /// awkward stair-step while keeping `Show more` outside the `NavigationLink` / row button.
+    private var showsAreaInFooter: Bool {
+        showsToggle && areaBadge != nil
+    }
+
+    private var isEnded: Bool {
+        thread?.ended == true
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isStacked {
@@ -74,8 +89,8 @@ struct FeedbackThreadRow: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("feedback-thread")
             }
-            if hasExpandableBody, FeedbackInitialMessage.showsToggle(isExpanded: isExpanded, isTruncated: isTruncated) {
-                FeedbackInitialMessageToggle(title: display.primary, isExpanded: isExpanded, toggle: toggleExpanded)
+            if showsToggle {
+                toggleFooter
             }
         }
         .rowGround(isSelected: isSelected && !isStacked)
@@ -102,25 +117,91 @@ struct FeedbackThreadRow: View {
                             text: preview, isExpanded: isExpanded, isTruncated: $isTruncated
                         )
                     }
-                    if areaBadge != nil || (showsShippedChips && thread?.shipped != nil) {
-                        HStack(spacing: ChatSpace.xs) {
-                            if let areaBadge {
-                                FeedbackAreaChip(area: areaBadge)
-                            }
-                            if showsShippedChips, let shipped = thread?.shipped {
-                                FeedbackShippedChips(shipped: shipped)
-                                    .chatTextStyle(.meta)
-                            }
-                        }
-                    }
+                    metadataRow
                 }
                 .padding(.vertical, theme.spacing.xs)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if width > 0, abs(rowLabelWidth - width) > 0.5 {
+                        rowLabelWidth = width
+                    }
+                }
                 .accessibilityElement(children: .contain)
                 // Greyed out: a reply can't reach its agent any more.
-                .environment(\.chatTheme, thread?.ended == true ? theme.readOnly : theme)
+                .environment(\.chatTheme, isEnded ? theme.readOnly : theme)
             }
         }
         .contentShape(.rect)
+    }
+
+    /// Trailing-aligned Feature Area pill and leading shipped chips (`axiom: swiftui/layout`: `ViewThatFits` wraps
+    /// cleanly at large Dynamic Type sizes instead of truncating either pill).
+    @ViewBuilder
+    private var metadataRow: some View {
+        let shipped = showsShippedChips ? thread?.shipped : nil
+        let area = showsAreaInFooter ? nil : areaBadge
+        if let shipped, let area {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: ChatSpace.xs) {
+                    FeedbackShippedChips(shipped: shipped)
+                        .chatTextStyle(.meta)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: ChatSpace.xs)
+                    FeedbackAreaChip(area: area, isMuted: isEnded)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: ChatSpace.xs) {
+                    FeedbackShippedChips(shipped: shipped)
+                        .chatTextStyle(.meta)
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        FeedbackAreaChip(area: area, isMuted: isEnded)
+                    }
+                }
+            }
+        } else if let shipped {
+            FeedbackShippedChips(shipped: shipped)
+                .chatTextStyle(.meta)
+        } else if let area {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                FeedbackAreaChip(area: area, isMuted: isEnded)
+            }
+        }
+    }
+
+    /// Sibling footer holding `Show more` (leading) and any Feature Area pill (trailing), constrained to `rowLabel`'s
+    /// exact width so the Area pill aligns flush with every other row's trailing edge (even beside iOS chevrons).
+    @ViewBuilder
+    private var toggleFooter: some View {
+        let toggle = FeedbackInitialMessageToggle(title: display.primary, isExpanded: isExpanded, toggle: toggleExpanded)
+        if let areaBadge {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: ChatSpace.xs) {
+                    toggle
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: ChatSpace.xs)
+                    footerAreaChip(areaBadge)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: ChatSpace.xs) {
+                    toggle
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        footerAreaChip(areaBadge)
+                    }
+                }
+            }
+            .frame(maxWidth: rowLabelWidth > 0 ? rowLabelWidth : .infinity, alignment: .leading)
+        } else {
+            toggle
+        }
+    }
+
+    private func footerAreaChip(_ area: FeedbackArea) -> some View {
+        FeedbackAreaChip(area: area, isMuted: isEnded)
+            .environment(\.chatTheme, isEnded ? theme.readOnly : theme)
+            .contentShape(.capsule)
+            .onTapGesture(perform: open)
     }
 
     @ViewBuilder
