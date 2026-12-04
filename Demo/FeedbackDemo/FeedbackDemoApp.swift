@@ -29,6 +29,7 @@ struct DemoRootView: View {
     }
 
     private var showsThreadControls: Bool { ProcessInfo.processInfo.arguments.contains("-DemoThreadControls") }
+    private var isMoreTab: Bool { ProcessInfo.processInfo.arguments.contains("-DemoMoreTab") }
 
     private var captureScheme: ColorScheme? {
         switch ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"] {
@@ -39,6 +40,24 @@ struct DemoRootView: View {
     }
 
     var body: some View {
+        Group {
+            if isMoreTab {
+                DemoMoreTabShell(feedback: feedback)
+            } else {
+                demoContent
+            }
+        }
+        .preferredColorScheme(captureScheme)
+        .transformEnvironment(\.dynamicTypeSize) { size in
+            if ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"] == "large" { size = .accessibility3 }
+        }
+        .task(id: demo.live) { await demo.resolveDirect() }
+        .sheet(isPresented: $showsWorkerSetting) {
+            LiveWorkerSheet(settings: demo.live) { demo.apply($0) }
+        }
+    }
+
+    private var demoContent: some View {
         VStack(spacing: 0) {
             DemoBar(demo: demo, openWorkerSetting: { showsWorkerSetting = true })
             Divider()
@@ -75,14 +94,28 @@ struct DemoRootView: View {
                     .id(demo.modelKey)
             }
         }
-        .preferredColorScheme(captureScheme)
-        .transformEnvironment(\.dynamicTypeSize) { size in
-            if ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"] == "large" { size = .accessibility3 }
+    }
+}
+
+/// Hosts `FeedbackRequestsView` inside a 6-tab `TabView` so Feedback sits under iOS's `More` navigation controller,
+/// matching host apps with more tabs than the bar holds.
+private struct DemoMoreTabShell: View {
+    let feedback: FeedbackRequestsView
+    @State private var selectedTab = 0
+
+    var body: some View {
+        #if os(iOS)
+        TabView(selection: $selectedTab) {
+            Tab("Home", systemImage: "house", value: 0) { Text("Home") }
+            Tab("Inbox", systemImage: "tray", value: 1) { Text("Inbox") }
+            Tab("Notes", systemImage: "note.text", value: 2) { Text("Notes") }
+            Tab("Lists", systemImage: "list.bullet", value: 3) { Text("Lists") }
+            Tab("Activity", systemImage: "bell", value: 4) { Text("Activity") }
+            Tab("Feedback", systemImage: "bubble.left.and.bubble.right", value: 5) { feedback }
         }
-        .task(id: demo.live) { await demo.resolveDirect() }
-        .sheet(isPresented: $showsWorkerSetting) {
-            LiveWorkerSheet(settings: demo.live) { demo.apply($0) }
-        }
+        #else
+        feedback
+        #endif
     }
 }
 

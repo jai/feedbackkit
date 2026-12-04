@@ -57,34 +57,49 @@ struct FeedbackListView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if showsFilterBar {
+        // Pin the filter bars as a top safe-area inset on the list rather than stacking horizontal ScrollViews above
+        // the list in a VStack: a top-edge horizontal ScrollView in a NavigationStack absorbs the navigation bar's top
+        // safe area and can shift its pills out of view after pushing and popping a conversation on iOS.
+        listContent
+            .safeAreaInset(edge: .top, spacing: 0) {
+                filterHeader
+            }
+            .animation(ChatMotion.fold, value: model.list)
+            .animation(ChatMotion.fold, value: model.archived)
+            .animation(ChatMotion.fold, value: model.statusFilter)
+            .animation(ChatMotion.fold, value: model.areaFilter)
+            .animation(ChatMotion.fold, value: model.groupByArea)
+            .animation(ChatMotion.fold, value: unsent)
+    }
+
+    @ViewBuilder private var listContent: some View {
+        if model.groupByArea, !model.filteredFeedbackThreads.isEmpty {
+            groupedThreads
+                .refreshable { await model.refresh() }
+        } else {
+            threads
+                .refreshable { await model.refresh() }
+        }
+    }
+
+    @ViewBuilder private var filterHeader: some View {
+        if showsFilterBar {
+            VStack(spacing: 0) {
                 FeedbackStatusFilterBar(
                     selection: $model.statusFilter,
                     count: model.count(for:),
                     showsBottomDivider: !showsAreaBar
                 )
+                if showsAreaBar {
+                    FeedbackAreaFilterBar(
+                        areas: model.availableAreas,
+                        selectedArea: $model.areaFilter,
+                        groupByArea: $model.groupByArea
+                    )
+                }
             }
-            if showsAreaBar {
-                FeedbackAreaFilterBar(
-                    areas: model.availableAreas,
-                    selectedArea: $model.areaFilter,
-                    groupByArea: $model.groupByArea
-                )
-            }
-            if model.groupByArea, !model.filteredFeedbackThreads.isEmpty {
-                groupedThreads
-            } else {
-                threads
-            }
+            .frame(maxWidth: .infinity)
         }
-        .animation(ChatMotion.fold, value: model.list)
-        .animation(ChatMotion.fold, value: model.archived)
-        .animation(ChatMotion.fold, value: model.statusFilter)
-        .animation(ChatMotion.fold, value: model.areaFilter)
-        .animation(ChatMotion.fold, value: model.groupByArea)
-        .animation(ChatMotion.fold, value: unsent)
-        .refreshable { await model.refresh() }
     }
 
     /// The rows, each on its card across the list's width on the phone and the iPad; the Mac's list draws its own.

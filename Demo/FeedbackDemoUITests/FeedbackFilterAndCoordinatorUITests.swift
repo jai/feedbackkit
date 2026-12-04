@@ -98,6 +98,69 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertTrue(text("What is queued for the next release?").waitForExistence(timeout: 5))
     }
 
+    func testFilterBarStaysVisibleAfterPushAndPopUnderMoreTab() throws {
+        app.terminate()
+        app.launchArguments += ["-DemoMoreTab"]
+        app.launch()
+
+        // Navigate into More -> Feedback (same container as host apps with >5 tabs).
+        let moreTab = app.tabBars.buttons["More"].firstMatch
+        XCTAssertTrue(moreTab.waitForExistence(timeout: 10), "More tab exists in 6-tab shell")
+        moreTab.tap()
+
+        let feedbackCell = app.cells.containing(.staticText, identifier: "Feedback").firstMatch
+        let feedbackText = app.staticTexts["Feedback"].firstMatch
+        if feedbackCell.waitForExistence(timeout: 5) {
+            feedbackCell.tap()
+        } else {
+            XCTAssertTrue(feedbackText.waitForExistence(timeout: 5))
+            feedbackText.tap()
+        }
+
+        let bar = app.descendants(matching: .any)["feedback-status-filter-bar"].firstMatch
+        let areaBar = app.descendants(matching: .any)["feedback-area-filter-bar"].firstMatch
+        let all = app.buttons["feedback-filter-all"].firstMatch
+        let needsYou = app.buttons["feedback-filter-needs_you"].firstMatch
+        XCTAssertTrue(needsYou.waitForExistence(timeout: 10), "Needs you pill shows before push")
+        XCTAssertTrue(areaBar.exists, "area filter bar shows before push")
+        let beforeFrame = needsYou.frame
+
+        needsYou.tap()
+        let digestRow = row("Group daily digest notes cleanly")
+        XCTAssertTrue(digestRow.waitForExistence(timeout: 5), "filtered row appears")
+        XCTAssertFalse(row("Increase sync button tap target").exists)
+        screenshot("more-filtered-before-push")
+
+        digestRow.tap()
+        XCTAssertTrue(text("Should the digest group notes by folder or by date?").waitForExistence(timeout: 5))
+
+        // Focus composer before popping back to exercise keyboard/safe-area changes too.
+        let replyField = app.textViews["sessionReplyField"]
+        if replyField.waitForExistence(timeout: 3) {
+            replyField.tap()
+        }
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        XCTAssertTrue(digestRow.waitForExistence(timeout: 5), "returned to filtered list")
+        XCTAssertFalse(row("Increase sync button tap target").exists, "active Needs you filter stays applied")
+        screenshot("more-filtered-after-pop")
+
+        let afterFrame = needsYou.frame
+        XCTAssertTrue(bar.exists, "status filter bar stays mounted after pop")
+        XCTAssertTrue(areaBar.exists, "area filter bar stays mounted after pop")
+        XCTAssertTrue(needsYou.exists && needsYou.isHittable,
+                      "Needs you pill must remain visible and hittable after pop (before=\(beforeFrame), after=\(afterFrame))")
+        XCTAssertEqual(afterFrame.minY, beforeFrame.minY, accuracy: 2.0,
+                       "filter bar pills must keep their vertical position after pop")
+        XCTAssertTrue(all.exists && all.isHittable, "All pill must remain interactive after pop")
+
+        // Verify filter bar remains interactive after popping back.
+        all.tap()
+        XCTAssertTrue(row("Increase sync button tap target").waitForExistence(timeout: 5),
+                      "tapping All after pop restores unfiltered threads")
+        screenshot("more-restored-all-after-pop")
+    }
+
     private func row(_ title: String) -> XCUIElement {
         app.buttons.containing(NSPredicate(format: "label == %@", title)).firstMatch
     }

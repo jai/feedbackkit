@@ -142,10 +142,12 @@ struct FeedbackAreaFilterBar: View {
                 }
             }
             .padding(.horizontal, theme.spacing.rowInsets.leading)
-            .padding(.top, 2)
-            .padding(.bottom, verticalPadding)
         }
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 2)
+        .padding(.bottom, verticalPadding)
         .background(theme.groundPage)
         .overlay(alignment: .bottom) {
             Divider()

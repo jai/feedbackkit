@@ -61,6 +61,8 @@ struct FeedbackStatusFilterBar: View {
     var showsBottomDivider = true
 
     var body: some View {
+        // Vertical padding stays outside the horizontal ScrollView and its height is fixed to the pills so UIKit never
+        // extends this scroll view into the top navigation safe area or offsets the pills vertically on pop.
         ScrollView(.horizontal) {
             HStack(spacing: theme.spacing.xs) {
                 ForEach(FeedbackStatusFilter.allCases) { filter in
@@ -68,10 +70,12 @@ struct FeedbackStatusFilterBar: View {
                 }
             }
             .padding(.horizontal, theme.spacing.rowInsets.leading)
-            .padding(.top, verticalPadding)
-            .padding(.bottom, showsBottomDivider ? verticalPadding : 3)
         }
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, verticalPadding)
+        .padding(.bottom, showsBottomDivider ? verticalPadding : 3)
         .background(theme.groundPage)
         .overlay(alignment: .bottom) {
             if showsBottomDivider {
