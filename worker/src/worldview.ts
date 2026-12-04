@@ -1,8 +1,9 @@
 /**
  * 1-screen cognitive reorientation & mental-model snapshot (`GET /about/worldview`),
- * linked from `/about`. Implements the jstack `worldview` playbook:
- * Endsley's 3-level Situation Awareness, Altmann & Trafton Memory for Goals,
- * Parnin & Rugaber Resumption Cues, and zero-exit inline hover/tap term definitions.
+ * linked from `/about`, `/board`, and `/changelog`. Implements the 3-band worldview
+ * framework: Endsley's 3-level Situation Awareness (What is here → How it works →
+ * What happens next), Altmann & Trafton Memory for Goals, Parnin & Rugaber Resumption
+ * Cues, and zero-exit inline hover/tap term definitions.
  */
 
 const WORLDVIEW_HTML = `<!doctype html>
@@ -77,8 +78,8 @@ const WORLDVIEW_HTML = `<!doctype html>
   body {
     margin: 0;
     font-family: var(--sans);
-    font-size: 1.125rem;
-    line-height: 1.6;
+    font-size: 1.0625rem;
+    line-height: 1.5;
     color: var(--text);
     background-color: var(--bg);
     background-image: none;
@@ -86,37 +87,38 @@ const WORLDVIEW_HTML = `<!doctype html>
   }
   em, i { font-style: normal; font-weight: 600; }
   p, li { max-width: 68ch; }
-  a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .page {
-    max-width: 72rem;
+    max-width: 76rem;
+    width: 100%;
     margin: 0 auto;
-    padding: 1.2rem max(1.1rem, env(safe-area-inset-right, 0px)) 2rem max(1.1rem, env(safe-area-inset-left, 0px));
+    padding: 0.6rem max(1rem, env(safe-area-inset-right, 0px)) 0.6rem max(1rem, env(safe-area-inset-left, 0px));
     min-height: 100vh;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.52rem;
   }
   header {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.85rem;
-    padding-bottom: 0.85rem;
+    gap: 0.4rem 0.65rem;
+    padding-bottom: 0.45rem;
     border-bottom: 1px solid var(--border);
   }
-  .title-wrap { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
-  h1 { margin: 0; font-size: 1.55rem; font-weight: 650; line-height: 1.25; }
+  .title-wrap { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; min-width: 0; }
+  h1 { margin: 0; font-size: 1.25rem; font-weight: 650; line-height: 1.2; }
   .tag {
-    font-size: 0.9rem;
+    font-size: 0.78rem;
     font-weight: 600;
-    padding: 0.2rem 0.6rem;
+    padding: 0.12rem 0.46rem;
     border-radius: 6px;
     border: 1px solid var(--accent);
     color: var(--accent);
     background: var(--accent-soft);
   }
-  .nav { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+  .nav { display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap; min-width: 0; }
   .size-group {
     display: inline-flex;
     border: 1px solid var(--border-strong);
@@ -128,15 +130,15 @@ const WORLDVIEW_HTML = `<!doctype html>
     border: none;
     border-right: 1px solid var(--border);
     border-radius: 0;
-    padding: 0.45rem 0.7rem;
+    padding: 0.24rem 0.48rem;
   }
   .size-group button.btn:last-child { border-right: none; }
   a.btn, button.btn {
     font-family: var(--sans);
-    font-size: 0.95rem;
+    font-size: 0.82rem;
     font-weight: 500;
-    min-height: 2.75rem;
-    padding: 0.45rem 0.9rem;
+    min-height: 2rem;
+    padding: 0.24rem 0.6rem;
     border-radius: 8px;
     border: 1px solid var(--border-strong);
     background: var(--surface);
@@ -145,6 +147,10 @@ const WORLDVIEW_HTML = `<!doctype html>
     cursor: pointer;
     display: inline-flex;
     align-items: center;
+    white-space: nowrap;
+  }
+  @media (max-width: 860px) {
+    a.btn, button.btn { min-height: 2.5rem; padding: 0.35rem 0.7rem; font-size: 0.88rem; }
   }
   a.btn:hover, button.btn:hover { border-color: var(--accent); color: var(--accent); }
   button.btn.primary, button.btn[aria-expanded="true"], button.btn[aria-pressed="true"] {
@@ -166,17 +172,17 @@ const WORLDVIEW_HTML = `<!doctype html>
     position: fixed;
     z-index: 999;
     max-width: 24rem;
-    padding: 0.75rem 0.95rem;
+    padding: 0.7rem 0.9rem;
     border-radius: 8px;
     background: var(--tip-bg);
     color: var(--tip-fg);
-    font-size: 0.98rem;
-    line-height: 1.5;
+    font-size: 0.92rem;
+    line-height: 1.48;
     box-shadow: 0 8px 24px rgba(0,0,0,0.28);
     pointer-events: none;
     display: none;
   }
-  #termTip strong { display: block; font-family: var(--mono); font-size: 0.92rem; margin-bottom: 0.2rem; }
+  #termTip strong { display: block; font-family: var(--mono); font-size: 0.88rem; margin-bottom: 0.2rem; }
 
   /* Collapsible Terms drawer */
   .terms-drawer {
@@ -184,140 +190,152 @@ const WORLDVIEW_HTML = `<!doctype html>
     background: var(--surface);
     border: 1px solid var(--accent);
     border-radius: 10px;
-    padding: 1rem 1.15rem;
+    padding: 0.85rem 1rem;
   }
   .terms-drawer.open { display: block; }
   .terms-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-    gap: 0.8rem 1.2rem;
-    font-size: 0.98rem;
+    gap: 0.7rem 1.1rem;
+    font-size: 0.92rem;
+    margin: 0;
   }
-  .terms-grid dt { font-family: var(--mono); font-size: 0.95rem; font-weight: 700; color: var(--accent); }
-  .terms-grid dd { margin: 0.2rem 0 0; color: var(--text-dim); }
+  .terms-grid dt { font-family: var(--mono); font-size: 0.88rem; font-weight: 700; color: var(--accent); }
+  .terms-grid dd { margin: 0.18rem 0 0; color: var(--text-dim); }
 
   .band {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 1rem 1.2rem;
+    padding: 0.62rem 0.88rem;
+    min-width: 0;
+    max-width: 100%;
   }
   .band-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
-    margin-bottom: 0.75rem;
+    gap: 0.35rem;
+    margin-bottom: 0.44rem;
   }
   .band-label {
-    font-size: 1rem;
+    font-size: 0.92rem;
     font-weight: 650;
     color: var(--text);
     display: flex;
     align-items: center;
-    gap: 0.55rem;
+    gap: 0.45rem;
   }
   .step-num {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.6rem;
-    height: 1.6rem;
+    width: 1.38rem;
+    height: 1.38rem;
     border-radius: 6px;
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 700;
-    font-size: 0.95rem;
+    font-size: 0.84rem;
   }
-  .band-note { font-size: 0.95rem; color: var(--text-dim); }
+  .band-note { font-size: 0.84rem; color: var(--text-dim); }
 
-  .spine-wrap { overflow-x: auto; }
-  svg.spine { display: block; width: 100%; min-width: 680px; height: auto; }
-  .sp-box { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.8; rx: 7; }
+  .spine-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+  svg.spine { display: block; width: 100%; min-width: 700px; height: auto; }
+  .sp-box { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.8; rx: 8; }
   .sp-box.live { stroke: var(--live); fill: var(--live-soft); }
   .sp-box.idle { stroke: var(--idle); fill: var(--idle-soft); }
   .sp-box.unbuilt { stroke: var(--unbuilt); stroke-dasharray: 4 3; fill: var(--surface); }
   .sp-title { font-family: var(--sans); font-size: 13.5px; font-weight: 700; fill: var(--text); }
-  .sp-sub { font-family: var(--sans); font-size: 11px; fill: var(--text-dim); }
+  .sp-sub { font-family: var(--sans); font-size: 11.2px; fill: var(--text-dim); }
   .sp-arrow { stroke: var(--border-strong); stroke-width: 2; fill: none; }
   .sp-arrow.hot { stroke: var(--accent); }
   .sp-arrow.dim { stroke: var(--unbuilt); stroke-dasharray: 4 3; }
 
-  .laws { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.85rem; }
+  .laws { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; }
   @media (max-width: 860px) { .laws { grid-template-columns: 1fr; } }
   .law {
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 0.95rem 1.05rem;
+    padding: 0.62rem 0.78rem;
     background: var(--surface);
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.36rem;
+    min-width: 0;
   }
-  .law-top { display: flex; align-items: baseline; gap: 0.55rem; }
+  .law-top { display: flex; align-items: baseline; gap: 0.45rem; }
   .law-idx {
-    font-size: 0.88rem;
+    font-size: 0.75rem;
     font-weight: 700;
+    letter-spacing: 0.02em;
     color: var(--accent);
     background: var(--accent-soft);
-    padding: 0.12rem 0.5rem;
+    padding: 0.1rem 0.42rem;
     border-radius: 5px;
     flex-shrink: 0;
   }
-  .law h2 { margin: 0; font-size: 1.15rem; font-weight: 650; line-height: 1.3; }
+  .law h2 { margin: 0; font-size: 0.98rem; font-weight: 650; line-height: 1.25; }
   .mech {
     font-family: var(--mono);
-    font-size: 0.9rem;
+    font-size: 0.8rem;
+    line-height: 1.4;
     background: var(--surface-2);
     border-radius: 6px;
-    padding: 0.5rem 0.7rem;
+    padding: 0.35rem 0.56rem;
     color: var(--text);
-    overflow-x: auto;
-    white-space: nowrap;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.14rem 0.32rem;
+    max-width: 100%;
+    overflow-wrap: break-word;
   }
+  .mech .step { white-space: nowrap; max-width: 100%; overflow-wrap: anywhere; }
+  .mech .sep { color: var(--text-dim); user-select: none; }
   .mech .hi { color: var(--accent); font-weight: 650; }
   .mech .ok { color: var(--live); font-weight: 650; }
-  .law p { margin: 0; font-size: 1rem; color: var(--text-dim); }
-  .law code { font-family: var(--mono); font-size: 0.9em; background: var(--surface-2); padding: 0.08rem 0.35rem; border-radius: 4px; color: var(--text); }
+  .law p { margin: 0; font-size: 0.88rem; line-height: 1.42; color: var(--text-dim); }
+  .law code { font-family: var(--mono); font-size: 0.88em; background: var(--surface-2); padding: 0.05rem 0.28rem; border-radius: 4px; color: var(--text); }
 
-  .stack { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.85rem; }
+  .stack { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem; }
   @media (max-width: 920px) { .stack { grid-template-columns: 1fr; } }
-  .col { border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; }
+  .col { border: 1px solid var(--border); border-radius: 8px; padding: 0.58rem 0.76rem; min-width: 0; }
   .col.active { border-color: var(--accent); background: var(--accent-soft); }
   .col-title {
-    font-size: 0.95rem;
+    font-size: 0.84rem;
     font-weight: 650;
     color: var(--text-dim);
-    margin: 0 0 0.5rem;
+    margin: 0 0 0.34rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
   .col.active .col-title { color: var(--accent); }
-  .chips { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
   .chip {
-    font-size: 0.92rem;
+    font-size: 0.78rem;
     font-weight: 600;
-    padding: 0.2rem 0.6rem;
+    padding: 0.13rem 0.44rem;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--surface-2);
     color: var(--text);
   }
   .chip.done { border-color: var(--live); color: var(--live); background: var(--live-soft); }
-  .col p { margin: 0; font-size: 1rem; }
-  .col code { font-family: var(--mono); font-size: 0.9em; background: var(--surface); padding: 0.08rem 0.35rem; border-radius: 4px; }
+  .col p { margin: 0; font-size: 0.86rem; line-height: 1.4; }
+  .col code { font-family: var(--mono); font-size: 0.88em; background: var(--surface); padding: 0.05rem 0.28rem; border-radius: 4px; }
 
   footer {
     margin-top: auto;
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 0.6rem;
-    font-size: 0.92rem;
+    gap: 0.4rem;
+    font-size: 0.78rem;
     color: var(--text-dim);
-    padding-top: 0.4rem;
+    padding-top: 0.1rem;
   }
 </style>
 </head>
@@ -326,15 +344,14 @@ const WORLDVIEW_HTML = `<!doctype html>
 <main class="page">
   <header>
     <div class="title-wrap">
-      <h1>Feedback Loop — 30-Second Mental Model</h1>
+      <h1>FeedbackKit — 30-Second Mental Model</h1>
       <span class="tag">Reorientation Snapshot</span>
     </div>
-    <nav class="nav">
-      <a class="btn" href="https://systems-floorplan.pages.dev/">← Systems Home</a>
-      <a class="btn primary" href="/board">Kanban Board →</a>
-      <a class="btn primary" href="/changelog">Changelog →</a>
-      <a class="btn primary" href="/about/threads">Live Threads →</a>
-      <a class="btn" href="/about">← Live System Tree</a>
+    <nav class="nav" aria-label="Dashboard navigation">
+      <a class="btn" href="/board">Board</a>
+      <a class="btn" href="/changelog">Changelog</a>
+      <a class="btn" href="/about/threads">Live Threads</a>
+      <a class="btn" href="/about">System Tree</a>
       <button class="btn" id="termsBtn" type="button" aria-expanded="false">Terms</button>
       <button class="btn primary" id="copyBtn" type="button">Copy Resume Prompt</button>
       <div class="size-group" role="group" aria-label="Text size">
@@ -357,49 +374,59 @@ const WORLDVIEW_HTML = `<!doctype html>
       <span class="band-note" id="liveSummary">Syncing live status…</span>
     </div>
     <div class="spine-wrap">
-    <svg class="spine" viewBox="0 0 1120 112" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Five-node spatial spine of the Feedback Loop">
-      <defs>
-        <marker id="a-hot" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--accent)"/>
-        </marker>
-        <marker id="a-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--unbuilt)"/>
-        </marker>
-      </defs>
+      <svg class="spine" viewBox="0 0 1120 62" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Five-node spatial spine of FeedbackKit">
+        <defs>
+          <marker id="a-hot" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--accent)"/>
+          </marker>
+          <marker id="a-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--unbuilt)"/>
+          </marker>
+        </defs>
 
-      <rect class="sp-box live" x="6" y="24" width="176" height="62"/>
-      <text class="sp-title" x="18" y="48">Apps (SDK)</text>
-      <text class="sp-sub" id="spApps" x="18" y="66">Agent Pager · PR Hub · Trips</text>
+        <g>
+          <title>Host apps embed FeedbackKit and stream live chats over AgentChatKit (/v2/acp).</title>
+          <rect class="sp-box live" id="spAppsBox" x="4" y="4" width="196" height="54"/>
+          <text class="sp-title" x="18" y="26">Host Apps (SDK)</text>
+          <text class="sp-sub" id="spApps" x="18" y="45">AgentChatKit · /v2/acp</text>
+        </g>
 
-      <path class="sp-arrow hot" d="M 182 55 L 222 55" marker-end="url(#a-hot)"/>
+        <path class="sp-arrow hot" d="M 200 31 L 230 31" marker-end="url(#a-hot)"/>
 
-      <rect class="sp-box live" x="226" y="24" width="194" height="62"/>
-      <text class="sp-title" x="238" y="48">featurekit Worker</text>
-      <text class="sp-sub" id="spWorker" x="238" y="66">1 D1 queue · R2 · ACP live</text>
+        <g>
+          <title>Cloudflare Worker holding the single D1 chat store, R2 media/proofs, /board, and /changelog.</title>
+          <rect class="sp-box live" id="spWorkerBox" x="234" y="4" width="206" height="54"/>
+          <text class="sp-title" x="248" y="26">FeedbackKit Worker</text>
+          <text class="sp-sub" id="spWorker" x="248" y="45">D1 · R2 · /board · /changelog</text>
+        </g>
 
-      <path class="sp-arrow hot" d="M 420 44 L 468 28" marker-end="url(#a-hot)"/>
-      <path class="sp-arrow dim" id="spRexEdge" d="M 420 66 L 468 82" marker-end="url(#a-dim)"/>
+        <path class="sp-arrow dim" id="spRexEdge" d="M 440 31 L 470 31" marker-end="url(#a-dim)"/>
 
-      <rect class="sp-box live" id="spOrcaBox" x="472" y="4" width="196" height="46"/>
-      <text class="sp-title" x="484" y="24">Orca (Python · Live)</text>
-      <text class="sp-sub" id="spOrca" x="484" y="40">Untouched · owns new chats</text>
+        <g>
+          <title>Local Go daemon (rex-runner) that claims queued feedback, drives agents, and runs 10m release sync.</title>
+          <rect class="sp-box idle" id="spRexBox" x="474" y="4" width="196" height="54"/>
+          <text class="sp-title" x="488" y="26">rex-runner</text>
+          <text class="sp-sub" id="spRex" x="488" y="45">Daemon · 10m release sync</text>
+        </g>
 
-      <rect class="sp-box idle" id="spRexBox" x="472" y="60" width="196" height="46"/>
-      <text class="sp-title" x="484" y="80">rex-runner (Go)</text>
-      <text class="sp-sub" id="spRex" x="484" y="96">Daemon · live inspect</text>
+        <path class="sp-arrow dim" id="spCoordEdge" d="M 670 31 L 700 31" marker-end="url(#a-dim)"/>
 
-      <path class="sp-arrow hot" d="M 668 83 L 708 83" marker-end="url(#a-hot)"/>
+        <g>
+          <title>Persistent triage and validation coordinator; delegates implementation work to isolated builders.</title>
+          <rect class="sp-box idle" id="spCoordBox" x="704" y="4" width="190" height="54"/>
+          <text class="sp-title" x="718" y="26">Coordinator</text>
+          <text class="sp-sub" id="spCoord" x="718" y="45">Triages · validates · replies</text>
+        </g>
 
-      <rect class="sp-box idle" id="spFableBox" x="712" y="54" width="184" height="54"/>
-      <text class="sp-title" x="724" y="76">Fable 5.2 (Tab 1)</text>
-      <text class="sp-sub" id="spFable" x="724" y="94">Coordinates &amp; validates</text>
+        <path class="sp-arrow dim" id="spBuildEdge" d="M 894 31 L 924 31" marker-end="url(#a-dim)"/>
 
-      <path class="sp-arrow dim" id="spBuildEdge" d="M 896 81 L 932 81" marker-end="url(#a-dim)"/>
-
-      <rect class="sp-box unbuilt" id="spBuildBox" x="936" y="54" width="178" height="54"/>
-      <text class="sp-title" x="948" y="76">Builder Tabs</text>
-      <text class="sp-sub" id="spBuild" x="948" y="94">Subfolder + run.json (0)</text>
-    </svg>
+        <g>
+          <title>Isolated per-task coding agent sessions that ship commits and visual proofs; also listed in Agent Pager.</title>
+          <rect class="sp-box idle" id="spBuildBox" x="928" y="4" width="188" height="54"/>
+          <text class="sp-title" x="942" y="26">Builder Sessions</text>
+          <text class="sp-sub" id="spBuild" x="942" y="45">Isolated repos · Agent Pager</text>
+        </g>
+      </svg>
     </div>
   </section>
 
@@ -411,27 +438,53 @@ const WORLDVIEW_HTML = `<!doctype html>
     </div>
     <div class="laws">
       <article class="law">
-        <div class="law-top"><span class="law-idx">LAW 1</span><h2>FeedbackKit chats are not Agent Pager threads</h2></div>
-        <div class="mech"><span class="term" tabindex="0" data-term="runner">Runner</span> <span class="hi"><span class="term" tabindex="0" data-term="/runner/agent">POST /runner/agent</span></span> → <span class="term" tabindex="0" data-term="worker">Worker</span> D1 → <span class="ok"><span class="term" tabindex="0" data-term="/v2/acp">AgentChatKit /v2/acp</span></span> → Phone</div>
-        <p>Your phone displays whatever the <span class="term" tabindex="0" data-term="runner">runner</span> pushes for the <span class="term" tabindex="0" data-term="agent">agent</span>. One feedback chat can fan out across 4 repos or background builders with zero Agent Pager dependency.</p>
+        <div class="law-top"><span class="law-idx">LAW 1</span><h2>One store powers the app, board, and changelog</h2></div>
+        <div class="mech">
+          <span class="step">App (<span class="term" tabindex="0" data-term="AgentChatKit">AgentChatKit</span>)</span>
+          <span class="sep">→</span>
+          <span class="step hi"><span class="term" tabindex="0" data-term="worker">Worker</span> <span class="term" tabindex="0" data-term="D1">D1</span> + <span class="term" tabindex="0" data-term="R2">R2</span></span>
+          <span class="sep">→</span>
+          <span class="step ok">/board · /changelog</span>
+        </div>
+        <p>Every feedback thread, attachment, status, and proof lives once in the <span class="term" tabindex="0" data-term="worker">Worker</span>. Your app streams it live via <span class="term" tabindex="0" data-term="AgentChatKit">AgentChatKit</span>, while <code>/board</code> and <code>/changelog</code> project the same <span class="term" tabindex="0" data-term="D1">D1</span> store so nothing drifts.</p>
       </article>
 
       <article class="law">
-        <div class="law-top"><span class="law-idx">Law 2</span><h2>One Worker queue, two non-racing lanes</h2></div>
-        <div class="mech">D1 queue → <span class="ok">Orca (skips rex-apps.json)</span> | <span class="hi">Rex Go (claim_apps)</span></div>
-        <p>Orca leaves new chats for apps listed in <code>rex-apps.json</code> to <span class="term" tabindex="0" data-term="fable">Fable</span> while keeping existing Orca chats untouched. No race on <code>/runner/claim</code>.</p>
+        <div class="law-top"><span class="law-idx">LAW 2</span><h2>One coordinator triages; isolated builders do the work</h2></div>
+        <div class="mech">
+          <span class="step">Feedback chat</span>
+          <span class="sep">→</span>
+          <span class="step hi"><span class="term" tabindex="0" data-term="coordinator">Coordinator</span></span>
+          <span class="sep">→</span>
+          <span class="step ok">Isolated <span class="term" tabindex="0" data-term="builder">builders</span> (1..N repos)</span>
+        </div>
+        <p>You talk to one feedback thread in the app. Behind it, <span class="term" tabindex="0" data-term="runner">rex-runner</span> routes requests to a persistent <span class="term" tabindex="0" data-term="coordinator">coordinator</span> that spawns isolated per-task <span class="term" tabindex="0" data-term="builder">builders</span> across repos and reports back.</p>
       </article>
 
       <article class="law">
-        <div class="law-top"><span class="law-idx">LAW 3</span><h2>Fable coordinates; isolated subfolders build</h2></div>
-        <div class="mech"><span class="hi">Tab 1 <span class="term" tabindex="0" data-term="fable">Fable</span></span> (pinned UUID) ⇄ <span class="ok">fb-xxxx/<span class="term" tabindex="0" data-term="run.json">run.json</span></span> (Claude · Codex · Agy)</div>
-        <p><span class="term" tabindex="0" data-term="fable">Fable</span> stays strictly coordinator/validator in its own folder (symlinked transcripts across accounts). Each builder <span class="term" tabindex="0" data-term="agent">agent</span> keeps its own folder and <span class="term" tabindex="0" data-term="run.json">run.json</span> for reboot resume.</p>
+        <div class="law-top"><span class="law-idx">LAW 3</span><h2>Feedback chats live in D1; builders appear in Agent Pager</h2></div>
+        <div class="mech">
+          <span class="step">Feedback chat (<span class="term" tabindex="0" data-term="D1">D1</span>)</span>
+          <span class="sep">⇄</span>
+          <span class="step hi"><span class="term" tabindex="0" data-term="builder">Builder</span> session</span>
+          <span class="sep">→</span>
+          <span class="step ok">Visible in <span class="term" tabindex="0" data-term="Agent Pager">Agent Pager</span></span>
+        </div>
+        <p>FeedbackKit owns the user-facing thread in <span class="term" tabindex="0" data-term="D1">D1</span>, while each spawned <span class="term" tabindex="0" data-term="builder">builder</span> runs as a normal coding thread that <span class="term" tabindex="0" data-term="Agent Pager">Agent Pager</span> also discovers and lists—giving you direct access to inspect or steer it.</p>
       </article>
 
       <article class="law">
-        <div class="law-top"><span class="law-idx">LAW 4</span><h2>FIFO inbox prevents TTY collisions; reaper cleans safely</h2></div>
-        <div class="mech">Builder → <span class="term" tabindex="0" data-term="inbox"><code>inbox.jsonl</code></span> → <span class="hi"><span class="term" tabindex="0" data-term="osc7501">OSC 7501</span> idle</span> → <span class="term" tabindex="0" data-term="fable">Fable</span> · <span class="ok"><span class="term" tabindex="0" data-term="reaper">reaper</span></span> checks git</div>
-        <p>Builders report into <span class="term" tabindex="0" data-term="inbox"><code>inbox.jsonl</code></span> instead of typing directly into <span class="term" tabindex="0" data-term="fable">Fable</span>'s terminal. Events drain only on <span class="term" tabindex="0" data-term="osc7501">OSC 7501</span> idle/done, and the <span class="term" tabindex="0" data-term="reaper">reaper</span> protects dirty or unpushed git checkouts.</p>
+        <div class="law-top"><span class="law-idx">LAW 4</span><h2>Shipped means verified proof, then promoted on release</h2></div>
+        <div class="mech">
+          <span class="step">Commit + proof</span>
+          <span class="sep">→</span>
+          <span class="step">on_main</span>
+          <span class="sep">→</span>
+          <span class="step hi"><span class="term" tabindex="0" data-term="sync-releases">sync-releases</span> (10m)</span>
+          <span class="sep">→</span>
+          <span class="step ok">Released</span>
+        </div>
+        <p>Landing a commit is not releasing it. <span class="term" tabindex="0" data-term="builder">Builders</span> attach verified visual proofs to <code>/changelog</code>, and a 10-minute <span class="term" tabindex="0" data-term="sync-releases">sync-releases</span> loop matches <code>on_main</code> commits to GitHub Releases before marking work released.</p>
       </article>
     </div>
   </section>
@@ -440,56 +493,62 @@ const WORLDVIEW_HTML = `<!doctype html>
   <section class="band" aria-label="Level 3: Where we stopped and next step">
     <div class="band-head">
       <div class="band-label"><span class="step-num">3</span>Where We Stopped · Goal Stack</div>
-      <span class="band-note">Altmann &amp; Trafton resumption cue</span>
+      <span class="band-note">One active focus, not a history log</span>
     </div>
     <div class="stack">
       <div class="col">
         <p class="col-title"><span>Already Built (Locked In)</span><span>✓</span></p>
         <div class="chips">
-          <span class="chip done">Fable 5.2 Tab 1</span>
-          <span class="chip done">rex-antigravity-hooks</span>
-          <span class="chip done">Go rex-runner + reply</span>
-          <span class="chip done">Live /about + inspect</span>
-          <span class="chip done">LaunchAgent serve</span>
+          <span class="chip done">AgentChatKit /v2/acp</span>
+          <span class="chip done">Coordinator + Builders</span>
+          <span class="chip done">/board Kanban</span>
+          <span class="chip done">/changelog + Proofs</span>
+          <span class="chip done">10m sync-releases</span>
+          <span class="chip done">Live /about + Inspect</span>
         </div>
       </div>
 
       <div class="col active">
-        <p class="col-title"><span>Live Right Now</span><span>Active</span></p>
-        <p>New chats for <code>agent-pager</code>, <code>prhub</code>, <code>trips</code>, and <code>feedbackkit-demo</code> route to <span class="term" tabindex="0" data-term="fable">Fable</span> on Rex; Orca skips them via <code>rex-apps.json</code>.</p>
+        <p class="col-title"><span>Live Right Now</span><span>ACTIVE</span></p>
+        <p>Enrolled apps route through <span class="term" tabindex="0" data-term="runner">rex-runner</span> to the <span class="term" tabindex="0" data-term="coordinator">coordinator</span> and isolated <span class="term" tabindex="0" data-term="builder">builders</span>, with one <span class="term" tabindex="0" data-term="D1">D1</span> store powering in-app chat, <code>/board</code>, and <code>/changelog</code>.</p>
       </div>
 
       <div class="col">
-        <p class="col-title"><span>Verify Live On /about</span><span>REAL RELIABILITY</span></p>
-        <p>Open <strong>Live System Tree</strong>, unlock <strong>Inspect Live Terminal</strong> with your runner token, and watch Fable + builder tabs dump live terminal output as they ship.</p>
+        <p class="col-title"><span>Next Up</span><span>UNLOCKS</span></p>
+        <p>Tag spawned FeedbackKit <span class="term" tabindex="0" data-term="builder">builder</span> threads with a distinct feedback icon in <span class="term" tabindex="0" data-term="Agent Pager">Agent Pager</span> so they stand out at a glance while staying directly steerable.</p>
       </div>
     </div>
   </section>
 
   <footer>
     <span>Grounded in Endsley (1995), Altmann &amp; Trafton (2002), Parnin &amp; Rugaber (2011), Hutchins (1995), Kirsh (2010), Nielsen &amp; Cowan (2001).</span>
-    <span>Brain mirror: notes/feedback-loop-worldview</span>
+    <span>Live operational counts via <code>/about/status.json</code></span>
   </footer>
 </main>
 
 <script>
 const TERMS = {
-  runner: "The local Mac daemon (Python runner/ for Orca, or Go rex-runner for Rex) bridging the Cloudflare Worker and your Mac: claims pending feedback, opens/resumes tabs, and pushes replies back up.",
-  agent: "The AI model doing the thinking or coding (Fable 5.2 coordinator, Claude Opus, Codex, or Antigravity).",
-  worker: "The featurekit Cloudflare Worker holding every app's chats (D1), media (R2), live chat rooms (DO), and this dashboard.",
-  fable: "Claude Fable 5.2 running in Tab 1 of Rex session feedback-loop. Strictly coordinates, delegates to builders, and validates before shipping.",
-  inbox: "Append-only, file-locked FIFO queue (inbox.jsonl) holding incoming chats and builder reports until Fable is idle so concurrent events never collide in Fable's terminal.",
-  reaper: "Deterministic cleanup loop (rex-runner reap) that verifies clean git status, zero unpushed commits, and idle TTL before closing finished Rex tabs.",
-  osc7501: "Rex's Program Status Protocol terminal escape sequence (ESC ] 7501) reporting live idle, working, blocked, done, or error states from agents.",
-  "run.json": "Per-feedback manifest saved in each builder's isolated folder recording chat_id, repo, agent, session_id, and Rex window ID so reboots resume the exact conversation.",
-  "/runner/agent": "Worker endpoint where the runner posts the agent's replies and working status back to D1 so your phone displays them.",
-  "/v2/acp": "AgentChatKit's live streaming protocol over Durable Objects pushing new messages and working indicators straight to iOS/macOS apps."
+  AgentChatKit: "Shared live-chat UI and /v2/acp streaming protocol rendering feedback threads, attachments, and working status inside host apps.",
+  worker: "The FeedbackKit Cloudflare Worker storing every app's chats, messages, and release metadata in D1, media in R2, and serving /board, /changelog, and /about.",
+  D1: "Cloudflare's SQLite database inside the Worker—the single source of truth backing in-app feedback chats, /board Kanban columns, and /changelog entries.",
+  R2: "Cloudflare object storage inside the Worker holding feedback screenshots, videos, and verified Before/After changelog proof media.",
+  runner: "The local Go daemon (rex-runner) bridging the Worker and the build host: claims queued feedback, drives the coordinator and isolated builders, uploads visual proofs, and syncs releases.",
+  coordinator: "Persistent triage and validation session managed by rex-runner. Reads incoming feedback, fans work out to isolated builders, reviews results, and replies to the feedback thread.",
+  builder: "An isolated per-task coding agent session in its own repo checkout with a run.json manifest. Because it is a real coding thread, Agent Pager lists it too for direct access.",
+  "Agent Pager": "Companion coding-thread app that discovers active coding sessions—including builders spawned by FeedbackKit—so you can watch or steer a builder directly.",
+  "sync-releases": "Background job in rex-runner (every 10 minutes) matching unreleased on_main commits against published GitHub Releases to promote items to Released across /board, /changelog, and apps.",
+  inbox: "Internal file-locked FIFO queue (inbox.jsonl) buffering incoming chats and builder reports until the coordinator is idle so concurrent events never collide.",
+  reaper: "Cleanup loop (rex-runner reap) verifying clean git status and zero unpushed commits before closing finished builder tabs."
 };
 
 const termsGrid = document.getElementById("termsGrid");
 for (const [k, def] of Object.entries(TERMS)) {
   const wrap = document.createElement("div");
-  wrap.innerHTML = "<dt>" + k + "</dt><dd>" + def + "</dd>";
+  const dt = document.createElement("dt");
+  dt.textContent = k;
+  const dd = document.createElement("dd");
+  dd.textContent = def;
+  wrap.append(dt, dd);
   termsGrid.appendChild(wrap);
 }
 
@@ -505,7 +564,10 @@ function showTip(el) {
   const key = el.dataset.term;
   const def = TERMS[key];
   if (!def) return;
-  tip.innerHTML = "<strong>" + key + "</strong>" + def;
+  tip.textContent = "";
+  const title = document.createElement("strong");
+  title.textContent = key;
+  tip.append(title, document.createTextNode(def));
   tip.style.display = "block";
   const r = el.getBoundingClientRect();
   const top = r.bottom + 8 + tip.offsetHeight > window.innerHeight ? Math.max(8, r.top - tip.offsetHeight - 8) : r.bottom + 8;
@@ -524,18 +586,23 @@ document.querySelectorAll(".term").forEach((el) => {
 });
 document.addEventListener("click", hideTip);
 
-const RESUME_PROMPT =
-  "Reorient on Feedback Loop (see https://featurekit.jai-f89.workers.dev/about/worldview and brain notes/feedback-loop-worldview). " +
-  "rex-runner serve is running with reply + live inspect support. Next: switch claim_apps in ~/Library/Application Support/feedbackkit-rex-runner/config.json to test real Agent Pager / PR Hub feedback through Fable 5.2.";
+function buildResumePrompt() {
+  const url = window.location.origin + "/about/worldview";
+  return (
+    "Reorient on FeedbackKit (see " + url + "). " +
+    "The D1-backed loop (AgentChatKit chat, /board Kanban, /changelog visual proofs, and 10-minute sync-releases) is live across enrolled apps via rex-runner; next is tagging spawned feedback builder threads in Agent Pager so they stand out while remaining directly steerable."
+  );
+}
 
 document.getElementById("copyBtn").addEventListener("click", async () => {
   const btn = document.getElementById("copyBtn");
+  const prompt = buildResumePrompt();
   try {
-    await navigator.clipboard.writeText(RESUME_PROMPT);
+    await navigator.clipboard.writeText(prompt);
     btn.textContent = "Copied ✓";
     setTimeout(() => { btn.textContent = "Copy Resume Prompt"; }, 1800);
   } catch {
-    window.prompt("Copy this resume prompt:", RESUME_PROMPT);
+    window.prompt("Copy this resume prompt:", prompt);
   }
 });
 
@@ -559,28 +626,52 @@ document.getElementById("themeBtn").addEventListener("click", () => {
   root.setAttribute("data-theme", current ? (current === "dark" ? "light" : "dark") : (prefersDark ? "light" : "dark"));
 });
 
+function setEdge(id, hot) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.setAttribute("class", "sp-arrow " + (hot ? "hot" : "dim"));
+  el.setAttribute("marker-end", hot ? "url(#a-hot)" : "url(#a-dim)");
+}
+
 async function hydrate() {
   try {
     const res = await fetch("/about/status.json", { cache: "no-store" });
     if (!res.ok) return;
     const d = await res.json();
-    document.getElementById("spApps").textContent = d.worker.total_chats + " chats · " + d.worker.apps.length + " apps";
-    document.getElementById("spWorker").textContent = d.worker.pending_messages + " pending · " + d.worker.delivering_messages + " active";
-    document.getElementById("spOrca").textContent = d.orca.online ? ("Online · " + d.orca.age_seconds + "s ago") : "Offline";
-    document.getElementById("spOrcaBox").setAttribute("class", "sp-box " + (d.orca.online ? "live" : "idle"));
-    document.getElementById("spRex").textContent = d.rex.connected
-      ? ("Live · new chats: " + (d.rex.claim_apps.length ? d.rex.claim_apps.join(",") : "Orca"))
-      : "Built · idle (not serving)";
-    document.getElementById("spRexBox").setAttribute("class", "sp-box " + (d.rex.connected ? "live" : "idle"));
-    document.getElementById("spFable").textContent = d.rex.coordinator_active
-      ? ("Tab 1 · " + d.rex.coordinator_state + " · inbox " + d.rex.inbox_pending)
-      : "Tab 1 offline";
-    document.getElementById("spFableBox").setAttribute("class", "sp-box " + (d.rex.connected && d.rex.coordinator_active ? "live" : "idle"));
-    const activeRuns = (d.rex.runs || []).filter((r) => r.status === "active" || r.status === "blocked").length;
-    document.getElementById("spBuild").textContent = "Subfolder + run.json (" + activeRuns + " active)";
-    document.getElementById("spBuildBox").setAttribute("class", "sp-box " + (activeRuns > 0 ? "live" : "unbuilt"));
+    const appCount = Array.isArray(d.worker?.apps) ? d.worker.apps.length : 0;
+    const totalChats = Number(d.worker?.total_chats ?? 0);
+    const pending = Number(d.worker?.pending_messages ?? 0);
+    const delivering = Number(d.worker?.delivering_messages ?? 0);
+    const rexLive = Boolean(d.rex?.connected);
+    const claimCount = Array.isArray(d.rex?.claim_apps) ? d.rex.claim_apps.length : 0;
+    const ageSuffix = typeof d.rex?.age_seconds === "number" ? (" · " + d.rex.age_seconds + "s ago") : "";
+    const coordLive = rexLive && Boolean(d.rex?.coordinator_active);
+    const coordState = d.rex?.coordinator_state || "idle";
+    const inboxPending = Number(d.rex?.inbox_pending ?? 0);
+    const activeRuns = (d.rex?.runs || []).filter((r) => r.status === "active" || r.status === "blocked").length;
+
+    document.getElementById("spApps").textContent = totalChats + " chats · " + appCount + " apps";
+    document.getElementById("spWorker").textContent = pending + " pending · " + delivering + " active";
+    document.getElementById("spRex").textContent = rexLive
+      ? ("Live · " + claimCount + " apps" + ageSuffix)
+      : "Idle · disconnected";
+    document.getElementById("spRexBox").setAttribute("class", "sp-box " + (rexLive ? "live" : "idle"));
+    setEdge("spRexEdge", rexLive);
+
+    document.getElementById("spCoord").textContent = coordLive
+      ? (coordState + " · inbox " + inboxPending)
+      : "Offline";
+    document.getElementById("spCoordBox").setAttribute("class", "sp-box " + (coordLive ? "live" : "idle"));
+    setEdge("spCoordEdge", coordLive);
+
+    document.getElementById("spBuild").textContent = activeRuns > 0
+      ? (activeRuns + " active · Agent Pager")
+      : "Idle (0 active) · ready";
+    document.getElementById("spBuildBox").setAttribute("class", "sp-box " + (activeRuns > 0 ? "live" : "idle"));
+    setEdge("spBuildEdge", activeRuns > 0);
+
     document.getElementById("liveSummary").textContent =
-      "Live check: Orca " + (d.orca.online ? "online" : "offline") + " · Rex " + (d.rex.connected ? "live" : "idle") + " · " + d.worker.total_chats + " chats";
+      "Live · " + totalChats + " chats · " + appCount + " apps · runner " + (rexLive ? "live" : "idle") + " · " + activeRuns + " active builder" + (activeRuns === 1 ? "" : "s");
   } catch {
     document.getElementById("liveSummary").textContent = "Offline snapshot";
   }
