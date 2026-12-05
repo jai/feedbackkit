@@ -32,4 +32,22 @@ struct FeedbackSplitMetricsTests {
         #expect(FeedbackSplitMetrics.currentPlatformSidebar == FeedbackSplitMetrics.iPadSidebar)
         #endif
     }
+
+    @Test func dismissesSidebarOnSelectionOnlyInOverlaySplitMode() {
+        // Explicit UIKit split presentation always wins regardless of container width.
+        #expect(FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .overlay, containerWidth: 1_024))
+        #expect(FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .overlay, containerWidth: nil))
+        #expect(!FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .beside, containerWidth: 744))
+        #expect(!FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .beside, containerWidth: nil))
+
+        // Before the split controller attaches, fall back to whether the container leaves >= 440 pt beside the sidebar.
+        #expect(FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: 670))
+        #expect(FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: 744))
+        #expect(FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: 756))
+        #expect(!FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: 834))
+        #expect(!FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: 1_032))
+        #expect(!FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: 1_376))
+        #expect(!FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: nil))
+        #expect(!FeedbackSplitMetrics.shouldDismissSidebarOnSelection(mode: .unknown, containerWidth: 0))
+    }
 }

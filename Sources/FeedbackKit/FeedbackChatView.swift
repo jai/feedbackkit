@@ -12,6 +12,11 @@ struct FeedbackChatView: View {
     let route: FeedbackRoute
     let conversation: ((FeedbackConversation) -> AnyView?)?
     var identifiers = FeedbackLiveIdentifiers()
+    /// Defers automatic composer focus while an overlay sidebar is dismissing so the keyboard never pops up over
+    /// a dimmed, half-occluded detail pane.
+    var defersInitialFocus = false
+    /// Incremented by the host split view once an overlay sidebar finishes dismissing so a new composer takes focus.
+    var focusTrigger = 0
     @FocusState private var isWriting: Bool
 
     private var box: String { route.box }
@@ -91,7 +96,12 @@ struct FeedbackChatView: View {
         .background(theme.groundPage)
         .presentsSentScreenshots(screenshotViewing, identifiers: identifiers.screenshots)
         .task(id: thread) {
-            if thread == nil {
+            if thread == nil, !defersInitialFocus {
+                isWriting = true
+            }
+        }
+        .onChange(of: focusTrigger) { _, _ in
+            if thread == nil, !isEnded {
                 isWriting = true
             }
         }
@@ -183,24 +193,7 @@ struct FeedbackChatView: View {
         }
     }
 
-    /// The message on its way: its words, and its screenshots as thumbnails under them (the count when there are none
-    /// to draw).
-    private func pendingRow(_ pending: PendingMessage) -> ChatMessage {
-        pending.media.isEmpty
-            ? ChatMessage(id: Self.pendingID, role: .mine,
-                          text: ScreenshotLine.bubbleText(pending.text, screenshots: pending.screenshots))
-            : ChatMessage(id: Self.pendingID, role: .mine,
-                          text: pending.text.isEmpty
-                              ? ScreenshotLine.bubbleText(pending.text, screenshots: pending.screenshots) : pending.text,
-                          hasExtras: true)
-    }
-
     private var pendingMedia: [SentMedia] { model.pending[box]?.media ?? [] }
-
-    private func delivery(for messageID: String) -> FeedbackMessageDelivery? {
-        if messageID == Self.pendingID { return nil }
-        return chat?.delivery[messageID]
-    }
 
     private struct FollowKey: Hashable {
         let thread: String?
@@ -288,10 +281,29 @@ struct FeedbackChatView: View {
         isWriting = false
         Task { await reply() }
     }
+}
 
+extension FeedbackChatView {
     /// The draft, through the Worker to the chat's runner.
     func reply() async {
         await model.send(route)
+    }
+
+    /// The message on its way: its words, and its screenshots as thumbnails under them (the count when there are none
+    /// to draw).
+    func pendingRow(_ pending: PendingMessage) -> ChatMessage {
+        pending.media.isEmpty
+            ? ChatMessage(id: Self.pendingID, role: .mine,
+                          text: ScreenshotLine.bubbleText(pending.text, screenshots: pending.screenshots))
+            : ChatMessage(id: Self.pendingID, role: .mine,
+                          text: pending.text.isEmpty
+                              ? ScreenshotLine.bubbleText(pending.text, screenshots: pending.screenshots) : pending.text,
+                          hasExtras: true)
+    }
+
+    func delivery(for messageID: String) -> FeedbackMessageDelivery? {
+        if messageID == Self.pendingID { return nil }
+        return chat?.delivery[messageID]
     }
 }
 

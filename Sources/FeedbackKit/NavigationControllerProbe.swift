@@ -61,4 +61,111 @@ struct MoreNavigationProbe: UIViewControllerRepresentable {
         }
     }
 }
+
+/// Bridges SwiftUI's `NavigationSplitView` to its backing `UISplitViewController` so overlay presentation
+/// (iPad portrait / narrow split windows) is detected accurately and dismissed before raising the keyboard.
+@MainActor
+final class SplitViewOverlayController {
+    weak var splitViewController: UISplitViewController?
+
+    /// Ground-truth presentation from the hosting `UISplitViewController`, or `.unknown` before the probe attaches.
+    var overlayMode: FeedbackSplitMetrics.SplitOverlayMode {
+        guard let split = splitViewController else { return .unknown }
+        switch split.displayMode {
+        case .oneOverSecondary, .twoOverSecondary:
+            return .overlay
+        case .oneBesideSecondary, .twoBesideSecondary, .twoDisplaceSecondary:
+            return .beside
+        case .secondaryOnly, .automatic:
+            switch split.splitBehavior {
+            case .overlay: return .overlay
+            case .tile, .displace: return .beside
+            default: return .unknown
+            }
+        @unknown default:
+            return split.splitBehavior == .overlay ? .overlay : .unknown
+        }
+    }
+
+    /// True while the primary sidebar column is visibly overlaying the detail pane.
+    var isOverlayVisible: Bool {
+        guard let split = splitViewController else { return false }
+        return split.displayMode == .oneOverSecondary || split.displayMode == .twoOverSecondary
+    }
+
+    /// Collapses an active overlay sidebar immediately and invokes `completion` once the dismissal transition ends.
+    func dismissOverlayIfNeeded(completion: @escaping @MainActor () -> Void) {
+        guard let split = splitViewController else {
+            completion()
+            return
+        }
+        if split.displayMode == .oneOverSecondary || split.displayMode == .twoOverSecondary {
+            split.hide(.primary)
+        }
+        if let coordinator = split.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in
+                Task { @MainActor in completion() }
+            }
+            return
+        }
+        Task { @MainActor [weak self] in
+            // Allow SwiftUI's columnVisibility transition a beat to settle when UIKit has not started one yet.
+            for _ in 0..<12 {
+                if self?.isOverlayVisible == false {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(35))
+            }
+            if let coordinator = self?.splitViewController?.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { _ in
+                    Task { @MainActor in completion() }
+                }
+            } else {
+                try? await Task.sleep(for: .milliseconds(120))
+                completion()
+            }
+        }
+    }
+}
+
+/// Zero-size background probe attached inside `NavigationSplitView`'s detail column to capture its `UISplitViewController`.
+struct SplitViewOverlayProbe: UIViewControllerRepresentable {
+    let controller: SplitViewOverlayController
+
+    func makeUIViewController(context: Context) -> Probe {
+        Probe(controller: controller)
+    }
+
+    func updateUIViewController(_ probe: Probe, context: Context) {
+        probe.attachIfNeeded()
+    }
+
+    final class Probe: UIViewController {
+        private let controller: SplitViewOverlayController
+
+        init(controller: SplitViewOverlayController) {
+            self.controller = controller
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            attachIfNeeded()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            attachIfNeeded()
+        }
+
+        func attachIfNeeded() {
+            if let split = splitViewController, controller.splitViewController !== split {
+                controller.splitViewController = split
+            }
+        }
+    }
+}
 #endif

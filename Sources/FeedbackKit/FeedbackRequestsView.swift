@@ -19,6 +19,15 @@ public struct FeedbackRequestsView: View {
     var openRequest: FeedbackOpenRequest?
     /// The wide layout's open conversation.
     @State private var selection: FeedbackRoute?
+    /// Keeps the sidebar visible on initial entry when nothing is open (including overlay split mode on iPad portrait),
+    /// then collapses to `.detailOnly` when selecting or composing in overlay mode.
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    /// Defers new-composer keyboard focus while an overlay sidebar is dismissing.
+    @State private var deferNewComposerFocus = false
+    /// Monotonic trigger passed to `FeedbackChatView` to focus an unsent composer once the overlay sidebar clears.
+    @State private var composerFocusTrigger = 0
+    /// Token identifying the latest deferred focus request so rapid taps cancel stale completions.
+    @State private var pendingFocusToken: UUID?
     /// The narrow layout's conversations, pushed by value onto a stack of its own, so they stay open whatever is
     /// presented over them: More's controller dropped its pushes when a full-screen Files or Photos picker closed
     /// (iOS 27.2).
@@ -30,6 +39,10 @@ public struct FeedbackRequestsView: View {
     /// More's way back to its list, while the tab is under More (the phone, with more tabs than the bar holds). More's
     /// own bar is hidden then, so the stack's is the only one.
     @State private var more: MoreNavigation?
+    @State private var splitOverlay = SplitViewOverlayController()
+    @State private var splitWidth: CGFloat?
+    /// True when the sidebar was auto-collapsed for an overlay selection, so widening to side-by-side restores it.
+    @State private var autoCollapsedOverlay = false
     #endif
 
     /// A model the host keeps, so drafts and open chats outlive the screen.
@@ -77,7 +90,11 @@ public struct FeedbackRequestsView: View {
                 guard let request else { return }
                 let opened = model.open(request, stacked: path, selected: selection)
                 path = opened.path
-                selection = opened.selection
+                if let target = opened.selection {
+                    openInSplit(target, animation: ChatMotion.swap)
+                } else {
+                    selection = nil
+                }
                 // The chat may be newer than the list read last: its row gives the title.
                 Task { await model.refresh() }
             }
@@ -132,10 +149,10 @@ public struct FeedbackRequestsView: View {
     }
 
     private var split: some View {
-        NavigationSplitView {
-            FeedbackListView(model: model, selected: selection, routeSelection: $selection,
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            FeedbackListView(model: model, selected: selection, routeSelection: splitSelection,
                              isStacked: false, customLabel: rowLabel, actions: rowActions) { route in
-                withAnimation(ChatMotion.swap) { selection = route }
+                openInSplit(route, animation: ChatMotion.swap)
             }
             // The app's readable width is the window's; this column is narrower than it.
             .contentMargins(.horizontal, 0, for: .scrollContent)
@@ -151,7 +168,7 @@ public struct FeedbackRequestsView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button("New feedback", systemImage: theme.symbols.compose) {
-                        withAnimation(ChatMotion.fold) { selection = model.compose(reusing: selection) }
+                        openInSplit(model.compose(reusing: selection), animation: ChatMotion.fold)
                     }
                     .accessibilityIdentifier("feedback-new")
                 }
@@ -160,9 +177,12 @@ public struct FeedbackRequestsView: View {
             NavigationStack {
                 ZStack {
                     if let selection {
-                        FeedbackChatView(model: model, route: selection, conversation: conversation, identifiers: liveIdentifiers)
-                            .id(selection)
-                            .transition(.opacity)
+                        FeedbackChatView(
+                            model: model, route: selection, conversation: conversation, identifiers: liveIdentifiers,
+                            defersInitialFocus: deferNewComposerFocus, focusTrigger: composerFocusTrigger
+                        )
+                        .id(selection)
+                        .transition(.opacity)
                     } else {
                         ContentUnavailableView(
                             "No feedback open", systemImage: theme.symbols.conversation,
@@ -175,8 +195,87 @@ public struct FeedbackRequestsView: View {
             }
             // Measured again in this column, so the conversation centres in what the column has.
             .readableContentWidth()
+            #if os(iOS)
+            .background(SplitViewOverlayProbe(controller: splitOverlay))
+            #endif
         }
         .navigationSplitViewStyle(.balanced)
+        #if os(iOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            guard width > 0 else { return }
+            splitWidth = width
+            let isOverlay = FeedbackSplitMetrics.shouldDismissSidebarOnSelection(
+                mode: splitOverlay.overlayMode, containerWidth: width
+            )
+            if isOverlay, openRequest != nil, selection != nil, columnVisibility != .detailOnly {
+                autoCollapsedOverlay = true
+                columnVisibility = .detailOnly
+                splitOverlay.dismissOverlayIfNeeded {}
+            } else if !isOverlay, autoCollapsedOverlay, columnVisibility == .detailOnly {
+                autoCollapsedOverlay = false
+                columnVisibility = .all
+            }
+        }
+        #endif
+    }
+
+    private var splitSelection: Binding<FeedbackRoute?> {
+        Binding(
+            get: { selection },
+            set: { next in
+                guard let next else {
+                    selection = nil
+                    return
+                }
+                openInSplit(next, animation: ChatMotion.swap)
+            }
+        )
+    }
+
+    /// Selects a conversation or new draft in the split view. When the sidebar is an overlay drawer (iPad portrait /
+    /// narrow split), dismisses the overlay first and focuses any new composer only after dismissal finishes so the
+    /// keyboard never rises over a dimmed, half-occluded detail pane.
+    private func openInSplit(_ route: FeedbackRoute, animation: Animation) {
+        let shouldFocusNew = model.thread(for: route) == nil
+        #if os(iOS)
+        let dismissOverlay = FeedbackSplitMetrics.shouldDismissSidebarOnSelection(
+            mode: splitOverlay.overlayMode,
+            containerWidth: splitWidth
+        )
+        if dismissOverlay {
+            if selection == route, !splitOverlay.isOverlayVisible, columnVisibility == .detailOnly {
+                if shouldFocusNew {
+                    composerFocusTrigger += 1
+                }
+                return
+            }
+            let focusToken = UUID()
+            pendingFocusToken = focusToken
+            deferNewComposerFocus = shouldFocusNew
+            autoCollapsedOverlay = true
+            withAnimation(animation) {
+                selection = route
+                columnVisibility = .detailOnly
+            }
+            splitOverlay.dismissOverlayIfNeeded {
+                guard pendingFocusToken == focusToken else { return }
+                deferNewComposerFocus = false
+                if shouldFocusNew, selection == route, !splitOverlay.isOverlayVisible {
+                    composerFocusTrigger += 1
+                }
+            }
+            return
+        }
+        #endif
+        pendingFocusToken = nil
+        deferNewComposerFocus = false
+        let reusingSameRoute = selection == route
+        withAnimation(animation) {
+            selection = route
+        }
+        if shouldFocusNew, reusingSameRoute {
+            composerFocusTrigger += 1
+        }
     }
 }
 
@@ -187,6 +286,15 @@ enum FeedbackSplitMetrics {
         let ideal: CGFloat
         let max: CGFloat
     }
+
+    enum SplitOverlayMode: Equatable, Sendable {
+        case overlay
+        case beside
+        case unknown
+    }
+
+    /// Minimum comfortable detail column width beside the ideal iPad sidebar before `.balanced` falls back to overlay.
+    static let minimumBesideDetailWidth: CGFloat = 440
 
     /// Standard iPad conversation-list sidebar proportions (matching iPadOS Messages at 375 pt ideal, 320 pt min) so
     /// titles, status metadata, and previews breathe without starving the detail chat column in portrait or landscape.
@@ -202,6 +310,23 @@ enum FeedbackSplitMetrics {
         #else
         iPadSidebar
         #endif
+    }
+
+    /// Whether selecting a conversation or tapping New should dismiss the sidebar so the detail pane is unobstructed.
+    /// Trusts UIKit's live `UISplitViewController` mode when known and falls back to container width otherwise.
+    static func shouldDismissSidebarOnSelection(
+        mode: SplitOverlayMode,
+        containerWidth: CGFloat?
+    ) -> Bool {
+        switch mode {
+        case .overlay:
+            return true
+        case .beside:
+            return false
+        case .unknown:
+            guard let containerWidth, containerWidth > 0 else { return false }
+            return containerWidth - iPadSidebar.ideal < minimumBesideDetailWidth
+        }
     }
 }
 
