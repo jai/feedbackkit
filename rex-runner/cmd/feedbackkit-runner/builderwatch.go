@@ -16,20 +16,20 @@ import (
 )
 
 // builderRules is appended to every new builder's prompt.
-const builderRules = "\n\nStanding rules from rex-runner:\n" +
+const builderRules = "\n\nStanding rules from feedbackkit-runner:\n" +
 	"- Do not rename the Rex session you run in, and ignore any startup hint that tells you to name it. " +
 	"The session is shared with the coordinator and the other builders; the runner finds the coordinator by its label.\n" +
 	"- End-of-build changelog handback (every completed build): before finishing, always publish a crisp, human-readable " +
-	"release changelog entry via `rex-runner report --chat <chat> --status done --pr <commit-or-pr-url> " +
+	"release changelog entry via `feedbackkit-runner report --chat <chat> --status done --pr <commit-or-pr-url> " +
 	"--category <feature|fix|design|perf|ops> --area \"<Feature Area>\" --changelog-title \"<short user-facing title>\" " +
 	"--changelog-summary \"<1-2 sentence plain-English summary of what changed and how it was verified>\" " +
 	"--platform \"<iOS|macOS|Worker|Web|CLI>\" --grade <verified|partial> --summary \"<concise handback for coordinator>\"`. " +
-	"`rex-runner` automatically attaches your builder agent and model attribution from `run.json` so your name appears on the " +
-	"release changelog. Do not call `rex-runner reply` directly.\n" +
+	"`feedbackkit-runner` automatically attaches your builder agent and model attribution from `run.json` so your name appears on the " +
+	"release changelog. Do not call `feedbackkit-runner reply` directly.\n" +
 	"- Visual proof for UI and animation changes: whenever your change alters UI layout, styling, responsiveness, " +
 	"or animations, capture verified after-state screenshots (and a short MP4 screen recording or 10fps contact sheet " +
 	"for animation or scroll changes) and attach them via repeatable `--media <path>[::<caption>]` flags on that same " +
-	"`rex-runner report` call."
+	"`feedbackkit-runner report` call."
 
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
 const transcriptGrace = 2 * time.Minute
@@ -223,7 +223,7 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 	if _, actErr := setChatActivity(ctx, cfg, m.ChatID, true, stuckAct, onlyIfWorking()); actErr != nil {
 		log.Printf("builder stale activity %s: %v", m.ChatID, actErr)
 	}
-	summary := fmt.Sprintf("rex-runner check, not the builder: %s. It is marked active but is not working.", reason)
+	summary := fmt.Sprintf("feedbackkit-runner check, not the builder: %s. It is marked active but is not working.", reason)
 	if tail := screenTail(screen, 10); tail != "" {
 		summary += " Screen: " + tail
 	}

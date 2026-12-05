@@ -22,7 +22,7 @@ func TestInboxFIFOAppendPendingAckAndFormat(t *testing.T) {
 		t.Fatalf("got %d pending, cursor=%d", len(pending), cursor)
 	}
 	formatted := FormatBatch(pending)
-	if !strings.Contains(formatted, "[rex-runner inbox: 2 event(s)]") || !strings.Contains(formatted, "pr=#42") {
+	if !strings.Contains(formatted, "[feedbackkit-runner inbox: 2 event(s)]") || !strings.Contains(formatted, "pr=#42") {
 		t.Fatalf("unexpected formatted batch:\n%s", formatted)
 	}
 

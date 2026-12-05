@@ -72,28 +72,28 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "rex-runner %s: %v\n", os.Args[1], err)
+		fmt.Fprintf(os.Stderr, "feedbackkit-runner %s: %v\n", os.Args[1], err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `rex-runner — nondestructive Go runner for the Rex Feedback Loop
+	fmt.Fprintf(os.Stderr, `feedbackkit-runner — nondestructive Go runner for the FeedbackKit Rex Loop (legacy alias: rex-runner)
 
 Usage:
-  rex-runner <command> [flags]
+  feedbackkit-runner <command> [flags]
 
 Commands:
-  status       Show Rex session, Fable coordinator, inbox depth, and builder runs
-  push-status  Publish sanitized Rex status snapshot to Worker (/about live dashboard)
-  boot         Ensure feedback-loop session, Fable Tab 1, and resume unfinished runs
-  spawn    Create an isolated run folder + run.json, open a Rex tab, enqueue inbox
-  report         Record builder progress/completion, upload visual proof media, and append to Fable's FIFO inbox
+  status         Show Rex session, coordinator, optional orchestrator, inbox depth, and builder runs
+  push-status    Publish sanitized Rex status snapshot to Worker (/about live dashboard)
+  boot           Ensure feedback-loop session, Tab 1 coordinator, optional Tab 2 orchestrator, and resume unfinished runs
+  spawn          Create an isolated run folder + run.json, open a Rex tab, enqueue inbox
+  report         Record builder progress/completion (or orchestrator handback via --to main), upload visual proof media, and enqueue inbox
   reply          Post a user-facing reply/status/area/after-media back to the FeedbackKit Worker (phone/app)
   sync-releases  Promote on_main shipped commits to their GitHub Release tags across /board and /changelog
-  drain          Deliver queued inbox.jsonl events to Fable's Rex block and ack cursor
-  reap     Deterministically close/prune clean, pushed runs idle past TTL
-  serve    Run the long-lived wake-up loop (boot + OSC 7501 drain + reap + optional opt-in Worker poll)
+  drain          Deliver queued inbox events to coordinator/orchestrator Rex blocks and ack cursors
+  reap           Deterministically close/prune clean, pushed runs idle past TTL
+  serve          Run the long-lived wake-up loop (boot + OSC 7501 drain + reap + optional opt-in Worker poll)
 `)
 }
 
@@ -909,7 +909,7 @@ func alertBlockedDrain(pending int, marker string) {
 	if custom := strings.TrimSpace(os.Getenv("FEEDBACK_ALERT_CMD")); custom != "" {
 		cmd = exec.Command(custom, msg)
 	} else {
-		cmd = exec.Command("osascript", "-e", fmt.Sprintf("display notification %q with title %q", msg, "rex-runner"))
+		cmd = exec.Command("osascript", "-e", fmt.Sprintf("display notification %q with title %q", msg, "feedbackkit-runner"))
 	}
 	if err := cmd.Start(); err != nil {
 		log.Printf("alert command failed: %v", err)
@@ -1060,7 +1060,7 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		App:    claimed.App,
 		Repo:   claimed.Repo,
 		Summary: fmt.Sprintf(
-			"%s (%s): %s | Reply via: rex-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
+			"%s (%s): %s | Reply via: feedbackkit-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
 			claimed.Login, claimed.Role, truncate(claimed.Text, 240), claimed.Chat,
 		),
 		// The claim is the one time the Worker hands these over: saved now, or never seen.

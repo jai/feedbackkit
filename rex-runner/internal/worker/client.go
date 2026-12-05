@@ -89,7 +89,7 @@ func (c *Client) postJSON(ctx context.Context, route string, body any, out any) 
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "feedbackkit-rex-runner")
+	req.Header.Set("User-Agent", "feedbackkit-runner")
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -187,7 +187,7 @@ func (c *Client) Media(ctx context.Context, item WorkItem, index int) ([]byte, e
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "feedbackkit-rex-runner")
+	req.Header.Set("User-Agent", "feedbackkit-runner")
 	// Its own client: the shared one gives a request 60 seconds, and a video may need longer.
 	resp, err := (&http.Client{Timeout: mediaTimeout, Transport: c.HTTP.Transport}).Do(req)
 	if err != nil {
@@ -368,7 +368,7 @@ func (c *Client) UploadChangelogMedia(ctx context.Context, in ChangelogMediaUplo
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", in.ContentType)
-	req.Header.Set("User-Agent", "feedbackkit-rex-runner")
+	req.Header.Set("User-Agent", "feedbackkit-runner")
 	req.Header.Set("X-Chat-Id", in.ChatID)
 	if in.Side != "" {
 		req.Header.Set("X-Side", in.Side)
@@ -509,7 +509,7 @@ func (c *Client) ListUnreleasedChangelog(ctx context.Context, backfill bool) ([]
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("User-Agent", "feedbackkit-rex-runner")
+	req.Header.Set("User-Agent", "feedbackkit-runner")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, err

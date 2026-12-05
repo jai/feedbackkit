@@ -188,7 +188,7 @@ func (q *Queue) readAllLocked() ([]Event, error) {
 // FormatBatch renders queued events into a compact prompt block for Fable.
 func FormatBatch(events []Event) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[rex-runner inbox: %d event(s)]\n", len(events))
+	fmt.Fprintf(&b, "[feedbackkit-runner inbox: %d event(s)]\n", len(events))
 	for i, ev := range events {
 		fmt.Fprintf(&b, "%d. [%s]", i+1, ev.Kind)
 		if ev.ChatID != "" {

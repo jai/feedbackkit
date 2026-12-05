@@ -110,7 +110,7 @@ Each entry names the parts involved, the symbols to search for, and the tests th
   - `worker/test/integration/videos.test.ts`
   - `testASendingMessageShowsItsScreenshotAndOpensIt` (`FeedbackDemoUITests`)
   - `FeedbackVideoSendTests`, `FeedbackVideoTests`
-  - `rex-runner/internal/media/media_test.go`, `rex-runner/cmd/rex-runner/attachments_test.go`
+  - `rex-runner/internal/media/media_test.go`, `rex-runner/cmd/feedbackkit-runner/attachments_test.go`
 
 ### What a chat shipped: commits, pull requests, checks, releases
 

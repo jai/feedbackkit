@@ -186,7 +186,7 @@ func TestBuilderRulesIncludeEndOfBuildChangelogAndVisualProofHandback(t *testing
 		"--media",
 		"Visual proof",
 		"run.json",
-		"Do not call `rex-runner reply`",
+		"Do not call `feedbackkit-runner reply`",
 	} {
 		if !strings.Contains(builderRules, want) {
 			t.Fatalf("builderRules missing %q: %q", want, builderRules)
