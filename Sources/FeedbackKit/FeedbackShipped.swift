@@ -143,23 +143,34 @@ struct FeedbackShippedChips: View {
     @Environment(\.chatTheme) private var theme
     let shipped: FeedbackShipped
 
+    nonisolated init(shipped: FeedbackShipped) {
+        self.shipped = shipped
+    }
+
     var body: some View {
+        let failed = shipped.checks == .failure
         HStack(spacing: ChatSpace.sm) {
             switch shipped.stage {
             case .pullRequestOpen?:
                 let open = shipped.prs.filter { $0.state == .open }
-                ForEach(open.isEmpty ? shipped.prs : open) { pr in
-                    chip("PR #\(pr.number)", symbol: "arrow.trianglehead.pull", tint: tint(theme.toneWaiting),
-                         checks: pr.checks, label: "Pull request \(pr.number), \(pr.state.rawValue)")
+                let prs = open.isEmpty ? shipped.prs : open
+                // @Sendable, so not the main actor's: `FeedbackThreadRow` measures this inside `ViewThatFits`, where
+                // SwiftUI can evaluate `ForEach` on its async render thread.
+                ForEach(prs) { @Sendable pr in
+                    FeedbackShippedPRChip(pr: pr, failed: failed)
                 }
             case .onMain?:
-                chip("main", symbol: "arrow.trianglehead.merge", tint: tint(theme.toneGood), checks: shipped.checks,
-                     label: "On main")
+                FeedbackShippedChip(
+                    text: "main", symbol: "arrow.trianglehead.merge", tint: failed ? theme.toneBad : theme.toneGood,
+                    checks: shipped.checks, label: "On main"
+                )
             case let .released(release)?:
                 // The checks are the commits' own runs on main; the release ran its tests again and passed them, so
                 // a check that failed before the release says nothing about it now.
-                chip(release.name, symbol: "shippingbox.fill", tint: theme.toneGood, checks: nil,
-                     label: "In \(release.name)")
+                FeedbackShippedChip(
+                    text: release.name, symbol: "shippingbox.fill", tint: theme.toneGood, checks: nil,
+                    label: "In \(release.name)"
+                )
             case nil:
                 EmptyView()
             }
@@ -167,17 +178,40 @@ struct FeedbackShippedChips: View {
         // Inside a row's button; the button reads these out with the rest of the row.
         .lineLimit(1)
     }
+}
 
-    /// A failed check turns the capsule red, until a release carries the commits.
-    private func tint(_ stage: Color) -> Color {
-        shipped.checks == .failure ? theme.toneBad : stage
+/// One open-PR chip inside `FeedbackShippedChips`: `nonisolated init` so `ViewThatFits` can construct it off the main
+/// actor without tripping Swift 6 actor-isolation checks.
+private struct FeedbackShippedPRChip: View {
+    @Environment(\.chatTheme) private var theme
+    let pr: FeedbackShipped.PullRequest
+    let failed: Bool
+
+    nonisolated init(pr: FeedbackShipped.PullRequest, failed: Bool) {
+        self.pr = pr
+        self.failed = failed
     }
 
-    /// The place in ink on a wash of the tone, the symbol in the tone, then the checks' mark. VoiceOver reads `label`
-    /// and the checks' words: a label on the whole capsule would also replace the mark's own.
-    private func chip(
-        _ text: String, symbol: String, tint: Color, checks: FeedbackShipped.Checks?, label: String
-    ) -> some View {
+    var body: some View {
+        FeedbackShippedChip(
+            text: "PR #\(pr.number)", symbol: "arrow.trianglehead.pull",
+            tint: failed ? theme.toneBad : theme.toneWaiting,
+            checks: pr.checks, label: "Pull request \(pr.number), \(pr.state.rawValue)"
+        )
+    }
+}
+
+/// The place in ink on a wash of the tone, the symbol in the tone, then the checks' mark. VoiceOver reads `label`
+/// and the checks' words: a label on the whole capsule would also replace the mark's own.
+private struct FeedbackShippedChip: View {
+    @Environment(\.chatTheme) private var theme
+    let text: String
+    let symbol: String
+    let tint: Color
+    let checks: FeedbackShipped.Checks?
+    let label: String
+
+    var body: some View {
         HStack(spacing: ChatSpace.xs) {
             Image(systemName: symbol).foregroundStyle(tint)
             Text(text).foregroundStyle(theme.ink)
