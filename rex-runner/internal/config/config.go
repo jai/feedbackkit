@@ -230,30 +230,47 @@ func LoadRuntimeBuilderModel(stateDir, base string) string {
 // mapping an upstream library repo (`owner/lib`) to one or more downstream host app repos (`owner/app`)
 // so `sync-releases` can track two-hop adoption & release lead times for dual-purpose kit repos.
 func LoadRuntimeDependencyConsumers(stateDir string) map[string][]string {
+	return loadRuntimeStringListMap(stateDir, "dependency_consumers")
+}
+
+// LoadRuntimeDependencyAliases reads optional `dependency_aliases` from `<stateDir>/config.json`,
+// mapping an upstream library repo (`owner/lib`) to additional lowercase package/module tokens used
+// when matching downstream dependency-bump commits (e.g. when a Swift package name differs from the repo name).
+func LoadRuntimeDependencyAliases(stateDir string) map[string][]string {
+	return loadRuntimeStringListMap(stateDir, "dependency_aliases")
+}
+
+func loadRuntimeStringListMap(stateDir, key string) map[string][]string {
 	out := map[string][]string{}
 	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
 	if err != nil {
 		return out
 	}
-	var file struct {
-		DependencyConsumers map[string][]string `json:"dependency_consumers"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
 		return out
 	}
-	for src, consumers := range file.DependencyConsumers {
-		key := strings.ToLower(strings.TrimSpace(src))
-		if key == "" {
+	section, ok := root[key]
+	if !ok {
+		return out
+	}
+	var mapping map[string][]string
+	if err := json.Unmarshal(section, &mapping); err != nil {
+		return out
+	}
+	for src, vals := range mapping {
+		k := strings.ToLower(strings.TrimSpace(src))
+		if k == "" {
 			continue
 		}
 		var clean []string
-		for _, c := range consumers {
-			if s := strings.TrimSpace(c); s != "" {
+		for _, v := range vals {
+			if s := strings.TrimSpace(v); s != "" {
 				clean = append(clean, s)
 			}
 		}
 		if len(clean) > 0 {
-			out[key] = clean
+			out[k] = clean
 		}
 	}
 	return out

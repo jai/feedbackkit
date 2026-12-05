@@ -59,9 +59,22 @@ func semverGTE(a, b [3]int) bool {
 	return a[2] >= b[2]
 }
 
+// isDirectDeployTag reports whether a release tag represents a direct backend/web deployment
+// rather than a versioned library/SDK package consumed via a downstream dependency bump.
+func isDirectDeployTag(tag string) bool {
+	lower := strings.ToLower(strings.TrimSpace(tag))
+	if lower == "" {
+		return false
+	}
+	return strings.HasPrefix(lower, "worker-") ||
+		strings.Contains(lower, "-worker-") ||
+		strings.HasPrefix(lower, "frontend-") ||
+		strings.HasPrefix(lower, "web-")
+}
+
 // depTokensForCommit derives lowercase search tokens for matching a downstream dependency bump commit
-// (full `owner/repo`, repo basename, plus any `*kit` / `sdk` conventional commit scopes).
-func depTokensForCommit(sourceRepo, commitTitle string) []string {
+// (full `owner/repo`, repo basename, any configured aliases, plus any `*kit` conventional commit scopes).
+func depTokensForCommit(sourceRepo, commitTitle string, extraAliases ...string) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(tok string) {
@@ -74,6 +87,9 @@ func depTokensForCommit(sourceRepo, commitTitle string) []string {
 	add(sourceRepo)
 	if _, name, ok := strings.Cut(sourceRepo, "/"); ok {
 		add(name)
+	}
+	for _, alias := range extraAliases {
+		add(alias)
 	}
 	for _, tok := range commitScopeTokens(commitTitle) {
 		if strings.HasSuffix(tok, "kit") {
@@ -126,7 +142,7 @@ func fetchRecentRepoCommits(repo string, cache map[string][]ghCommitSummary) []g
 		return known
 	}
 	var all []ghCommitSummary
-	for page := 1; page <= 2; page++ {
+	for page := 1; page <= 5; page++ {
 		path := fmt.Sprintf("repos/%s/commits?per_page=100&page=%d", repo, page)
 		raw, err := ghAPI(repo, path)
 		if err != nil {
@@ -186,20 +202,21 @@ type downstreamHopResult struct {
 // kitPublishedAt) and the first downstream app release containing that bump commit.
 func resolveDownstreamHop(
 	sourceRepo, kitTag, kitPublishedAt, commitTitle, downstreamRepo string,
+	extraAliases []string,
 	downstreamReleases []ghRelease,
 	commitListCache map[string][]ghCommitSummary,
 	compareCache map[string]bool,
 	fileCache map[string][]string,
 ) *downstreamHopResult {
 	minVer, ok := parseSemver(kitTag)
-	if !ok || downstreamRepo == "" {
+	if !ok || downstreamRepo == "" || isDirectDeployTag(kitTag) {
 		return nil
 	}
 	var kitPubTime time.Time
 	if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(kitPublishedAt)); err == nil {
 		kitPubTime = parsed
 	}
-	tokens := depTokensForCommit(sourceRepo, commitTitle)
+	tokens := depTokensForCommit(sourceRepo, commitTitle, extraAliases...)
 	commits := fetchRecentRepoCommits(downstreamRepo, commitListCache)
 	var adopted *ghCommitSummary
 	for i := range commits {
@@ -676,6 +693,7 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 	tagCache := map[string]*ghRelease{}
 	recentCommitsCache := map[string][]ghCommitSummary{}
 	depConsumers := config.LoadRuntimeDependencyConsumers(cfg.StateDir)
+	depAliases := config.LoadRuntimeDependencyAliases(cfg.StateDir)
 
 	loadReleases := func(repo string) ([]ghRelease, bool) {
 		releases, loaded := releasesByRepo[repo]
@@ -797,13 +815,15 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 			}
 		}
 		downstreamRepo := ""
-		if item.EntryDownstreamRepo != nil && strings.TrimSpace(*item.EntryDownstreamRepo) != "" {
-			downstreamRepo = strings.TrimSpace(*item.EntryDownstreamRepo)
-		} else if sourceRepo != "" && !strings.EqualFold(sourceRepo, item.Repo) {
-			downstreamRepo = item.Repo
-		} else if sourceRepo != "" && unprefixedTagRe.MatchString(strings.ToLower(latestTag)) {
-			if consumers := depConsumers[strings.ToLower(sourceRepo)]; len(consumers) > 0 {
-				downstreamRepo = consumers[0]
+		if !isDirectDeployTag(latestTag) {
+			if item.EntryDownstreamRepo != nil && strings.TrimSpace(*item.EntryDownstreamRepo) != "" {
+				downstreamRepo = strings.TrimSpace(*item.EntryDownstreamRepo)
+			} else if sourceRepo != "" && !strings.EqualFold(sourceRepo, item.Repo) {
+				downstreamRepo = item.Repo
+			} else if sourceRepo != "" && unprefixedTagRe.MatchString(strings.ToLower(latestTag)) {
+				if consumers := depConsumers[strings.ToLower(sourceRepo)]; len(consumers) > 0 {
+					downstreamRepo = consumers[0]
+				}
 			}
 		}
 
@@ -821,6 +841,7 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 						latestPubAt,
 						firstTitle,
 						downstreamRepo,
+						depAliases[strings.ToLower(sourceRepo)],
 						dstReleases,
 						recentCommitsCache,
 						compareCache,

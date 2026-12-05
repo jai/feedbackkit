@@ -272,10 +272,17 @@ func TestCommitAdoptsDependencyAndResolveDownstreamHop(t *testing.T) {
 		t.Fatal("older target version should not match v0.30.0")
 	}
 
-	kitTokens := depTokensForCommit("acme/prhub", "fix(prkit): keep reviewer picker open")
+	kitTokens := depTokensForCommit("acme/hub", "fix(hubkit): keep reviewer picker open")
 	prVer, _ := parseSemver("v0.53.0")
-	if !commitAdoptsDependency("fix(deps): update prkit swift and xcodegen to v0.53.0 (#124)", kitTokens, prVer) {
-		t.Fatal("expected prkit scope token to match Renovate PRKit bump")
+	if !commitAdoptsDependency("fix(deps): update hubkit swift and xcodegen to v0.53.0 (#124)", kitTokens, prVer) {
+		t.Fatal("expected hubkit scope token to match Renovate HubKit bump")
+	}
+	aliasTokens := depTokensForCommit("acme/hub", "feat(ask): improve sheet layout", "hubkit")
+	if !commitAdoptsDependency("chore(deps): update dependency hubkit to v0.53.0", aliasTokens, prVer) {
+		t.Fatal("expected configured dependency alias to match bump when commit scope omits *kit")
+	}
+	if !isDirectDeployTag("worker-v0.49.0") || !isDirectDeployTag("frontend-v0.89.1") || isDirectDeployTag("v0.53.0") {
+		t.Fatal("unexpected isDirectDeployTag classification")
 	}
 
 	bumpSHA := strings.Repeat("d", 40)
@@ -302,6 +309,7 @@ func TestCommitAdoptsDependencyAndResolveDownstreamHop(t *testing.T) {
 		"2026-12-04T18:00:00Z",
 		"feat(sdk): align area pills",
 		"acme/pager",
+		nil,
 		dstReleases,
 		map[string][]ghCommitSummary{},
 		map[string]bool{},

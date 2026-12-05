@@ -373,6 +373,42 @@ test("computePipelineMetrics calculates two-hop dependency pipeline (kit tag -> 
         },
       ],
     },
+    // Direct cross-repo worker deploy should NOT enter dependency_hops (no host-app package bump)
+    {
+      chat_id: "fb_00000000000000a3",
+      app: "pager",
+      app_repo: "acme/pager",
+      headline: "Update backend webhook",
+      category: "fix",
+      area: "API",
+      release_tag: "worker-v0.49.0",
+      release_url: "https://github.com/acme/hub/releases/tag/worker-v0.49.0",
+      track: "worker",
+      hidden: false,
+      opened_at: now - 4 * HOUR,
+      merged_at: now - 3 * HOUR,
+      released_at: now - 2 * HOUR,
+      builder_agent: null,
+      builder_model: null,
+      source_repo: "acme/hub",
+      downstream_repo: "acme/pager",
+      downstream_commit_sha: null,
+      downstream_commit_url: null,
+      downstream_merged_at: null,
+      downstream_release_tag: null,
+      downstream_release_url: null,
+      downstream_released_at: null,
+      commits: [
+        {
+          sha: SHA_1,
+          title: "fix(worker): tighten webhook auth",
+          at: new Date(now - 3 * HOUR).toISOString(),
+          url: `https://github.com/acme/hub/commit/${SHA_1}`,
+          ci: "success",
+          release: null,
+        },
+      ],
+    },
   ];
 
   const m = computePipelineMetrics(items, now, { window: "30d" });

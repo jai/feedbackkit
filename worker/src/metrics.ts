@@ -822,6 +822,10 @@ export function computePipelineMetrics(
   >();
 
   for (const e of enrichedAll) {
+    // Direct worker/web deploys ship straight to production and do not wait on a host-app package bump.
+    if (e.train === "worker" || e.train === "web") {
+      continue;
+    }
     const srcRepo = e.raw.source_repo ?? e.repo;
     const dstRepo =
       e.raw.downstream_repo ??
