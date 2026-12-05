@@ -59,6 +59,7 @@ struct FeedbackStatusFilterBar: View {
     @Binding var selection: FeedbackStatusFilter
     let count: (FeedbackStatusFilter) -> Int
     var showsBottomDivider = true
+    var onReselect: (() -> Void)? = nil
 
     var body: some View {
         // Vertical padding stays outside the horizontal ScrollView and its height is fixed to the pills so UIKit never
@@ -100,7 +101,11 @@ struct FeedbackStatusFilterBar: View {
         let accent = accentColor(for: filter)
         return Button {
             withAnimation(ChatMotion.fold) {
-                selection = filter
+                if isSelected {
+                    onReselect?()
+                } else {
+                    selection = filter
+                }
             }
         } label: {
             HStack(spacing: ChatSpace.xs) {

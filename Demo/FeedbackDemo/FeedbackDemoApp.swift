@@ -128,7 +128,15 @@ private struct DemoBar: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 badge
-                if demo.liveURL == nil {
+                if demo.isScrollStabilityMode {
+                    Button("Simulate live update") {
+                        Task { await demo.triggerScrollStabilityLiveUpdate() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("demo-trigger-live-update")
+                    Spacer()
+                } else if demo.liveURL == nil {
                     Picker("Sending as", selection: $demo.role) {
                         ForEach(DemoRole.allCases) { role in
                             Text(role.label).tag(role)

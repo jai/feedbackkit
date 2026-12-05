@@ -117,7 +117,10 @@ public struct FeedbackRequestsView: View {
     /// empty, else a fresh one.
     private var stack: some View {
         NavigationStack(path: $path) {
-            FeedbackListView(model: model, selected: nil, isStacked: true, customLabel: rowLabel, actions: rowActions) { route in
+            FeedbackListView(
+                model: model, selected: nil, isStacked: true, isConversationPushed: !path.isEmpty,
+                customLabel: rowLabel, actions: rowActions
+            ) { route in
                 path.append(route)
             }
             .inlineNavigationTitle()

@@ -11,6 +11,8 @@ final class DemoState {
     private(set) var live: LiveWorker
     private let models: [DemoRole: FeedbackRequestsModel]
     private var fixtureModel: FeedbackRequestsModel?
+    private var scrollStabilityWorker: DemoScrollStabilityWorker?
+    private var scrollStabilityModel: FeedbackRequestsModel?
     var directError: String?
     private var liveModel: FeedbackRequestsModel?
 
@@ -24,18 +26,32 @@ final class DemoState {
         liveModel = Self.model(for: live)
         if let scenario = ProcessInfo.processInfo.environment["FEEDBACKKIT_LIVE_FIXTURE"] {
             fixtureModel = DemoLiveFixture.model(scenario: scenario)
+        } else if ProcessInfo.processInfo.arguments.contains("-DemoScrollStability") {
+            let worker = DemoScrollStabilityWorker()
+            scrollStabilityWorker = worker
+            scrollStabilityModel = FeedbackRequestsModel(client: FeedbackClient(connection: worker))
         }
+    }
+
+    /// True when running the scripted scroll-stability UI test scenario (`-DemoScrollStability`).
+    var isScrollStabilityMode: Bool { scrollStabilityWorker != nil }
+
+    /// Triggers a scripted background status/order mutation and refreshes the model, simulating a live poll.
+    func triggerScrollStabilityLiveUpdate() async {
+        guard let worker = scrollStabilityWorker, let model = scrollStabilityModel else { return }
+        await worker.triggerNextLiveMutation()
+        await model.refresh()
     }
 
     /// The live Worker's root while the setting is on.
     var liveURL: URL? { live.baseURL }
 
     var needsDirectConnection: Bool {
-        fixtureModel == nil && live.isDirect && live.baseURL != nil && liveModel == nil
+        fixtureModel == nil && scrollStabilityModel == nil && live.isDirect && live.baseURL != nil && liveModel == nil
     }
 
     /// What `FeedbackRequestsView` shows.
-    var model: FeedbackRequestsModel { fixtureModel ?? liveModel ?? models[role]! }
+    var model: FeedbackRequestsModel { fixtureModel ?? scrollStabilityModel ?? liveModel ?? models[role]! }
 
     /// A new key gives `FeedbackRequestsView` a fresh screen.
     var modelKey: String { live.baseURL.map { "live-\($0.absoluteString)-\(liveModel != nil)" } ?? role.rawValue }

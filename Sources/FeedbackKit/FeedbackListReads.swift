@@ -34,9 +34,19 @@ extension FeedbackRequestsModel {
     /// and pull, and an open chat when it changes; a host does where it knows more (`feedbackAttention` reads at
     /// launch and at each foreground, `received` at a push).
     public func refresh() async {
+        await refresh(applyingOrder: false)
+    }
+
+    /// Reads the list again, optionally applying any deferred row or section order changes (for pull-to-refresh or a
+    /// newly created thread). Background refreshes pin the existing row and section order while projecting live status
+    /// and metadata changes in place so the viewport never jumps.
+    func refresh(applyingOrder: Bool) async {
         if let samples = client.samples {
             if list.threads.isEmpty {
                 list = samples.list
+            }
+            if applyingOrder {
+                applyPendingListOrder()
             }
             hasReadList = true
             return
@@ -44,10 +54,21 @@ extension FeedbackRequestsModel {
         do {
             let read = try await client.list()
             let isNew = read != list || !hasReadList
+            if applyingOrder {
+                listPresentation.reset()
+                listOrderResetRevision += 1
+            } else if !hasReadList, !isListScrolledDown, !isListScrolling, !isConversationPushed {
+                listPresentation.reset()
+            } else if !list.threads.isEmpty {
+                pinCurrentPresentation()
+            }
             list = read
             hasReadList = true
             listError = nil
             if isNew {
+                if !applyingOrder {
+                    listContentRevision += 1
+                }
                 keepList()
             }
         } catch where error.isCancellation {
@@ -84,7 +105,11 @@ extension FeedbackRequestsModel {
         else {
             return false
         }
+        if !list.threads.isEmpty {
+            pinCurrentPresentation()
+        }
         list.threads[index] = changed
+        listContentRevision += 1
         keepList()
         return true
     }
@@ -141,5 +166,24 @@ extension FeedbackRequestsModel {
                 self.watch(live, thread: thread, follower: follower)
             }
         }
+    }
+}
+
+/// Archive on this device (#14).
+extension FeedbackRequestsModel {
+    func archive(_ thread: String) {
+        listPresentation.remove(thread)
+        listOrderResetRevision += 1
+        setArchived(archived.union([thread]))
+    }
+
+    func unarchive(_ thread: String) {
+        applyPendingListOrder()
+        setArchived(archived.subtracting([thread]))
+    }
+
+    private func setArchived(_ threads: Set<String>) {
+        archived = threads
+        defaults?.set(threads.sorted(), forKey: Self.archivedKey)
     }
 }

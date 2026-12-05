@@ -79,11 +79,30 @@ public final class FeedbackRequestsModel {
     /// The persistent Coordinator thread started from this launch before the next list read returns it.
     private(set) var startedCoordinatorID: String?
     /// Active status filter on the individual feedback threads below the pinned Coordinator entry.
-    public var statusFilter: FeedbackStatusFilter = .all
+    public var statusFilter: FeedbackStatusFilter = .all {
+        didSet { if statusFilter != oldValue { applyPendingListOrder() } }
+    }
     /// Active Feature Area filter (nil shows all areas).
-    public var areaFilter: String? = nil
+    public var areaFilter: String? = nil {
+        didSet {
+            if FeedbackArea.normalized(areaFilter)?.lowercased() != FeedbackArea.normalized(oldValue)?.lowercased() {
+                applyPendingListOrder()
+            }
+        }
+    }
     /// Groups individual feedback threads under Feature Area section headers when true.
-    public var groupByArea = false
+    public var groupByArea = false {
+        didSet { if groupByArea != oldValue { applyPendingListOrder() } }
+    }
+    /// Keeps displayed row/section order steady across background refreshes while status badges update live.
+    var listPresentation = FeedbackListPresentation()
+    /// Incremented on background content updates so the iOS scroll stabilizer verifies anchor stability after layout.
+    var listContentRevision = 0
+    /// Incremented on intentional user reorders (filter switch, pull-to-refresh, archive, new send) to clear anchors.
+    var listOrderResetRevision = 0
+    @ObservationIgnored var isListScrolledDown = false
+    @ObservationIgnored var isListScrolling = false
+    @ObservationIgnored var isConversationPushed = false
     /// The screenshots in each box, kept with its draft.
     @ObservationIgnored private var attachmentBoxes: [String: ComposerAttachments] = [:]
     /// Which boxes are sending.
@@ -120,9 +139,9 @@ public final class FeedbackRequestsModel {
     }
 
     /// The chats archived on this device (#14): out of the list until unarchived. Nothing changes on the Worker.
-    private(set) var archived: Set<String>
+    var archived: Set<String>
     var expandedThreads: Set<String> = []
-    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored let defaults: UserDefaults?
     @ObservationIgnored private let build: String?
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let wait: @Sendable (Duration) async throws -> Void
@@ -232,10 +251,10 @@ public final class FeedbackRequestsModel {
         videosSent(route.box, taken, in: chat, message)
         if case .new(let id) = route, existingThread == nil {
             started[id] = chat.id
-            await refresh()
+            await refresh(applyingOrder: true)
         } else if case .coordinator = route, existingThread == nil {
             startedCoordinatorID = chat.id
-            await refresh()
+            await refresh(applyingOrder: false)
         } else {
             answered(chat.id)
         }
@@ -349,6 +368,7 @@ extension FeedbackRequestsModel {
         if case .new(let started) = route, thread == nil {
             self.started[started] = id
             list.threads.insert(FeedbackInitialMessage.sampleThread(id: id, text: message.text, createdAt: now().ISO8601Format()), at: 0)
+            applyPendingListOrder()
         } else if case .coordinator = route, thread == nil {
             startedCoordinatorID = id
             list.threads.insert(
@@ -370,17 +390,5 @@ extension FeedbackRequestsModel {
             chat.activity = nil
             chats[id] = chat
         }
-    }
-}
-
-/// Archive on this device (#14).
-extension FeedbackRequestsModel {
-    func archive(_ thread: String) { setArchived(archived.union([thread])) }
-
-    func unarchive(_ thread: String) { setArchived(archived.subtracting([thread])) }
-
-    private func setArchived(_ threads: Set<String>) {
-        archived = threads
-        defaults?.set(threads.sorted(), forKey: Self.archivedKey)
     }
 }
