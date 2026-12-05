@@ -35,8 +35,10 @@ const builderRules = "\n\nStanding rules from rex-runner:\n" +
 const transcriptGrace = 2 * time.Minute
 
 // builderIdleGrace is how long an active builder may report OSC 7501 idle/done without
-// calling `rex-runner report` before it is flagged as stale.
-const builderIdleGrace = 2 * time.Minute
+// calling `rex-runner report` before it is flagged as stale. Long enough to cover
+// background CI watches without false-flagging, while dead tabs and exited processes
+// are still caught immediately on the next tick.
+const builderIdleGrace = 15 * time.Minute
 
 // transcriptExists reports whether a Claude session wrote its transcript under any ~/.claude* config dir.
 // A variable so tests can stub it.

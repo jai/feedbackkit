@@ -493,8 +493,8 @@ func TestBuilderWatchStaleAndDeadDetection(t *testing.T) {
 			},
 		}
 
-		// 30s after idle -> within grace period, not flagged yet.
-		if reason, err := checkBuilder(ctx, cfg, idleRC, m, idleAt.Add(30*time.Second)); err != nil || reason != "" {
+		// 5m after idle -> within grace period (e.g. waiting on CI), not flagged yet.
+		if reason, err := checkBuilder(ctx, cfg, idleRC, m, idleAt.Add(5*time.Minute)); err != nil || reason != "" {
 			t.Fatalf("within grace: reason=%q err=%v", reason, err)
 		}
 		mu.Lock()
@@ -503,8 +503,8 @@ func TestBuilderWatchStaleAndDeadDetection(t *testing.T) {
 		}
 		mu.Unlock()
 
-		// 3m after idle -> past grace period, flagged stale!
-		reason, err := checkBuilder(ctx, cfg, idleRC, m, idleAt.Add(3*time.Minute))
+		// 16m after idle -> past grace period, flagged stale!
+		reason, err := checkBuilder(ctx, cfg, idleRC, m, idleAt.Add(16*time.Minute))
 		if err != nil || !strings.Contains(reason, "went done without reporting") {
 			t.Fatalf("past grace: reason=%q err=%v", reason, err)
 		}
