@@ -158,6 +158,10 @@ test("GET /about serves the live architecture dashboard HTML and sanitized statu
         coordinator_active: true,
         coordinator_state: "idle",
         inbox_pending: 2,
+        orchestrator_enabled: true,
+        orchestrator_active: true,
+        orchestrator_state: "working",
+        orchestrator_inbox_pending: 3,
         claim_apps: [],
         runs: [
           ...Array.from({ length: 30 }, (_, i) => ({
@@ -186,6 +190,10 @@ test("GET /about serves the live architecture dashboard HTML and sanitized statu
   assert.equal(status.rex.connected, true);
   assert.equal(status.rex.coordinator_active, true);
   assert.equal(status.rex.inbox_pending, 2);
+  assert.equal(status.rex.orchestrator_enabled, true);
+  assert.equal(status.rex.orchestrator_active, true);
+  assert.equal(status.rex.orchestrator_state, "working");
+  assert.equal(status.rex.orchestrator_inbox_pending, 3);
   assert.equal(status.rex.runs.length, 31);
   assert.equal(status.rex.runs[0].chat_id, "fb-1a2b");
   assert.equal(status.components.menubar_about, "unbuilt");

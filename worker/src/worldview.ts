@@ -404,19 +404,19 @@ const WORLDVIEW_HTML = `<!doctype html>
         <path class="sp-arrow dim" id="spRexEdge" d="M 440 31 L 470 31" marker-end="url(#a-dim)"/>
 
         <g>
-          <title>Local Go daemon (rex-runner) that claims queued feedback, drives agents, and runs 10m release sync.</title>
+          <title>Local Go daemon (feedbackkit-runner) that claims queued feedback, drives agents, and runs 10m release sync.</title>
           <rect class="sp-box idle" id="spRexBox" x="474" y="4" width="196" height="54"/>
-          <text class="sp-title" x="488" y="26">rex-runner</text>
+          <text class="sp-title" x="488" y="26">feedbackkit-runner</text>
           <text class="sp-sub" id="spRex" x="488" y="45">Daemon · 10m release sync</text>
         </g>
 
         <path class="sp-arrow dim" id="spCoordEdge" d="M 670 31 L 700 31" marker-end="url(#a-dim)"/>
 
         <g>
-          <title>Persistent triage and validation coordinator; delegates implementation work to isolated builders.</title>
+          <title>Persistent triage coordinator and optional orchestrator that manage isolated builders and reply cleanly.</title>
           <rect class="sp-box idle" id="spCoordBox" x="704" y="4" width="190" height="54"/>
-          <text class="sp-title" x="718" y="26">Coordinator</text>
-          <text class="sp-sub" id="spCoord" x="718" y="45">Triages · validates · replies</text>
+          <text class="sp-title" x="718" y="26">Coordinator / Orch</text>
+          <text class="sp-sub" id="spCoord" x="718" y="45">Triages · verifies · replies</text>
         </g>
 
         <path class="sp-arrow dim" id="spBuildEdge" d="M 894 31 L 924 31" marker-end="url(#a-dim)"/>
@@ -451,15 +451,17 @@ const WORLDVIEW_HTML = `<!doctype html>
       </article>
 
       <article class="law">
-        <div class="law-top"><span class="law-idx">LAW 2</span><h2>One coordinator triages; isolated builders do the work</h2></div>
+        <div class="law-top"><span class="law-idx">LAW 2</span><h2>Coordinator triages; orchestrator and builders execute</h2></div>
         <div class="mech">
           <span class="step">Feedback chat</span>
           <span class="sep">→</span>
           <span class="step hi"><span class="term" tabindex="0" data-term="coordinator">Coordinator</span></span>
           <span class="sep">→</span>
-          <span class="step ok">Isolated <span class="term" tabindex="0" data-term="builder">builders</span> (1..N repos)</span>
+          <span class="step hi"><span class="term" tabindex="0" data-term="orchestrator">Orchestrator</span></span>
+          <span class="sep">→</span>
+          <span class="step ok">Isolated <span class="term" tabindex="0" data-term="builder">builders</span></span>
         </div>
-        <p>You talk to one feedback thread in the app. Behind it, <span class="term" tabindex="0" data-term="runner">rex-runner</span> routes requests to a persistent <span class="term" tabindex="0" data-term="coordinator">coordinator</span> that spawns isolated per-task <span class="term" tabindex="0" data-term="builder">builders</span> across repos and reports back.</p>
+        <p>You talk to one feedback thread in the app. Behind it, <span class="term" tabindex="0" data-term="runner">feedbackkit-runner</span> routes user replies to Tab 1 (<span class="term" tabindex="0" data-term="coordinator">coordinator</span>) while an opt-in Tab 2 (<span class="term" tabindex="0" data-term="orchestrator">orchestrator</span>) absorbs noisy builder runs and escalates only verified results.</p>
       </article>
 
       <article class="law">
@@ -511,7 +513,7 @@ const WORLDVIEW_HTML = `<!doctype html>
 
       <div class="col active">
         <p class="col-title"><span>Live Right Now</span><span>ACTIVE</span></p>
-        <p>Enrolled apps route through <span class="term" tabindex="0" data-term="runner">rex-runner</span> to the <span class="term" tabindex="0" data-term="coordinator">coordinator</span> and isolated <span class="term" tabindex="0" data-term="builder">builders</span>, with one <span class="term" tabindex="0" data-term="D1">D1</span> store powering in-app chat, <code>/board</code>, and <code>/changelog</code>.</p>
+        <p>Enrolled apps route through <span class="term" tabindex="0" data-term="runner">feedbackkit-runner</span> to the <span class="term" tabindex="0" data-term="coordinator">coordinator</span>, opt-in <span class="term" tabindex="0" data-term="orchestrator">orchestrator</span>, and isolated <span class="term" tabindex="0" data-term="builder">builders</span>, with one <span class="term" tabindex="0" data-term="D1">D1</span> store powering in-app chat, <code>/board</code>, and <code>/changelog</code>.</p>
       </div>
 
       <div class="col">
@@ -533,13 +535,14 @@ const TERMS = {
   worker: "The FeedbackKit Cloudflare Worker storing every app's chats, messages, and release metadata in D1, media in R2, and serving /board, /changelog, and /about.",
   D1: "Cloudflare's SQLite database inside the Worker—the single source of truth backing in-app feedback chats, /board Kanban columns, and /changelog entries.",
   R2: "Cloudflare object storage inside the Worker holding feedback screenshots, videos, and verified Before/After changelog proof media.",
-  runner: "The local Go daemon (rex-runner) bridging the Worker and the build host: claims queued feedback, drives the coordinator and isolated builders, uploads visual proofs, and syncs releases.",
-  coordinator: "Persistent triage and validation session managed by rex-runner. Reads incoming feedback, fans work out to isolated builders, reviews results, and replies to the feedback thread.",
+  runner: "The local Go daemon (feedbackkit-runner) bridging the Worker and the build host: claims queued feedback, drives the coordinator, optional orchestrator, and isolated builders, uploads visual proofs, and syncs releases.",
+  coordinator: "Persistent Tab 1 triage and user-facing session managed by feedbackkit-runner. Receives user chats and clean orchestrator handbacks, delegates work, and replies to the feedback thread.",
+  orchestrator: "Optional Tab 2 execution manager in 3-layer mode. Absorbs delegated briefs and all builder lifecycle chatter, checks CI, bounces failures back, and reports to Tab 1 only when verified done or blocked on user input.",
   builder: "An isolated per-task coding agent session in its own repo checkout with a run.json manifest. Because it is a real coding thread, Agent Pager lists it too for direct access.",
   "Agent Pager": "Companion coding-thread app that discovers active coding sessions—including builders spawned by FeedbackKit—so you can watch or steer a builder directly.",
-  "sync-releases": "Background job in rex-runner (every 10 minutes) matching unreleased on_main commits against published GitHub Releases to promote items to Released across /board, /changelog, and apps.",
-  inbox: "Internal file-locked FIFO queue (inbox.jsonl) buffering incoming chats and builder reports until the coordinator is idle so concurrent events never collide.",
-  reaper: "Cleanup loop (rex-runner reap) verifying clean git status and zero unpushed commits before closing finished builder tabs."
+  "sync-releases": "Background job in feedbackkit-runner (every 10 minutes) matching unreleased on_main commits against published GitHub Releases to promote items to Released across /board, /changelog, and apps.",
+  inbox: "File-locked FIFO queues (inbox.jsonl for Tab 1 and orchestrator.inbox.jsonl for Tab 2) buffering events until each tab is idle so concurrent updates never collide.",
+  reaper: "Cleanup loop (feedbackkit-runner reap) verifying clean git status and zero unpushed commits before closing finished builder tabs."
 };
 
 const termsGrid = document.getElementById("termsGrid");
@@ -591,7 +594,7 @@ function buildResumePrompt() {
   const url = window.location.origin + "/about/worldview";
   return (
     "Reorient on FeedbackKit (see " + url + "). " +
-    "The D1-backed loop (AgentChatKit chat, /board Kanban, /changelog visual proofs, and 10-minute sync-releases) is live across enrolled apps via rex-runner; next is tagging spawned feedback builder threads in Agent Pager so they stand out while remaining directly steerable."
+    "The D1-backed loop (AgentChatKit chat, /board Kanban, /changelog visual proofs, and 10-minute sync-releases) is live across enrolled apps via feedbackkit-runner (supporting 2-layer or 3-layer Coordinator → Orchestrator → Builders routing); next is tagging spawned feedback builder threads in Agent Pager so they stand out while remaining directly steerable."
   );
 }
 

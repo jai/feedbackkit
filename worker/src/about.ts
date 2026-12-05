@@ -35,6 +35,10 @@ export interface StoredRexStatus {
   coordinator_active: boolean;
   coordinator_state: string;
   inbox_pending: number;
+  orchestrator_enabled?: boolean;
+  orchestrator_active?: boolean;
+  orchestrator_state?: string;
+  orchestrator_inbox_pending?: number;
   daemon_running?: boolean;
   claim_apps: string[];
   runs: RexRunSnapshot[];
@@ -145,6 +149,10 @@ export async function putRexStatus(request: Request, env: FeatureKitEnv, now: nu
     coordinator_active: obj.coordinator_active === true,
     coordinator_state: safeState(obj.coordinator_state, "idle"),
     inbox_pending: safeInt(obj.inbox_pending, 0, 10_000),
+    orchestrator_enabled: obj.orchestrator_enabled === true,
+    orchestrator_active: obj.orchestrator_active === true,
+    orchestrator_state: safeState(obj.orchestrator_state, "offline"),
+    orchestrator_inbox_pending: safeInt(obj.orchestrator_inbox_pending, 0, 10_000),
     daemon_running: obj.daemon_running === true,
     claim_apps: claimApps,
     runs,
@@ -368,6 +376,10 @@ export async function aboutStatusResponse(
             coordinator_active: rex.coordinator_active,
             coordinator_state: rex.coordinator_state,
             inbox_pending: rex.inbox_pending,
+            orchestrator_enabled: rex.orchestrator_enabled === true,
+            orchestrator_active: rex.orchestrator_active === true,
+            orchestrator_state: rex.orchestrator_state ?? "offline",
+            orchestrator_inbox_pending: rex.orchestrator_inbox_pending ?? 0,
             claim_apps: rex.claim_apps,
             runs: sortedRuns,
           }
@@ -380,6 +392,10 @@ export async function aboutStatusResponse(
             coordinator_active: false,
             coordinator_state: "unknown",
             inbox_pending: 0,
+            orchestrator_enabled: false,
+            orchestrator_active: false,
+            orchestrator_state: "offline",
+            orchestrator_inbox_pending: 0,
             claim_apps: [],
             runs: [],
           },
@@ -1058,7 +1074,7 @@ const ABOUT_HTML = `<!doctype html>
           <path class="edge edge-fwd edge-live-flow" d="M 588 530 L 634 530" marker-end="url(#arr-fwd)"/>
           <text class="edge-label fwd in-rex" x="594" y="520">drain</text>
           <path class="edge edge-rec" d="M 830 384 L 830 418 L 1018 418 L 1018 478" marker-end="url(#arr-rec)"/>
-          <text class="edge-label rec" x="875" y="411">rex-runner reap</text>
+          <text class="edge-label rec" x="875" y="411">feedbackkit-runner reap</text>
           <path class="edge edge-rec only-recovery" d="M 755 384 L 755 478" marker-end="url(#arr-rec)"/>
           <text class="edge-label rec only-recovery" x="765" y="432">claude-switch watchdog</text>
 
@@ -1135,7 +1151,7 @@ const ABOUT_HTML = `<!doctype html>
           <g class="node state-standby" id="nodeGoRunner" data-id="go_runner" transform="translate(510, 286)">
             <rect class="box" width="430" height="98"/>
             <text class="n-kicker" x="14" y="22">R2 · Rex Lane (Go Binary)</text>
-            <text class="n-title" x="14" y="47">rex-runner (LaunchAgent + Watchdog)</text>
+            <text class="n-title" x="14" y="47">feedbackkit-runner (LaunchAgent)</text>
             <text class="n-metric" id="nodeRexMetric" x="14" y="70">Checking Rex heartbeat…</text>
             <text class="n-sub" id="nodeRexSub" x="14" y="88">claude-switch failover · OSC 7501</text>
             <rect class="chip-bg" id="chipRexBg" x="366" y="10" width="52" height="20" fill="var(--standby-soft)"/>
@@ -1261,12 +1277,12 @@ function appDisplayName(slug) {
 }
 
 const ABOUT_TERMS = {
-  runner: "Local Mac daemon (Python runner/ for Orca, Go rex-runner for Rex) bridging the Worker and your Mac.",
+  runner: "Local Mac daemon (Python runner/ for Orca, Go feedbackkit-runner for Rex) bridging the Worker and your Mac.",
   agent: "The AI model coordinating or coding (Fable 5.2, Claude Opus, Codex, or Antigravity).",
   worker: "featurekit Cloudflare Worker storing chats (D1), media (R2), live rooms (DO), and this dashboard.",
   fable: "Claude Fable 5.2 in Tab 1 of Rex session feedback-loop — coordinates & validates, never edits app code directly.",
   inbox: "File-locked FIFO queue (inbox.jsonl) drained into Fable only when OSC 7501 reports idle/done.",
-  reaper: "Deterministic cleanup (rex-runner reap) verifying clean git + pushed commits before closing tabs.",
+  reaper: "Deterministic cleanup (feedbackkit-runner reap) verifying clean git + pushed commits before closing tabs.",
   "claude-switch": "Go binary from jai/tools rotating Fable across Claude accounts on usage limits without shell scripts.",
   "OSC 7501": "Rex Program Status Protocol escape sequence reporting live idle/working/blocked/done/error states.",
   "run.json": "Per-chat manifest in each builder subfolder enabling exact session resume after reboot."
@@ -1485,7 +1501,7 @@ function renderDiagramBuilders() {
   if (items.length === 0) {
     edgesG.innerHTML =
       '<path class="edge edge-unbuilt" d="M 762 582 L 762 634" marker-end="url(#arr-unbuilt)"/>' +
-      '<text class="edge-label unbuilt in-rex" x="774" y="614">rex-runner spawn (0 active)</text>';
+      '<text class="edge-label unbuilt in-rex" x="774" y="614">feedbackkit-runner spawn (0 active)</text>';
     nodesG.innerHTML =
       '<g class="node state-unbuilt" transform="translate(562, 636)">' +
         '<rect class="box" width="400" height="92"/>' +
@@ -1505,7 +1521,7 @@ function renderDiagramBuilders() {
     const working = items.filter((x) => x.state === "working" || x.state === "queued").length;
     edgesG.innerHTML =
       '<path class="edge edge-fwd edge-live-flow" d="M 762 582 L 762 636" marker-end="url(#arr-fwd)"/>' +
-      '<text class="edge-label fwd in-rex" x="776" y="614">rex-runner spawn (' + items.length + ' collapsed)</text>' +
+      '<text class="edge-label fwd in-rex" x="776" y="614">feedbackkit-runner spawn (' + items.length + ' collapsed)</text>' +
       '<path class="edge edge-ret only-flow" d="M 540 684 L 364 684 L 364 530 L 376 530" marker-end="url(#arr-live)"/>';
     nodesG.innerHTML =
       '<g class="node state-live" id="expandR4Node" transform="translate(540, 636)">' +
@@ -1563,7 +1579,7 @@ function renderDiagramBuilders() {
       edgesHtml += '<path class="edge edge-fwd" d="M ' + cx + ' ' + (startY + (row - 1) * rowStride + cardH) + ' L ' + cx + ' ' + (startY + row * rowStride) + '" marker-end="url(#arr-fwd)"/>';
     }
     edgesHtml += '<path class="edge edge-ret only-flow" d="M ' + rightX + ' ' + lastRowBottom + ' L ' + rightX + ' ' + returnBusY + ' L 364 ' + returnBusY + ' L 364 530 L 376 530" marker-end="url(#arr-live)"/>';
-    edgesHtml += '<text class="edge-label ret in-rex" x="540" y="' + (returnBusY + 18) + '">rex-runner report → inbox.jsonl</text>';
+    edgesHtml += '<text class="edge-label ret in-rex" x="540" y="' + (returnBusY + 18) + '">feedbackkit-runner report → inbox.jsonl</text>';
     edgesG.innerHTML = edgesHtml;
 
     let nodesHtml = "";
@@ -1615,7 +1631,7 @@ function renderDiagramBuilders() {
   const busY = 608;
   const topCols = Math.min(3, items.length);
   edgesHtml += '<path class="edge edge-fwd edge-live-flow" d="M 762 582 L 762 ' + busY + '"/>';
-  edgesHtml += '<text class="edge-label fwd in-rex" x="776" y="601">rex-runner spawn (' + items.length + (MAP_APP_FILTER !== "all" ? (" in " + appDisplayName(MAP_APP_FILTER)) : " live") + ')</text>';
+  edgesHtml += '<text class="edge-label fwd in-rex" x="776" y="601">feedbackkit-runner spawn (' + items.length + (MAP_APP_FILTER !== "all" ? (" in " + appDisplayName(MAP_APP_FILTER)) : " live") + ')</text>';
 
   if (topCols === 1) {
     const cx = colXs[0] + cardW / 2;
@@ -1646,7 +1662,7 @@ function renderDiagramBuilders() {
   if (items.length > 1) {
     edgesHtml += '<path class="edge edge-ret only-flow" d="M ' + leftmostX + ' ' + lastRowBottom + ' L ' + leftmostX + ' ' + returnBusY + '"/>';
   }
-  edgesHtml += '<text class="edge-label ret in-rex" x="540" y="' + (returnBusY + 18) + '">rex-runner report → inbox.jsonl</text>';
+  edgesHtml += '<text class="edge-label ret in-rex" x="540" y="' + (returnBusY + 18) + '">feedbackkit-runner report → inbox.jsonl</text>';
   edgesG.innerHTML = edgesHtml;
 
   let nodesHtml = "";
@@ -1786,7 +1802,7 @@ function metaFor(id, data) {
         [Boolean(run), "Isolated Rex builder subfolder + run.json"],
         [Boolean(t && t.shipped), "Shipped commit / PR / release linked"]
       ],
-      recovery: "rex-runner boot reads run.json and resumes the builder session cleanly after a reboot."
+      recovery: "feedbackkit-runner boot reads run.json and resumes the builder session cleanly after a reboot."
     };
   }
 
@@ -1843,19 +1859,19 @@ function metaFor(id, data) {
     },
     go_runner: {
       kicker: "R2 · Rex Lane (Go Binary)",
-      title: "rex-runner (Go Daemon)",
+      title: "feedbackkit-runner (Go Daemon)",
       state: c.go_runner || "standby",
-      summary: "Single Go binary for Rex session boot, claude-switch coordinator watchdog, FIFO inbox drain, reap, and Worker claiming.",
+      summary: "Single Go binary for Rex session boot, persistent tab watchdogs, dual-layer/3-layer FIFO inbox drain, reap, and Worker claiming.",
       live: r && r.reported_at_ms
         ? ("Heartbeat " + fmtAge(r.age_seconds) + " · session " + r.session_name + " · apps: " + (r.claim_apps.length ? r.claim_apps.join(", ") : "none"))
         : "Waiting for heartbeat…",
       checklist: [
-        [true, "Go binary installed (boot, spawn, report, reply, drain, reap, serve)"],
-        [true, "Pure-Go claude-switch watchdog + modal auto-dismiss (start.sh deleted)"],
-        [Boolean(r && r.connected), "macOS LaunchAgent keeping rex-runner serve alive"],
+        [true, "Go binary installed (boot, delegate, spawn, report, reply, drain, reap, serve)"],
+        [true, "Pure-Go watchdog + modal auto-dismiss (start.sh deleted)"],
+        [Boolean(r && r.connected), "macOS LaunchAgent keeping feedbackkit-runner serve alive"],
         [Boolean(r && r.claim_apps && r.claim_apps.length > 0), "Opt-in claim_apps routing active"]
       ],
-      recovery: "30s watchdog detects dead/rate-limited Tab 1 and relaunches via claude-switch resume --next."
+      recovery: "30s watchdog detects dead/rate-limited tabs and relaunches cleanly."
     },
     inbox: {
       kicker: "R3 · Serialized Queue",
@@ -1877,10 +1893,10 @@ function metaFor(id, data) {
       live: r ? ((r.coordinator_active ? "Tab 1 Active" : "Tab 1 Offline") + " · state: " + r.coordinator_state) : "Loading…",
       checklist: [
         [true, "Dedicated feedback-coordinator/ folder with pinned UUID"],
-        [true, "Managed by rex-runner + claude-switch (zero shell scripts)"],
+        [true, "Managed by feedbackkit-runner + claude-switch (zero shell scripts)"],
         [true, "Auto-dismisses Claude Code nag modals"]
       ],
-      recovery: "On exit or usage limit, rex-runner watchdog resumes the pinned UUID on the next available Claude account."
+      recovery: "On exit or usage limit, feedbackkit-runner watchdog resumes the pinned UUID on the next available Claude account."
     },
     reaper: {
       kicker: "R3 · Cleanup",
@@ -1889,7 +1905,7 @@ function metaFor(id, data) {
       summary: "Verifies clean git status, zero unpushed commits, and idle TTL before closing finished Rex tabs.",
       live: r ? (r.runs.filter((x) => x.status === "reaped").length + " reaped · " + r.runs.filter((x) => x.status === "done").length + " done") : "Standby",
       checklist: [
-        [true, "rex-runner reap subcommand + git safety tests built"],
+        [true, "feedbackkit-runner reap subcommand + git safety tests built"],
         [Boolean(r && r.connected), "Periodic reap running inside LaunchAgent serve"]
       ],
       recovery: "Never deletes dirty or unpushed folders — marks kept and notifies Fable."

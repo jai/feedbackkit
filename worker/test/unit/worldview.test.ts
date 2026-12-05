@@ -25,7 +25,9 @@ test("worldviewResponse renders all three bands, four laws, and inline glossary 
   assert.match(html, /sync-releases/);
   assert.match(html, /Agent Pager/);
   assert.match(html, /AgentChatKit/);
+  assert.match(html, /feedbackkit-runner/);
   assert.match(html, /data-term="runner"/);
+  assert.match(html, /data-term="orchestrator"/);
 
   // Mechanism strips must wrap cleanly instead of clipping horizontally with white-space: nowrap.
   const mechBlock = html.match(/\.mech\s*\{[^}]*\}/);
@@ -51,6 +53,7 @@ test("worldviewResponse stays public-safe and free of stale migration details", 
   const html = await worldviewResponse().text();
   const forbidden = [
     /FeedbackKit chats are not Agent Pager threads/i,
+    /\brex-runner\b/,
     /\bOrca\b/,
     /rex-apps\.json/,
     /Fable 5\.2/,
