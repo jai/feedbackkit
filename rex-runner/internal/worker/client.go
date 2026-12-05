@@ -293,6 +293,9 @@ type AgentSidePayload struct {
 	Title string `json:"title,omitempty"`
 	// Area is an optional Feature Area tag (<=40 chars, e.g. "Alerts", "Workspaces", "PR Diff").
 	Area string `json:"area,omitempty"`
+	// BuilderAgent / BuilderModel record which builder agent & model produced the shipped change.
+	BuilderAgent string `json:"builder_agent,omitempty"`
+	BuilderModel string `json:"builder_model,omitempty"`
 	// Ended marks a tidied read-only chat (preserved when syncing releases on ended chats).
 	Ended bool `json:"ended,omitempty"`
 }
@@ -419,6 +422,8 @@ type ChangelogEntryPayload struct {
 	VerifiedSHA        string `json:"verified_sha,omitempty"`
 	Platform           string `json:"platform,omitempty"`
 	Grade              string `json:"grade,omitempty"`
+	BuilderAgent       string `json:"builder_agent,omitempty"`
+	BuilderModel       string `json:"builder_model,omitempty"`
 	Hidden             *bool  `json:"hidden,omitempty"`
 }
 
@@ -466,20 +471,28 @@ type UnreleasedAgentSide struct {
 
 // UnreleasedChat is one shipped chat returned by `GET /runner/changelog/unreleased`.
 type UnreleasedChat struct {
-	ChatID          string              `json:"chat_id"`
-	App             string              `json:"app"`
-	Login           string              `json:"login"`
-	Repo            string              `json:"repo"`
-	Title           string              `json:"title"`
-	Area            *string             `json:"area,omitempty"`
-	Agent           UnreleasedAgentSide `json:"agent"`
-	Commits         []UnreleasedCommit  `json:"commits"`
-	EntryReleaseTag *string             `json:"entry_release_tag,omitempty"`
+	ChatID            string              `json:"chat_id"`
+	App               string              `json:"app"`
+	Login             string              `json:"login"`
+	Repo              string              `json:"repo"`
+	Title             string              `json:"title"`
+	Area              *string             `json:"area,omitempty"`
+	Agent             UnreleasedAgentSide `json:"agent"`
+	Commits           []UnreleasedCommit  `json:"commits"`
+	EntryReleaseTag   *string             `json:"entry_release_tag,omitempty"`
+	EntryMergedAt     *int64              `json:"entry_merged_at,omitempty"`
+	EntryReleasedAt   *int64              `json:"entry_released_at,omitempty"`
+	EntryBuilderAgent *string             `json:"entry_builder_agent,omitempty"`
+	EntryBuilderModel *string             `json:"entry_builder_model,omitempty"`
 }
 
-// ListUnreleasedChangelog fetches `GET /runner/changelog/unreleased`.
-func (c *Client) ListUnreleasedChangelog(ctx context.Context) ([]UnreleasedChat, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/runner/changelog/unreleased", nil)
+// ListUnreleasedChangelog fetches `GET /runner/changelog/unreleased` (or `?backfill=1` when backfill is true).
+func (c *Client) ListUnreleasedChangelog(ctx context.Context, backfill bool) ([]UnreleasedChat, error) {
+	endpoint := c.BaseURL + "/runner/changelog/unreleased"
+	if backfill {
+		endpoint += "?backfill=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

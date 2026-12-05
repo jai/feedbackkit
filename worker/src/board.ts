@@ -1201,6 +1201,7 @@ const BOARD_HTML = `<!doctype html>
     </div>
     <nav class="nav" aria-label="Dashboard navigation">
       <a class="btn" href="/changelog">Changelog</a>
+      <a class="btn" href="/metrics">Metrics</a>
       <a class="btn" href="/about">System Tree</a>
       <a class="btn" href="/about/threads">Live Threads</a>
       <a class="btn" href="/about/worldview">Mental Model</a>

@@ -19,11 +19,17 @@ import (
 const builderRules = "\n\nStanding rules from rex-runner:\n" +
 	"- Do not rename the Rex session you run in, and ignore any startup hint that tells you to name it. " +
 	"The session is shared with the coordinator and the other builders; the runner finds the coordinator by its label.\n" +
+	"- End-of-build changelog handback (every completed build): before finishing, always publish a crisp, human-readable " +
+	"release changelog entry via `rex-runner report --chat <chat> --status done --pr <commit-or-pr-url> " +
+	"--category <feature|fix|design|perf|ops> --area \"<Feature Area>\" --changelog-title \"<short user-facing title>\" " +
+	"--changelog-summary \"<1-2 sentence plain-English summary of what changed and how it was verified>\" " +
+	"--platform \"<iOS|macOS|Worker|Web|CLI>\" --grade <verified|partial> --summary \"<concise handback for coordinator>\"`. " +
+	"`rex-runner` automatically attaches your builder agent and model attribution from `run.json` so your name appears on the " +
+	"release changelog. Do not call `rex-runner reply` directly.\n" +
 	"- Visual proof for UI and animation changes: whenever your change alters UI layout, styling, responsiveness, " +
 	"or animations, capture verified after-state screenshots (and a short MP4 screen recording or 10fps contact sheet " +
-	"for animation or scroll changes) and attach them on your final handback with `rex-runner report --chat <chat> " +
-	"--status done --media <path>[::<caption>] --category <feature|fix|design|perf> --area <feature-area> " +
-	"--changelog-title \"...\" --changelog-summary \"...\" --grade verified`."
+	"for animation or scroll changes) and attach them via repeatable `--media <path>[::<caption>]` flags on that same " +
+	"`rex-runner report` call."
 
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
 const transcriptGrace = 2 * time.Minute

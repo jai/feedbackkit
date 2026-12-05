@@ -16,6 +16,7 @@ import {
   runnerUnreleasedChangelog,
   runnerUpsertChangelogEntry,
 } from "./changelog.ts";
+import { metricsHtmlResponse, metricsJsonResponse } from "./metrics.ts";
 import { aboutThreadsHtmlResponse, aboutThreadsJsonResponse } from "./tracker.ts";
 import { worldviewResponse } from "./worldview.ts";
 import {
@@ -35,6 +36,7 @@ import {
   keepRef,
   listServedLog,
   parseAgentArea,
+  parseAgentBuilder,
   parseAgentSide,
   parseAgentTitle,
   parseFeedbackInput,
@@ -483,11 +485,12 @@ async function runnerRoute(
   const agent = parseAgentSide(body, now);
   const title = parseAgentTitle(body);
   const area = parseAgentArea(body);
-  if (!agent || title === null || area === null) {
+  const builder = parseAgentBuilder(body);
+  if (!agent || title === null || area === null || builder === null) {
     return Response.json({ error: "not an agent side" }, { status: 400 });
   }
   const before = await chatSide(sender.store, chat);
-  const status = await runnerAgent(sender.store, chat, agent, title, area);
+  const status = await runnerAgent(sender.store, chat, agent, title, area, builder);
   if (status === 200) {
     await chatChanged(env, chat);
     const push = before ? agentPush(sender.app, chat, title ?? before.title, before.agent, agent) : null;
@@ -521,6 +524,14 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
       };
   const url = new URL(request.url);
   const { pathname } = url;
+  if (pathname === "/metrics" && request.method === "GET") {
+    return metricsHtmlResponse();
+  }
+  if (pathname === "/metrics.json" && request.method === "GET") {
+    return (await hasDashboardAuth(request, env, hasBearer))
+      ? metricsJsonResponse(request, env, parseApps(env.APPS), Date.now())
+      : new Response("unauthorized\n", { status: 401 });
+  }
   if (pathname === "/changelog" && request.method === "GET") {
     return changelogHtmlResponse();
   }
@@ -559,7 +570,7 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
   }
   if (pathname === "/runner/changelog/unreleased" && request.method === "GET") {
     return hasBearer(request, env.RUNNER_TOKEN)
-      ? runnerUnreleasedChangelog(env, parseApps(env.APPS))
+      ? runnerUnreleasedChangelog(request, env, parseApps(env.APPS))
       : new Response("unauthorized\n", { status: 401 });
   }
   if (pathname === "/board" && request.method === "GET") {

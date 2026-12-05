@@ -251,6 +251,8 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	title := fs.String("title", "", "optional concise agentic title/description of the feedback request (<=140 chars)")
 	area := fs.String("area", "", "optional Feature Area tag (<=40 chars, e.g. Alerts, Workspaces, PR Diff)")
 	category := fs.String("category", "", "optional changelog category override (feature|fix|design|perf|ops)")
+	builderAgent := fs.String("builder-agent", "", "optional builder agent override (auto-resolved from run.json if omitted)")
+	builderModel := fs.String("builder-model", "", "optional builder model override (auto-resolved from run.json if omitted)")
 	var ships shipFlags
 	fs.Var(&ships, "ship", "what the chat shipped: owner/repo@sha[@release-tag]; repeatable. Sets the chat's status to On main / Released; kept for later replies")
 	var afterMedia mediaFlags
@@ -267,7 +269,8 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	return postReply(ctx, cfg, replyInput{
 		ChatID: *chatID, Text: *text, App: *app, Login: *login,
 		Working: *working, Activity: *activity, Title: *title, Area: *area,
-		Category: *category, Ships: ships, AfterMedia: afterMedia, Ask: *ask,
+		Category: *category, BuilderAgent: *builderAgent, BuilderModel: *builderModel,
+		Ships: ships, AfterMedia: afterMedia, Ask: *ask,
 	})
 }
 
@@ -279,6 +282,8 @@ type replyInput struct {
 	Title                    string
 	Area                     string
 	Category                 string
+	BuilderAgent             string
+	BuilderModel             string
 	Ships                    []string
 	AfterMedia               []string
 	Ask                      bool
@@ -339,19 +344,29 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 		s := truncate(in.Activity, 80)
 		act = &s
 	}
+	builderAgent := strings.TrimSpace(in.BuilderAgent)
+	builderModel := strings.TrimSpace(in.BuilderModel)
+	if builderAgent == "" && builderModel == "" {
+		if run, ok := findLatestRunForChat(cfg.RunsDir, rec.ChatID); ok {
+			builderAgent = strings.TrimSpace(run.Agent)
+			builderModel = strings.TrimSpace(run.Model)
+		}
+	}
 	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 	if err := wc.PostAgent(ctx, worker.AgentSidePayload{
-		App:       rec.App,
-		Login:     rec.Login,
-		Chat:      rec.ChatID,
-		Messages:  msgs,
-		IsWorking: in.Working,
-		Activity:  act,
-		Thread:    nil,
-		Shipped:   rec.Shipped,
-		Asks:      rec.Asks,
-		Title:     normalizedTitle,
-		Area:      normalizedArea,
+		App:          rec.App,
+		Login:        rec.Login,
+		Chat:         rec.ChatID,
+		Messages:     msgs,
+		IsWorking:    in.Working,
+		Activity:     act,
+		Thread:       nil,
+		Shipped:      rec.Shipped,
+		Asks:         rec.Asks,
+		Title:        normalizedTitle,
+		Area:         normalizedArea,
+		BuilderAgent: builderAgent,
+		BuilderModel: builderModel,
 	}); err != nil {
 		return err
 	}
@@ -362,10 +377,12 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 	}
 	if strings.TrimSpace(in.Category) != "" || (len(in.AfterMedia) > 0 && (normalizedTitle != "" || normalizedArea != "")) {
 		if err := wc.UpsertChangelogEntry(ctx, worker.ChangelogEntryPayload{
-			ChatID:   rec.ChatID,
-			Headline: normalizedTitle,
-			Category: strings.TrimSpace(in.Category),
-			Area:     normalizedArea,
+			ChatID:       rec.ChatID,
+			Headline:     normalizedTitle,
+			Category:     strings.TrimSpace(in.Category),
+			Area:         normalizedArea,
+			BuilderAgent: builderAgent,
+			BuilderModel: builderModel,
 		}); err != nil {
 			return err
 		}
@@ -735,6 +752,8 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	area := fs.String("area", "", "optional Feature Area tag (e.g. Alerts, Workspaces, PR Diff)")
 	grade := fs.String("grade", "", "optional verification grade: verified | partial | unverified")
 	platform := fs.String("platform", "", "optional verified platform (e.g. iOS, macOS, Worker)")
+	agentOverride := fs.String("agent", "", "optional builder agent override (defaults to run.json agent)")
+	modelOverride := fs.String("model", "", "optional builder model override (defaults to run.json model)")
 	_ = fs.Parse(args)
 
 	if *chatID == "" || strings.TrimSpace(*summary) == "" {
@@ -759,6 +778,15 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		}
 	}
 
+	builderAgent := strings.TrimSpace(*agentOverride)
+	if builderAgent == "" {
+		builderAgent = strings.TrimSpace(m.Agent)
+	}
+	builderModel := strings.TrimSpace(*modelOverride)
+	if builderModel == "" {
+		builderModel = strings.TrimSpace(m.Model)
+	}
+
 	var attachmentsNote string
 	hasChangelogInput := len(media) > 0 ||
 		strings.TrimSpace(*category) != "" ||
@@ -768,29 +796,32 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		strings.TrimSpace(*grade) != "" ||
 		strings.TrimSpace(*platform) != ""
 
-	if hasChangelogInput && cfg.WorkerURL != "" && cfg.RunnerToken != "" && feedbackChatIDRe.MatchString(*chatID) {
+	targetChatID := baseFeedbackChatID(*chatID)
+	if hasChangelogInput && cfg.WorkerURL != "" && cfg.RunnerToken != "" && targetChatID != "" {
 		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
-		uploaded, upErr := uploadChangelogMediaSpecs(ctx, wc, *chatID, "after", *mediaKind, media)
+		uploaded, upErr := uploadChangelogMediaSpecs(ctx, wc, targetChatID, "after", *mediaKind, media)
 		if upErr != nil {
 			return upErr
 		}
 		if entryErr := wc.UpsertChangelogEntry(ctx, worker.ChangelogEntryPayload{
-			ChatID:      *chatID,
-			Headline:    normalizeTitle(*changelogTitle, 180),
-			Summary:     strings.TrimSpace(*changelogSummary),
-			Category:    strings.TrimSpace(*category),
-			Area:        normalizeTitle(*area, 40),
-			VerifiedSHA: extractCommitSHA(*pr),
-			Platform:    strings.TrimSpace(*platform),
-			Grade:       strings.TrimSpace(*grade),
+			ChatID:       targetChatID,
+			Headline:     normalizeTitle(*changelogTitle, 180),
+			Summary:      strings.TrimSpace(*changelogSummary),
+			Category:     strings.TrimSpace(*category),
+			Area:         normalizeTitle(*area, 40),
+			VerifiedSHA:  extractCommitSHA(*pr),
+			Platform:     strings.TrimSpace(*platform),
+			Grade:        strings.TrimSpace(*grade),
+			BuilderAgent: builderAgent,
+			BuilderModel: builderModel,
 		}); entryErr != nil {
-			log.Printf("report changelog entry %s: %v", *chatID, entryErr)
+			log.Printf("report changelog entry %s: %v", targetChatID, entryErr)
 		} else {
 			base := strings.TrimRight(cfg.WorkerURL, "/")
 			if len(uploaded) > 0 {
-				attachmentsNote = fmt.Sprintf("%d visual proof item(s) uploaded -> %s/changelog#%s", len(uploaded), base, *chatID)
+				attachmentsNote = fmt.Sprintf("%d visual proof item(s) uploaded -> %s/changelog#%s", len(uploaded), base, targetChatID)
 			} else {
-				attachmentsNote = fmt.Sprintf("changelog updated -> %s/changelog#%s", base, *chatID)
+				attachmentsNote = fmt.Sprintf("changelog updated -> %s/changelog#%s", base, targetChatID)
 			}
 		}
 	}
@@ -1168,7 +1199,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			if cfg.WorkerURL != "" && cfg.RunnerToken != "" && syncReleasesBusy.TryLock() {
 				go func() {
 					defer syncReleasesBusy.Unlock()
-					res, err := syncReleases(ctx, cfg, false)
+					res, err := syncReleases(ctx, cfg, false, false)
 					if err != nil {
 						log.Printf("sync-releases error: %v", err)
 					} else if res.Promoted > 0 {

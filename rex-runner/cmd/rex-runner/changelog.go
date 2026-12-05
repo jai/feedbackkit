@@ -11,14 +11,55 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
 	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
 
 var (
-	feedbackChatIDRe = regexp.MustCompile(`^fb_[0-9a-f]{16}$`)
-	commitURLSHARe   = regexp.MustCompile(`/commit/([0-9a-f]{7,40})\b`)
-	bareSHARe        = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	feedbackChatIDRe     = regexp.MustCompile(`^fb_[0-9a-f]{16}$`)
+	baseFeedbackChatIDRe = regexp.MustCompile(`^(fb_[0-9a-f]{16})(?:$|_)`)
+	commitURLSHARe       = regexp.MustCompile(`/commit/([0-9a-f]{7,40})\b`)
+	bareSHARe            = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 )
+
+// baseFeedbackChatID extracts the parent D1 feedback chat ID (`fb_<16hex>`) from either an exact chat ID
+// or a suffixed follow-up builder run ID (e.g. `fb_0123456789abcdef_metrics` -> `fb_0123456789abcdef`).
+func baseFeedbackChatID(raw string) string {
+	m := baseFeedbackChatIDRe.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// findLatestRunForChat looks up the most recently updated builder run manifest matching chatID
+// (either an exact match or a suffixed follow-up run like `<chatID>_ship` / `<chatID>_metrics`).
+func findLatestRunForChat(runsDir, chatID string) (state.RunManifest, bool) {
+	if strings.TrimSpace(runsDir) == "" || strings.TrimSpace(chatID) == "" {
+		return state.RunManifest{}, false
+	}
+	base := baseFeedbackChatID(chatID)
+	if base == "" {
+		if m, err := state.FindByChat(runsDir, chatID); err == nil {
+			return m, true
+		}
+		return state.RunManifest{}, false
+	}
+	all, err := state.ListAll(runsDir)
+	if err == nil {
+		for _, m := range all {
+			if m.ChatID == chatID || baseFeedbackChatID(m.ChatID) == base {
+				if strings.TrimSpace(m.Agent) != "" {
+					return m, true
+				}
+			}
+		}
+	}
+	if m, err := state.FindByChat(runsDir, chatID); err == nil {
+		return m, true
+	}
+	return state.RunManifest{}, false
+}
 
 // mediaFlags collects repeatable `--media <path>[::<caption>]` or `--after <path>[::<caption>]` values.
 type mediaFlags []string

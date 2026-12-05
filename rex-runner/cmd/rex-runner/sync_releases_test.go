@@ -126,7 +126,7 @@ func TestSyncReleasesPromotesWorkerAndLocalChatCache(t *testing.T) {
 	}
 
 	cfg := config.Config{StateDir: stateDir, WorkerURL: srv.URL, RunnerToken: "tok"}
-	res, err := syncReleases(context.Background(), cfg, false)
+	res, err := syncReleases(context.Background(), cfg, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,5 +149,96 @@ func TestSyncReleasesPromotesWorkerAndLocalChatCache(t *testing.T) {
 	}
 	if !strings.Contains(string(updatedLocal.Shipped), `"ios-v1.22.0"`) {
 		t.Fatalf("local chat cache was not updated: %s", string(updatedLocal.Shipped))
+	}
+}
+
+func TestSyncReleasesBackfillCrossRepoPublishedAtAndBuilderAttribution(t *testing.T) {
+	oldGH := ghAPI
+	defer func() { ghAPI = oldGH }()
+
+	sha := strings.Repeat("c", 40)
+	chatID := "fb_11223344aabbccdd"
+
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch path {
+		case "repos/acme/kit/commits/" + sha:
+			return []byte(`{"sha":"` + sha + `","commit":{"committer":{"date":"2026-12-01T10:00:00Z"}}}`), nil
+		case "repos/acme/kit/releases?per_page=100":
+			return []byte(`[{"tag_name":"v0.10.0","name":"v0.10.0","html_url":"https://github.com/acme/kit/releases/tag/v0.10.0","draft":false,"prerelease":false,"published_at":"2026-12-01T12:30:00Z"}]`), nil
+		default:
+			return []byte(`{}`), nil
+		}
+	}
+
+	var gotBackfillQuery string
+	var posted map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/runner/changelog/unreleased":
+			gotBackfillQuery = r.URL.Query().Get("backfill")
+			_, _ = w.Write([]byte(`{"items":[{
+				"chat_id":"` + chatID + `",
+				"app":"pager",
+				"login":"octocat",
+				"repo":"acme/pager",
+				"title":"Shared kit update",
+				"entry_release_tag":"v0.10.0",
+				"agent":{
+					"messages":[{"id":"rex-1","text":"Done.","at":"2026-12-01T10:05:00Z"}],
+					"isWorking":false,
+					"activity":null,
+					"thread":null,
+					"shipped":{
+						"commits":[{"sha":"` + sha + `","title":"feat(sdk): shared component","at":null,"url":"https://github.com/acme/kit/commit/` + sha + `","ci":"success","release":{"tag":"v0.10.0","name":"v0.10.0","url":"https://github.com/acme/kit/releases/tag/v0.10.0","prerelease":false}}],
+						"prs":[]
+					}
+				}
+			}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/runner/agent":
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &posted)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	runDir := dir + "/runs/" + chatID + "_followup"
+	if err := state.Save(state.RunManifest{
+		ChatID: chatID + "_followup",
+		App:    "pager",
+		Repo:   "acme/kit",
+		Dir:    runDir,
+		Agent:  "claude",
+		Model:  "claude-sonnet-4-6",
+		Status: state.StatusDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{StateDir: dir + "/state", RunsDir: dir + "/runs", WorkerURL: srv.URL, RunnerToken: "tok"}
+	res, err := syncReleases(context.Background(), cfg, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBackfillQuery != "1" {
+		t.Fatalf("expected ?backfill=1 query, got %q", gotBackfillQuery)
+	}
+	if res.Checked != 1 || res.Promoted != 1 || res.Errors != 0 {
+		t.Fatalf("unexpected summary: %+v", res)
+	}
+	shippedObj := posted["shipped"].(map[string]any)
+	commit0 := shippedObj["commits"].([]any)[0].(map[string]any)
+	if commit0["at"] != "2026-12-01T10:00:00Z" {
+		t.Fatalf("expected backfilled commit.at, got %+v", commit0["at"])
+	}
+	rel := commit0["release"].(map[string]any)
+	if rel["published_at"] != "2026-12-01T12:30:00Z" {
+		t.Fatalf("expected backfilled release.published_at from cross-repo acme/kit, got %+v", rel)
+	}
+	if posted["builder_agent"] != "claude" || posted["builder_model"] != "claude-sonnet-4-6" {
+		t.Fatalf("expected builder attribution from run.json, got agent=%v model=%v", posted["builder_agent"], posted["builder_model"])
 	}
 }

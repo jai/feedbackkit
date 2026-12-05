@@ -6,6 +6,7 @@
 
 import type { AppConfig, FeatureKitEnv } from "./featurekit.ts";
 import { isFeedbackId, isVideo, newId, type AgentSide, type FeedbackImage } from "./feedback.ts";
+import { computeLeadTimeSummary, type MetricsSourceItem } from "./metrics.ts";
 import { parseShipped, type Shipped, type ShippedCommit, type ShippedRelease } from "./shipped.ts";
 
 export type ChangelogCategory = "feature" | "fix" | "design" | "perf" | "ops";
@@ -76,6 +77,11 @@ export interface ChangelogEntryDto {
   grade: ChangelogGrade | null;
   hidden: boolean;
   shipped_at: number;
+  opened_at: number | null;
+  merged_at: number | null;
+  released_at: number | null;
+  builder_agent: string | null;
+  builder_model: string | null;
   updated_at: number;
   commits: ShippedCommit[];
   prs: Shipped["prs"];
@@ -108,6 +114,8 @@ export interface DerivedChangelogMetadata {
   verifiedSha: string | null;
   hidden: boolean;
   shippedAt: number;
+  mergedAt: number | null;
+  releasedAt: number | null;
 }
 
 export interface ByteRange {
@@ -129,6 +137,24 @@ export function normalizeArea(raw: unknown): string | null {
   }
   const clean = raw.replace(/\s+/g, " ").trim();
   return clean.length > 0 && clean.length <= 40 ? clean : null;
+}
+
+/** Normalizes a builder agent identifier (e.g. `claude`, `codex`, `agy`) to concise single-line text (1..40 chars). */
+export function normalizeBuilderAgent(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const clean = raw.replace(/\s+/g, " ").trim();
+  return clean.length > 0 && clean.length <= 40 ? clean : null;
+}
+
+/** Normalizes a builder model identifier (e.g. `claude-opus-4-6`) to concise single-line text (1..80 chars). */
+export function normalizeBuilderModel(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const clean = raw.replace(/\s+/g, " ").trim();
+  return clean.length > 0 && clean.length <= 80 ? clean : null;
 }
 
 function clipText(raw: string, max: number): string {
@@ -166,7 +192,7 @@ export function deriveTrack(releaseTag: string | null, commitTitle: string | nul
     if (tag.startsWith("worker-") || tag.includes("-worker-")) {
       return "worker";
     }
-    if (tag.startsWith("web-")) {
+    if (tag.startsWith("web-") || tag.startsWith("frontend-")) {
       return "web";
     }
   }
@@ -255,30 +281,37 @@ export function deriveChangelogMetadata(input: {
   // Matches /board stage semantics: a chat is released only once every shipped commit carries a release.
   let release: ShippedRelease | null = null;
   let releasePublishedAt: number | null = null;
+  let releasedAt: number | null = null;
   if (input.commits.length > 0 && input.commits.every((c) => c.release !== null)) {
-    let best: { rel: ShippedRelease; at: number } | null = null;
+    let best: { rel: ShippedRelease; at: number; exact: boolean } | null = null;
     for (const c of input.commits) {
       if (!c.release) {
         continue;
       }
-      const relAt = parseIsoMs(c.release.published_at) ?? parseIsoMs(c.at) ?? input.now;
-      if (!best || relAt >= best.at) {
-        best = { rel: c.release, at: relAt };
+      const exactAt = parseIsoMs(c.release.published_at);
+      const isExact = exactAt !== null;
+      const relAt = exactAt ?? parseIsoMs(c.at) ?? input.now;
+      if (!best || (isExact && !best.exact) || (isExact === best.exact && relAt >= best.at)) {
+        best = { rel: c.release, at: relAt, exact: isExact };
       }
     }
     if (best) {
       release = best.rel;
       releasePublishedAt = best.at;
+      if (best.exact) {
+        releasedAt = best.at;
+      }
     }
   }
 
-  let shippedAt = input.now;
+  let mergedAt: number | null = null;
   for (const c of input.commits) {
     const ms = parseIsoMs(c.at);
-    if (ms !== null && (shippedAt === input.now || ms > shippedAt)) {
-      shippedAt = ms;
+    if (ms !== null && (mergedAt === null || ms > mergedAt)) {
+      mergedAt = ms;
     }
   }
+  const shippedAt = mergedAt ?? input.now;
 
   const summary =
     firstCommit?.title && stripConventionalPrefix(firstCommit.title).toLowerCase() !== headline.toLowerCase()
@@ -298,6 +331,8 @@ export function deriveChangelogMetadata(input: {
     verifiedSha: latestCommit?.sha ?? null,
     hidden: isOpsClock,
     shippedAt,
+    mergedAt,
+    releasedAt,
   };
 }
 
@@ -466,6 +501,9 @@ export function buildAutoChangelogUpsert(
     chatTitle: string;
     commits: ShippedCommit[];
     area?: string | null;
+    openedAt?: number | null;
+    builderAgent?: string | null;
+    builderModel?: string | null;
     now: number;
   },
 ): D1PreparedStatement {
@@ -475,21 +513,31 @@ export function buildAutoChangelogUpsert(
     area: input.area,
     now: input.now,
   });
+  const openedAt =
+    typeof input.openedAt === "number" && Number.isFinite(input.openedAt) ? Math.trunc(input.openedAt) : null;
+  const builderAgent = normalizeBuilderAgent(input.builderAgent);
+  const builderModel = normalizeBuilderModel(input.builderModel);
   return db
     .prepare(
       "INSERT INTO changelog_entries" +
         " (chat_id, app, headline, summary, category, area, release_tag, release_name, release_url," +
-        "  release_published_at, track, verified_sha, hidden, shipped_at, updated_at)" +
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)" +
+        "  release_published_at, track, verified_sha, hidden, shipped_at, opened_at, merged_at, released_at," +
+        "  builder_agent, builder_model, updated_at)" +
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)" +
         " ON CONFLICT (chat_id) DO UPDATE SET" +
         "  area = COALESCE(excluded.area, changelog_entries.area)," +
-        "  release_tag = COALESCE(excluded.release_tag, changelog_entries.release_tag)," +
-        "  release_name = COALESCE(excluded.release_name, changelog_entries.release_name)," +
-        "  release_url = COALESCE(excluded.release_url, changelog_entries.release_url)," +
-        "  release_published_at = COALESCE(excluded.release_published_at, changelog_entries.release_published_at)," +
+        "  release_tag = CASE WHEN excluded.release_tag IS NOT NULL AND (changelog_entries.released_at IS NULL OR excluded.released_at IS NULL OR excluded.released_at >= changelog_entries.released_at) THEN excluded.release_tag ELSE COALESCE(changelog_entries.release_tag, excluded.release_tag) END," +
+        "  release_name = CASE WHEN excluded.release_tag IS NOT NULL AND (changelog_entries.released_at IS NULL OR excluded.released_at IS NULL OR excluded.released_at >= changelog_entries.released_at) THEN excluded.release_name ELSE COALESCE(changelog_entries.release_name, excluded.release_name) END," +
+        "  release_url = CASE WHEN excluded.release_tag IS NOT NULL AND (changelog_entries.released_at IS NULL OR excluded.released_at IS NULL OR excluded.released_at >= changelog_entries.released_at) THEN excluded.release_url ELSE COALESCE(changelog_entries.release_url, excluded.release_url) END," +
+        "  release_published_at = CASE WHEN excluded.released_at IS NOT NULL THEN excluded.released_at ELSE COALESCE(changelog_entries.release_published_at, excluded.release_published_at) END," +
         "  track = COALESCE(excluded.track, changelog_entries.track)," +
         "  verified_sha = COALESCE(changelog_entries.verified_sha, excluded.verified_sha)," +
-        "  shipped_at = MIN(changelog_entries.shipped_at, excluded.shipped_at)," +
+        "  shipped_at = CASE WHEN excluded.merged_at IS NOT NULL THEN excluded.merged_at ELSE MIN(changelog_entries.shipped_at, excluded.shipped_at) END," +
+        "  opened_at = COALESCE(changelog_entries.opened_at, excluded.opened_at)," +
+        "  merged_at = COALESCE(excluded.merged_at, changelog_entries.merged_at)," +
+        "  released_at = COALESCE(excluded.released_at, changelog_entries.released_at)," +
+        "  builder_agent = COALESCE(excluded.builder_agent, changelog_entries.builder_agent)," +
+        "  builder_model = COALESCE(excluded.builder_model, changelog_entries.builder_model)," +
         "  updated_at = excluded.updated_at",
     )
     .bind(
@@ -507,6 +555,11 @@ export function buildAutoChangelogUpsert(
       meta.verifiedSha,
       meta.hidden ? 1 : 0,
       meta.shippedAt,
+      openedAt,
+      meta.mergedAt,
+      meta.releasedAt,
+      builderAgent,
+      builderModel,
       input.now,
     );
 }
@@ -777,13 +830,50 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
       : typeof body?.shipped_at === "string"
         ? (parseIsoMs(body.shipped_at) ?? existing?.shipped_at ?? derived.shippedAt)
         : (existing?.shipped_at ?? derived.shippedAt ?? chat.created_at);
+  const openedAt =
+    body?.opened_at !== undefined
+      ? typeof body.opened_at === "number" && Number.isFinite(body.opened_at)
+        ? Math.trunc(body.opened_at)
+        : typeof body.opened_at === "string"
+          ? parseIsoMs(body.opened_at)
+          : null
+      : (existing?.opened_at ?? (Number(chat.created_at) || null));
+  const mergedAt =
+    body?.merged_at !== undefined
+      ? typeof body.merged_at === "number" && Number.isFinite(body.merged_at)
+        ? Math.trunc(body.merged_at)
+        : typeof body.merged_at === "string"
+          ? parseIsoMs(body.merged_at)
+          : null
+      : (existing?.merged_at ?? derived.mergedAt);
+  const releasedAt =
+    body?.released_at !== undefined
+      ? typeof body.released_at === "number" && Number.isFinite(body.released_at)
+        ? Math.trunc(body.released_at)
+        : typeof body.released_at === "string"
+          ? parseIsoMs(body.released_at)
+          : null
+      : (existing?.released_at ?? derived.releasedAt ?? (releaseTag ? releasePublishedAt : null));
+  const builderAgent =
+    body?.builder_agent !== undefined
+      ? body.builder_agent === null || body.builder_agent === ""
+        ? null
+        : normalizeBuilderAgent(body.builder_agent)
+      : (existing?.builder_agent ?? null);
+  const builderModel =
+    body?.builder_model !== undefined
+      ? body.builder_model === null || body.builder_model === ""
+        ? null
+        : normalizeBuilderModel(body.builder_model)
+      : (existing?.builder_model ?? null);
 
   const writes: D1PreparedStatement[] = [
     env.DB.prepare(
       "INSERT INTO changelog_entries" +
         " (chat_id, app, headline, summary, category, area, release_tag, release_name, release_url," +
-        "  release_published_at, track, verified_sha, platform, grade, hidden, shipped_at, updated_at)" +
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)" +
+        "  release_published_at, track, verified_sha, platform, grade, hidden, shipped_at," +
+        "  opened_at, merged_at, released_at, builder_agent, builder_model, updated_at)" +
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)" +
         " ON CONFLICT (chat_id) DO UPDATE SET" +
         "  headline = excluded.headline," +
         "  summary = excluded.summary," +
@@ -799,6 +889,11 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
         "  grade = excluded.grade," +
         "  hidden = excluded.hidden," +
         "  shipped_at = excluded.shipped_at," +
+        "  opened_at = excluded.opened_at," +
+        "  merged_at = excluded.merged_at," +
+        "  released_at = excluded.released_at," +
+        "  builder_agent = excluded.builder_agent," +
+        "  builder_model = excluded.builder_model," +
         "  updated_at = excluded.updated_at",
     ).bind(
       chatId,
@@ -817,6 +912,11 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
       grade,
       hidden,
       shippedAt,
+      openedAt,
+      mergedAt,
+      releasedAt,
+      builderAgent,
+      builderModel,
       now,
     ),
   ];
@@ -824,20 +924,37 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     writes.push(env.DB.prepare("UPDATE chats SET area = ? WHERE id = ?").bind(area, chatId));
   }
   await env.DB.batch(writes);
-  return Response.json({ ok: true, chat_id: chatId, headline, area, release_tag: releaseTag });
+  return Response.json({
+    ok: true,
+    chat_id: chatId,
+    headline,
+    area,
+    release_tag: releaseTag,
+    builder_agent: builderAgent,
+    builder_model: builderModel,
+  });
 }
 
 /**
  * `GET /runner/changelog/unreleased`: lists all shipped chats that still have at least one commit with
- * `release === null` (or a `changelog_entries` row with `release_tag IS NULL`) so `rex-runner sync-releases` can
- * promote them against GitHub Releases without pulling all chats.
+ * `release === null` (or a `changelog_entries` row missing `release_tag` / `merged_at` / `released_at`) so
+ * `rex-runner sync-releases` can promote them against GitHub Releases without pulling all chats.
+ * With `?backfill=1`, also includes released chats missing `commit.at`, `commit.release.published_at`, `opened_at`,
+ * `builder_agent`, or with inconsistent `released_at < merged_at`.
  */
 export async function runnerUnreleasedChangelog(
+  request: Request,
   env: FeatureKitEnv,
   apps: Record<string, AppConfig>,
 ): Promise<Response> {
+  const url = new URL(request.url);
+  const backfill = url.searchParams.get("backfill") === "1" || url.searchParams.get("backfill") === "true";
+
   const { results } = await env.DB.prepare(
-    "SELECT c.id, c.app, c.login, c.title, c.area, c.agent, ce.release_tag AS entry_release_tag" +
+    "SELECT c.id, c.app, c.login, c.title, c.area, c.agent, c.created_at," +
+      " ce.release_tag AS entry_release_tag, ce.opened_at AS entry_opened_at," +
+      " ce.merged_at AS entry_merged_at, ce.released_at AS entry_released_at," +
+      " ce.builder_agent AS entry_builder_agent, ce.builder_model AS entry_builder_model" +
       " FROM chats c LEFT JOIN changelog_entries ce ON ce.chat_id = c.id" +
       " WHERE c.kind = 'agent' AND c.agent IS NOT NULL" +
       " ORDER BY c.created_at DESC",
@@ -848,7 +965,13 @@ export async function runnerUnreleasedChangelog(
     title: string;
     area: string | null;
     agent: string;
+    created_at: number;
     entry_release_tag: string | null;
+    entry_opened_at: number | null;
+    entry_merged_at: number | null;
+    entry_released_at: number | null;
+    entry_builder_agent: string | null;
+    entry_builder_model: string | null;
   }>();
 
   const items: Array<{
@@ -861,6 +984,10 @@ export async function runnerUnreleasedChangelog(
     agent: AgentSide;
     commits: ShippedCommit[];
     entry_release_tag: string | null;
+    entry_merged_at: number | null;
+    entry_released_at: number | null;
+    entry_builder_agent: string | null;
+    entry_builder_model: string | null;
   }> = [];
 
   for (const row of results ?? []) {
@@ -874,8 +1001,20 @@ export async function runnerUnreleasedChangelog(
       continue;
     }
     const hasUnreleasedCommit = shipped.commits.some((commit) => commit.release === null);
+    const allReleased = !hasUnreleasedCommit;
     const entryMissingRelease = row.entry_release_tag === null;
-    if (!hasUnreleasedCommit && !entryMissingRelease) {
+    const entryMissingMilestones = row.entry_merged_at === null || (allReleased && row.entry_released_at === null);
+    const missingCommitMetadata = shipped.commits.some(
+      (commit) => commit.at === null || (commit.release !== null && !commit.release.published_at),
+    );
+    const invertedMilestones =
+      row.entry_released_at !== null &&
+      row.entry_merged_at !== null &&
+      row.entry_released_at < row.entry_merged_at - 5 * 60_000;
+    const needsBackfill =
+      backfill &&
+      (missingCommitMetadata || row.entry_opened_at === null || row.entry_builder_agent === null || invertedMilestones);
+    if (!hasUnreleasedCommit && !entryMissingRelease && !entryMissingMilestones && !needsBackfill) {
       continue;
     }
     items.push({
@@ -888,6 +1027,10 @@ export async function runnerUnreleasedChangelog(
       agent: { ...agent, shipped },
       commits: shipped.commits,
       entry_release_tag: row.entry_release_tag,
+      entry_merged_at: row.entry_merged_at,
+      entry_released_at: row.entry_released_at,
+      entry_builder_agent: row.entry_builder_agent,
+      entry_builder_model: row.entry_builder_model,
     });
   }
 
@@ -1078,7 +1221,13 @@ interface ChangelogEntryRow {
   grade: ChangelogGrade | null;
   hidden: number;
   shipped_at: number;
+  opened_at: number | null;
+  merged_at: number | null;
+  released_at: number | null;
+  builder_agent: string | null;
+  builder_model: string | null;
   updated_at: number;
+  chat_created_at?: number | null;
   chat_area?: string | null;
   agent?: string | null;
 }
@@ -1161,7 +1310,7 @@ export async function changelogJsonResponse(
 
   const [entryRes, chatImgRes, clMediaRes] = await Promise.all([
     env.DB.prepare(
-      "SELECT ce.*, c.area AS chat_area, c.agent AS agent" +
+      "SELECT ce.*, c.created_at AS chat_created_at, c.area AS chat_area, c.agent AS agent" +
         ` FROM changelog_entries ce JOIN chats c ON c.id = ce.chat_id ${whereSql}` +
         ` ORDER BY COALESCE(ce.release_published_at, ${UNRELEASED_SORT_KEY}) DESC, ce.shipped_at DESC, ce.chat_id DESC`,
     )
@@ -1261,6 +1410,8 @@ export async function changelogJsonResponse(
         row.release_tag ?? "",
         row.release_name ?? "",
         row.platform ?? "",
+        row.builder_agent ?? "",
+        row.builder_model ?? "",
         ...commits.map((c) => `${c.sha} ${c.title}`),
         ...prs.map((p) => `#${p.number} ${p.title}`),
       ]
@@ -1388,6 +1539,11 @@ export async function changelogJsonResponse(
         grade: row.grade,
         hidden: row.hidden === 1,
         shipped_at: row.shipped_at,
+        opened_at: row.opened_at ?? (row.chat_created_at ? Number(row.chat_created_at) : null),
+        merged_at: row.merged_at ?? row.shipped_at,
+        released_at: row.release_tag ? (row.released_at ?? row.release_published_at) : null,
+        builder_agent: row.builder_agent,
+        builder_model: row.builder_model,
         updated_at: row.updated_at,
         commits: item.commits,
         prs: item.prs,
@@ -1397,6 +1553,26 @@ export async function changelogJsonResponse(
       };
     }),
   );
+
+  const metricsInputs: MetricsSourceItem[] = matched.map(({ row, effectiveArea, commits }) => ({
+    chat_id: row.chat_id,
+    app: row.app,
+    app_repo: apps[row.app]?.repo ?? null,
+    headline: row.headline,
+    category: row.category,
+    area: effectiveArea,
+    release_tag: row.release_tag,
+    release_url: row.release_url,
+    track: row.track,
+    hidden: row.hidden === 1,
+    opened_at: row.opened_at ?? (row.chat_created_at ? Number(row.chat_created_at) : null),
+    merged_at: row.merged_at ?? row.shipped_at,
+    released_at: row.release_tag ? (row.released_at ?? row.release_published_at) : null,
+    builder_agent: row.builder_agent,
+    builder_model: row.builder_model,
+    commits,
+  }));
+  const leadTimeSummary = computeLeadTimeSummary(metricsInputs, nowMs, 30);
 
   // Build app list preserving configured apps plus any observed in D1.
   const appList: Array<{ app: string; repo: string | null; count: number }> = [];
@@ -1439,6 +1615,7 @@ export async function changelogJsonResponse(
     {
       now_ms: nowMs,
       total_count: matched.length,
+      lead_time_summary: leadTimeSummary,
       apps: appList,
       tracks,
       categories,
@@ -2032,12 +2209,14 @@ const CHANGELOG_HTML = `<!doctype html>
       <div class="eyebrow">
         <span>FeedbackKit · Visual Changelog</span>
         <span class="pill live" id="summaryBadge">Loading…</span>
+        <a class="pill accent" id="leadTimeChip" href="/metrics" style="text-decoration:none;display:none" title="View DORA Lead Time &amp; Release Pipeline Health"></a>
       </div>
       <h1>Release Changelog</h1>
       <p class="subtitle">Before &amp; After visual verification, release grouping, and deep links back to every feedback thread.</p>
     </div>
     <nav class="nav" aria-label="Dashboard navigation">
       <a class="btn" href="/board">Kanban Board</a>
+      <a class="btn" href="/metrics">Metrics</a>
       <a class="btn" href="/about">System Tree</a>
       <a class="btn" href="/about/threads">Live Threads</a>
       <a class="btn" href="/about/worldview">Mental Model</a>
@@ -2143,6 +2322,34 @@ function fmtDuration(ms) {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return m + ":" + String(s).padStart(2, "0");
+}
+function fmtLeadDur(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
+  const mins = Math.round(ms / 60000);
+  if (mins < 1) return "<1m";
+  if (mins < 60) return mins + "m";
+  const hours = Math.floor(mins / 60);
+  const remM = mins % 60;
+  if (hours < 24) return remM ? (hours + "h " + remM + "m") : (hours + "h");
+  const days = Math.floor(hours / 24);
+  const remH = hours % 24;
+  return remH ? (days + "d " + remH + "h") : (days + "d");
+}
+function fmtBuilder(agent, model) {
+  const a = String(agent || "").trim().toLowerCase();
+  const m = String(model || "").trim();
+  if (!a && !m) return "";
+  const agentName = a === "agy" ? "Antigravity" : a === "claude" ? "Claude" : a === "codex" ? "Codex" : (a ? a.charAt(0).toUpperCase() + a.slice(1) : "");
+  if (!m) return agentName;
+  const cleanModel = m
+    .replace(/^claude-/i, "")
+    .replace(/-codex$/i, "")
+    .replace(/(\\d)-(\\d)/g, "$1.$2")
+    .replace(/^gpt-/i, "GPT-")
+    .replace(/-(xhigh|high|medium|low)$/i, (_, lvl) => " (" + lvl.charAt(0).toUpperCase() + lvl.slice(1) + ")")
+    .replace(/-/g, " ")
+    .replace(/(^|\\s)([a-z])/g, (_, sp, ch) => sp + ch.toUpperCase());
+  return agentName ? (agentName + " · " + cleanModel) : cleanModel;
 }
 function categoryStyle(cat) {
   switch (cat) {
@@ -2297,6 +2504,20 @@ function renderTimeline() {
   const root = document.getElementById("timelineRoot");
   const total = PAYLOAD ? PAYLOAD.total_count : 0;
   document.getElementById("summaryBadge").textContent = total + " shipped";
+  const ltChip = document.getElementById("leadTimeChip");
+  const lts = PAYLOAD && PAYLOAD.lead_time_summary;
+  if (ltChip && lts && (lts.p50_ms !== null || lts.waiting_count > 0)) {
+    const bandCls = lts.health_band === "elite" ? "live" : lts.health_band === "healthy" ? "accent" : lts.health_band === "moderate" ? "warn" : lts.health_band === "slow" ? "err" : "muted";
+    const parts = [];
+    if (lts.p50_ms !== null) parts.push("Lead Time p50: " + fmtLeadDur(lts.p50_ms));
+    if (lts.waiting_count > 0) parts.push(lts.waiting_count + " waiting");
+    ltChip.className = "pill " + bandCls;
+    ltChip.textContent = parts.join(" · ") + " →";
+    ltChip.href = STATE.app && STATE.app !== "all" ? ("/metrics?app=" + encodeURIComponent(STATE.app)) : "/metrics";
+    ltChip.style.display = "inline-flex";
+  } else if (ltChip) {
+    ltChip.style.display = "none";
+  }
   document.getElementById("countStatus").textContent = "Showing " + ENTRIES.length + " of " + total;
   document.getElementById("loadMoreWrap").style.display = NEXT_CURSOR ? "flex" : "none";
 
@@ -2358,6 +2579,7 @@ function renderTimeline() {
 
       const hasBefore = (e.before_media || []).length > 0;
       const hasAfter = (e.after_media || []).length > 0;
+      const builderLbl = fmtBuilder(e.builder_agent, e.builder_model);
       html += '<article class="entry-card" id="' + esc(e.chat_id) + '">';
       html += '<div class="entry-top">' +
         '<span class="pill muted">' + esc(formatAppName(e.app)) + '</span>' +
@@ -2365,6 +2587,7 @@ function renderTimeline() {
         (e.area ? '<span class="pill purple">' + esc(e.area) + '</span>' : '') +
         (e.grade === "verified" ? '<span class="pill live">Verified</span>' : e.grade === "partial" ? '<span class="pill warn">Partial</span>' : '') +
         (e.platform ? '<span class="pill muted">' + esc(e.platform) + '</span>' : '') +
+        (builderLbl ? '<span class="pill muted" title="Built by ' + esc(builderLbl) + '">Built by ' + esc(builderLbl) + '</span>' : '') +
         '<span class="entry-date">' + esc(fmtDate(e.shipped_at)) + '</span></div>';
       html += '<h3 class="entry-headline">' + esc(e.headline) + '</h3>';
       if (e.summary) html += '<p class="entry-summary">' + esc(e.summary) + '</p>';
@@ -2384,12 +2607,14 @@ function renderTimeline() {
       html += '<div class="compact-list">';
       for (const e of g.compact) {
         const [catCls, catLabel] = categoryStyle(e.category);
+        const builderLbl = fmtBuilder(e.builder_agent, e.builder_model);
         html += '<div class="compact-row" id="' + esc(e.chat_id) + '">' +
           '<span class="pill muted">' + esc(formatAppName(e.app)) + '</span>' +
           '<span class="pill ' + catCls + '">' + esc(catLabel) + '</span>' +
           (e.area ? '<span class="pill purple">' + esc(e.area) + '</span>' : '') +
           '<span class="compact-headline">' + esc(e.headline) + '</span>' +
           (e.summary ? '<span class="compact-summary">' + esc(e.summary) + '</span>' : '') +
+          (builderLbl ? '<span class="pill muted" title="Built by ' + esc(builderLbl) + '">' + esc(builderLbl) + '</span>' : '') +
           '<span class="compact-links">' + renderFooterLinks(e) + '</span>' +
           '</div>';
       }

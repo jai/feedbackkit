@@ -1,4 +1,4 @@
-import { buildAutoChangelogUpsert, normalizeArea } from "./changelog.ts";
+import { buildAutoChangelogUpsert, normalizeArea, normalizeBuilderAgent, normalizeBuilderModel } from "./changelog.ts";
 import type { Chat, ChatMessage } from "./chat.ts";
 import { parseShipped, type Shipped } from "./shipped.ts";
 
@@ -1089,6 +1089,31 @@ export function parseAgentArea(body: unknown): string | undefined | null {
   return normalizeArea(area);
 }
 
+/**
+ * Optional builder attribution (`builder_agent` / `builder_model`) from the runner (`POST /runner/agent`).
+ * Returns `null` when a supplied value is non-string or exceeds length bounds.
+ */
+export function parseAgentBuilder(body: unknown): { agent?: string; model?: string } | null {
+  const { builder_agent: rawAgent, builder_model: rawModel } = (body ?? {}) as Record<string, unknown>;
+  let agent: string | undefined;
+  let model: string | undefined;
+  if (rawAgent !== undefined && rawAgent !== null && rawAgent !== "") {
+    const parsed = normalizeBuilderAgent(rawAgent);
+    if (!parsed) {
+      return null;
+    }
+    agent = parsed;
+  }
+  if (rawModel !== undefined && rawModel !== null && rawModel !== "") {
+    const parsed = normalizeBuilderModel(rawModel);
+    if (!parsed) {
+      return null;
+    }
+    model = parsed;
+  }
+  return { ...(agent ? { agent } : {}), ...(model ? { model } : {}) };
+}
+
 /** The runner's look at the agent: its messages so far, whether it is working, and where it runs. */
 export function parseAgentSide(body: unknown, now: number): AgentSide | null {
   const { messages, isWorking, activity, thread, shipped, ended, asks } = (body ?? {}) as Record<string, unknown>;
@@ -1175,14 +1200,19 @@ export async function messageImage(
   return { bytes: Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0)), mediaType: image.media_type };
 }
 
-/** A chat's title, area, and agent side as it stands, before the runner replaces the side. */
+/** A chat's title, area, creation time, and agent side as it stands, before the runner replaces the side. */
 export async function chatSide(
   store: FeedbackStore,
   chat: string,
-): Promise<{ title: string; area: string | null; agent: AgentSide | null } | null> {
+): Promise<{ title: string; area: string | null; createdAt: number; agent: AgentSide | null } | null> {
   const row = await chatRow(store, chat);
   return row
-    ? { title: row.title, area: row.area ?? null, agent: row.agent ? (JSON.parse(row.agent) as AgentSide) : null }
+    ? {
+        title: row.title,
+        area: row.area ?? null,
+        createdAt: Number(row.created_at) || 0,
+        agent: row.agent ? (JSON.parse(row.agent) as AgentSide) : null,
+      }
     : null;
 }
 
@@ -1224,6 +1254,7 @@ export async function runnerAgent(
   agent: AgentSide,
   title?: string,
   area?: string,
+  builder?: { agent?: string; model?: string },
 ): Promise<404 | 200> {
   const before = await chatSide(store, chat);
   if (!before) {
@@ -1292,6 +1323,9 @@ export async function runnerAgent(
         chatTitle: nextTitle,
         commits: agent.shipped.commits,
         area: nextArea,
+        openedAt: before.createdAt || null,
+        builderAgent: builder?.agent ?? null,
+        builderModel: builder?.model ?? null,
         now: agent.updatedAt,
       }),
     );

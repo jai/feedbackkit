@@ -80,6 +80,9 @@ func resolveShipped(specs []string) (json.RawMessage, error) {
 				Committer struct {
 					Date string `json:"date"`
 				} `json:"committer"`
+				Author struct {
+					Date string `json:"date"`
+				} `json:"author"`
 			} `json:"commit"`
 		}
 		if err := json.Unmarshal(raw, &c); err != nil || c.SHA == "" {
@@ -87,9 +90,12 @@ func resolveShipped(specs []string) (json.RawMessage, error) {
 		}
 		title, _, _ := strings.Cut(c.Commit.Message, "\n")
 		commit := shippedCommit{SHA: c.SHA, Title: truncate(title, 300), URL: c.HTMLURL}
-		if c.Commit.Committer.Date != "" {
-			at := c.Commit.Committer.Date
-			commit.At = &at
+		commitDate := strings.TrimSpace(c.Commit.Committer.Date)
+		if commitDate == "" {
+			commitDate = strings.TrimSpace(c.Commit.Author.Date)
+		}
+		if commitDate != "" {
+			commit.At = &commitDate
 		}
 		if tag != "" {
 			raw, err := ghAPI(repo, "repos/"+repo+"/releases/tags/"+tag)

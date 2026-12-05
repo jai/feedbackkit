@@ -22,7 +22,78 @@ var (
 	commitScopeRe      = regexp.MustCompile(`^[a-z]+\(([^)]+)\)!?:`)
 	releaseComponentRe = regexp.MustCompile(`^([a-z][a-z0-9-]*)-v\d`)
 	unprefixedTagRe    = regexp.MustCompile(`^v\d`)
+	commitURLRepoRe    = regexp.MustCompile(`^https://github\.com/([\w.-]+/[\w.-]+)/commit/`)
 )
+
+// repoFromCommitURL extracts `owner/repo` from a GitHub commit URL, falling back to fallbackRepo.
+// Ensures cross-repo commits (e.g. a shared kit commit filed under an app's feedback chat) resolve
+// against releases in the repository where the commit actually lives.
+func repoFromCommitURL(commitURL, fallbackRepo string) string {
+	if m := commitURLRepoRe.FindStringSubmatch(strings.TrimSpace(commitURL)); m != nil {
+		return m[1]
+	}
+	return fallbackRepo
+}
+
+func fetchCommitDate(repo, sha string, cache map[string]string) string {
+	key := repo + "|" + sha
+	if known, ok := cache[key]; ok {
+		return known
+	}
+	raw, err := ghAPI(repo, "repos/"+repo+"/commits/"+sha)
+	if err != nil {
+		cache[key] = ""
+		return ""
+	}
+	var payload struct {
+		Commit struct {
+			Committer struct {
+				Date string `json:"date"`
+			} `json:"committer"`
+			Author struct {
+				Date string `json:"date"`
+			} `json:"author"`
+		} `json:"commit"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		cache[key] = ""
+		return ""
+	}
+	dt := strings.TrimSpace(payload.Commit.Committer.Date)
+	if dt == "" {
+		dt = strings.TrimSpace(payload.Commit.Author.Date)
+	}
+	cache[key] = dt
+	return dt
+}
+
+func findReleaseByTag(repo, tag string, releases []ghRelease, tagCache map[string]*ghRelease) *ghRelease {
+	for i := range releases {
+		if releases[i].TagName == tag {
+			rel := releases[i]
+			return &rel
+		}
+	}
+	key := repo + "|" + tag
+	if known, ok := tagCache[key]; ok {
+		return known
+	}
+	raw, err := ghAPI(repo, "repos/"+repo+"/releases/tags/"+tag)
+	if err != nil {
+		tagCache[key] = nil
+		return nil
+	}
+	var r ghRelease
+	if err := json.Unmarshal(raw, &r); err != nil || r.TagName == "" {
+		tagCache[key] = nil
+		return nil
+	}
+	if r.Name == "" {
+		r.Name = r.TagName
+	}
+	tagCache[key] = &r
+	return &r
+}
 
 type ghRelease struct {
 	TagName     string `json:"tag_name"`
@@ -362,13 +433,15 @@ type syncReleasesSummary struct {
 
 // syncReleases queries `GET /runner/changelog/unreleased`, matches unreleased commits against GitHub Releases using
 // component-aware `firstRelease()`, and promotes both `chats.agent.shipped` (via `POST /runner/agent`, which also
-// auto-updates `changelog_entries`) and any local `<stateDir>/chats/<id>.json` cache.
-func syncReleases(ctx context.Context, cfg config.Config, dryRun bool) (syncReleasesSummary, error) {
+// auto-updates `changelog_entries` with exact `merged_at` / `released_at` timestamps) and any local
+// `<stateDir>/chats/<id>.json` cache. With backfill=true, also backfills missing commit dates, historical
+// `release.published_at` timestamps, and local builder attribution from `run.json`.
+func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool) (syncReleasesSummary, error) {
 	if cfg.WorkerURL == "" || cfg.RunnerToken == "" {
 		return syncReleasesSummary{}, errors.New("FEEDBACKKIT_URL and FEEDBACKKIT_RUNNER_TOKEN are required")
 	}
 	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
-	items, err := wc.ListUnreleasedChangelog(ctx)
+	items, err := wc.ListUnreleasedChangelog(ctx, backfill)
 	if err != nil {
 		return syncReleasesSummary{}, err
 	}
@@ -381,54 +454,84 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun bool) (syncRele
 	releasesByRepo := map[string][]ghRelease{}
 	compareCache := map[string]bool{}
 	fileCache := map[string][]string{}
+	commitDateCache := map[string]string{}
+	tagCache := map[string]*ghRelease{}
+
+	loadReleases := func(repo string) ([]ghRelease, bool) {
+		releases, loaded := releasesByRepo[repo]
+		if !loaded {
+			fetched, err := fetchRepoReleases(repo)
+			if err != nil {
+				log.Printf("sync-releases %s: %v", repo, err)
+				out.Errors++
+				releasesByRepo[repo] = nil
+				return nil, false
+			}
+			releases = fetched
+			releasesByRepo[repo] = releases
+		}
+		return releases, true
+	}
 
 	for _, item := range items {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
-		}
-		releases, loaded := releasesByRepo[item.Repo]
-		if !loaded {
-			fetched, err := fetchRepoReleases(item.Repo)
-			if err != nil {
-				log.Printf("sync-releases %s: %v", item.Repo, err)
-				out.Errors++
-				releasesByRepo[item.Repo] = nil
-				continue
-			}
-			releases = fetched
-			releasesByRepo[item.Repo] = releases
-		}
-		if len(releases) == 0 {
-			continue
 		}
 
 		changed := false
 		commits := make([]worker.UnreleasedCommit, len(item.Agent.Shipped.Commits))
 		copy(commits, item.Agent.Shipped.Commits)
 		for i := range commits {
-			if commits[i].Release != nil {
+			commitRepo := repoFromCommitURL(commits[i].URL, item.Repo)
+			if commitRepo == "" {
 				continue
 			}
-			found := findFirstReleaseForCommit(item.Repo, releases, commits[i], compareCache, fileCache)
-			if found == nil {
+			if commits[i].At == nil || strings.TrimSpace(*commits[i].At) == "" {
+				if dt := fetchCommitDate(commitRepo, commits[i].SHA, commitDateCache); dt != "" {
+					commits[i].At = &dt
+					changed = true
+				}
+			}
+
+			releases, ok := loadReleases(commitRepo)
+			if !ok {
 				continue
 			}
-			var pub *string
-			if strings.TrimSpace(found.PublishedAt) != "" {
-				s := strings.TrimSpace(found.PublishedAt)
-				pub = &s
+
+			if commits[i].Release == nil {
+				if len(releases) == 0 {
+					continue
+				}
+				found := findFirstReleaseForCommit(commitRepo, releases, commits[i], compareCache, fileCache)
+				if found == nil {
+					continue
+				}
+				var pub *string
+				if strings.TrimSpace(found.PublishedAt) != "" {
+					s := strings.TrimSpace(found.PublishedAt)
+					pub = &s
+				}
+				commits[i].Release = &worker.UnreleasedRelease{
+					Tag:         found.TagName,
+					Name:        found.Name,
+					URL:         found.HTMLURL,
+					Prerelease:  found.Prerelease,
+					PublishedAt: pub,
+				}
+				changed = true
+			} else if backfill && (commits[i].Release.PublishedAt == nil || strings.TrimSpace(*commits[i].Release.PublishedAt) == "") {
+				if found := findReleaseByTag(commitRepo, commits[i].Release.Tag, releases, tagCache); found != nil && strings.TrimSpace(found.PublishedAt) != "" {
+					s := strings.TrimSpace(found.PublishedAt)
+					relCopy := *commits[i].Release
+					relCopy.PublishedAt = &s
+					commits[i].Release = &relCopy
+					changed = true
+				}
 			}
-			commits[i].Release = &worker.UnreleasedRelease{
-				Tag:         found.TagName,
-				Name:        found.Name,
-				URL:         found.HTMLURL,
-				Prerelease:  found.Prerelease,
-				PublishedAt: pub,
-			}
-			changed = true
 		}
 
-		// Also backfill changelog_entries when all commits already had releases on chats.agent but changelog_entries had none.
+		// Also backfill changelog_entries when commits already had releases on chats.agent but changelog_entries lacked
+		// release_tag, merged_at, released_at, or local builder attribution.
 		allReleased := len(commits) > 0
 		for _, c := range commits {
 			if c.Release == nil {
@@ -436,7 +539,17 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun bool) (syncRele
 				break
 			}
 		}
-		needsBackfill := allReleased && item.EntryReleaseTag == nil
+		var builderAgent, builderModel string
+		if item.EntryBuilderAgent == nil || strings.TrimSpace(*item.EntryBuilderAgent) == "" {
+			if run, ok := findLatestRunForChat(cfg.RunsDir, item.ChatID); ok {
+				builderAgent = strings.TrimSpace(run.Agent)
+				builderModel = strings.TrimSpace(run.Model)
+			}
+		}
+		invertedMilestones := item.EntryReleasedAt != nil && item.EntryMergedAt != nil && *item.EntryReleasedAt < *item.EntryMergedAt-5*60*1000
+		needsBackfill := (allReleased && (item.EntryReleaseTag == nil || item.EntryReleasedAt == nil)) ||
+			item.EntryMergedAt == nil ||
+			(backfill && (invertedMilestones || builderAgent != ""))
 		if !changed && !needsBackfill {
 			continue
 		}
@@ -471,17 +584,19 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun bool) (syncRele
 			area = *item.Area
 		}
 		if err := wc.PostAgent(ctx, worker.AgentSidePayload{
-			App:       item.App,
-			Login:     item.Login,
-			Chat:      item.ChatID,
-			Messages:  msgs,
-			IsWorking: item.Agent.IsWorking,
-			Activity:  item.Agent.Activity,
-			Thread:    item.Agent.Thread,
-			Shipped:   rawShipped,
-			Asks:      item.Agent.Asks,
-			Ended:     item.Agent.Ended,
-			Area:      area,
+			App:          item.App,
+			Login:        item.Login,
+			Chat:         item.ChatID,
+			Messages:     msgs,
+			IsWorking:    item.Agent.IsWorking,
+			Activity:     item.Agent.Activity,
+			Thread:       item.Agent.Thread,
+			Shipped:      rawShipped,
+			Asks:         item.Agent.Asks,
+			Ended:        item.Agent.Ended,
+			Area:         area,
+			BuilderAgent: builderAgent,
+			BuilderModel: builderModel,
 		}); err != nil {
 			log.Printf("sync-releases post %s: %v", item.ChatID, err)
 			out.Errors++
@@ -503,9 +618,10 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun bool) (syncRele
 func cmdSyncReleases(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("sync-releases", flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "report release promotions without writing to the Worker")
+	backfill := fs.Bool("backfill", false, "backfill historical commit dates, release published_at timestamps, and builder attribution")
 	_ = fs.Parse(args)
 
-	res, err := syncReleases(ctx, cfg, *dryRun)
+	res, err := syncReleases(ctx, cfg, *dryRun, *backfill)
 	if err != nil {
 		return err
 	}

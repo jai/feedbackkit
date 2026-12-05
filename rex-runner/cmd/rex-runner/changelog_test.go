@@ -177,8 +177,83 @@ func TestReplySupportsAreaAndAfterMedia(t *testing.T) {
 	}
 }
 
-func TestBuilderRulesIncludeVisualProofHandback(t *testing.T) {
-	if !strings.Contains(builderRules, "--media") || !strings.Contains(builderRules, "Visual proof") {
-		t.Fatalf("builderRules missing visual proof handback guidance: %q", builderRules)
+func TestBuilderRulesIncludeEndOfBuildChangelogAndVisualProofHandback(t *testing.T) {
+	for _, want := range []string{
+		"--changelog-title",
+		"--changelog-summary",
+		"--area",
+		"--category",
+		"--media",
+		"Visual proof",
+		"run.json",
+		"Do not call `rex-runner reply`",
+	} {
+		if !strings.Contains(builderRules, want) {
+			t.Fatalf("builderRules missing %q: %q", want, builderRules)
+		}
+	}
+}
+
+func TestBaseFeedbackChatIDAndSuffixedReportAttribution(t *testing.T) {
+	if got := baseFeedbackChatID("fb_0123456789abcdef"); got != "fb_0123456789abcdef" {
+		t.Fatalf("exact id: got %q", got)
+	}
+	if got := baseFeedbackChatID("fb_0123456789abcdef_metrics"); got != "fb_0123456789abcdef" {
+		t.Fatalf("suffixed id: got %q", got)
+	}
+	if got := baseFeedbackChatID("not-a-chat"); got != "" {
+		t.Fatalf("invalid id: got %q", got)
+	}
+
+	var entryBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/runner/changelog/entry" {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &entryBody)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	runID := "fb_0123456789abcdef_metrics"
+	runDir := filepath.Join(dir, "runs", runID)
+	if err := state.Save(state.RunManifest{
+		ChatID: runID,
+		App:    "notes",
+		Repo:   "acme/notes",
+		Dir:    runDir,
+		Agent:  "codex",
+		Model:  "gpt-5-codex",
+		Status: state.StatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		StateDir:    filepath.Join(dir, "state"),
+		RunsDir:     filepath.Join(dir, "runs"),
+		WorkerURL:   srv.URL,
+		RunnerToken: "tok",
+	}
+	err := cmdReport(context.Background(), cfg, []string{
+		"--chat", runID,
+		"--status", "done",
+		"--summary", "Added pipeline metrics dashboard",
+		"--category", "feature",
+		"--area", "Metrics",
+		"--changelog-title", "Add Lead Time for Changes metrics view",
+		"--changelog-summary", "Tracks merged-to-released lead time per app and release train.",
+		"--grade", "verified",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entryBody["chat_id"] != "fb_0123456789abcdef" {
+		t.Fatalf("expected base chat_id for suffixed run, got %+v", entryBody["chat_id"])
+	}
+	if entryBody["builder_agent"] != "codex" || entryBody["builder_model"] != "gpt-5-codex" {
+		t.Fatalf("expected builder attribution from run.json, got %+v", entryBody)
 	}
 }
