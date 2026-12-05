@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Session is one entry from `rex ls --json`.
@@ -33,11 +34,36 @@ type CreatedWindow struct {
 
 // ProgramStatusEvent represents a Rex OSC 7501 `program_status_changed` event.
 type ProgramStatusEvent struct {
-	BlockID string
-	State   string // idle | working | done | blocked | error | clear
-	Kind    string // permission | question | auth
-	App     string
-	Msg     string
+	BlockID   string
+	State     string // idle | working | done | blocked | error | clear
+	Kind      string // permission | question | auth
+	App       string
+	Title     string
+	Msg       string
+	UpdatedAt time.Time
+}
+
+// ProgramStatusRecord is one OSC 7501 record returned by `rex block call program_status`.
+type ProgramStatusRecord struct {
+	ID           string    `json:"id,omitempty"`
+	State        string    `json:"state"`
+	Kind         string    `json:"kind,omitempty"`
+	App          string    `json:"app,omitempty"`
+	EffectiveApp string    `json:"effective_app,omitempty"`
+	Title        string    `json:"title,omitempty"`
+	Msg          string    `json:"msg,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// BlockExitInfo describes how a terminal block's child process exited.
+type BlockExitInfo struct {
+	ExitCode int    `json:"exit_code"`
+	Error    string `json:"error,omitempty"`
+}
+
+// BlockProcessInfo is returned by `rex block call process`.
+type BlockProcessInfo struct {
+	LastExit *BlockExitInfo `json:"last_exit"`
 }
 
 // ExecFunc abstracts command execution for deterministic tests.
@@ -227,6 +253,58 @@ func (c *Client) Capture(ctx context.Context, sessionID, blockID string) (string
 	return string(out), nil
 }
 
+// ProgramStatus queries a terminal block's current OSC 7501 records via `rex block call program_status`.
+func (c *Client) ProgramStatus(ctx context.Context, sessionID, blockID string) ([]ProgramStatusRecord, error) {
+	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "program_status")
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Records []ProgramStatusRecord `json:"records"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, fmt.Errorf("parse rex program_status: %w", err)
+	}
+	return resp.Records, nil
+}
+
+// BlockTitle queries a terminal block's OSC title via `rex block call title`.
+func (c *Client) BlockTitle(ctx context.Context, sessionID, blockID string) (string, error) {
+	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "title")
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return "", fmt.Errorf("parse rex title: %w", err)
+	}
+	return resp.Title, nil
+}
+
+// BlockProcess queries a terminal block's child exit status via `rex block call process`.
+func (c *Client) BlockProcess(ctx context.Context, sessionID, blockID string) (*BlockProcessInfo, error) {
+	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "process")
+	if err != nil {
+		return nil, err
+	}
+	var resp BlockProcessInfo
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, fmt.Errorf("parse rex process: %w", err)
+	}
+	return &resp, nil
+}
+
+// IsBlockNotFound reports whether a Rex CLI error indicates the target block or window no longer exists.
+func IsBlockNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "not found") || strings.Contains(lower, "no such block")
+}
+
 // dialogMarkers are footer hints a terminal program prints while a dialog or menu holds the keyboard. Text typed
 // then goes to the dialog, not to the prompt.
 var dialogMarkers = []string{"esc not now", "enter to confirm", "esc to cancel", "enter to select"}
@@ -261,10 +339,12 @@ func ParseProgramStatusEvent(line []byte) (*ProgramStatusEvent, bool) {
 				Name    string `json:"name"`
 				Payload struct {
 					Record struct {
-						State string `json:"state"`
-						Kind  string `json:"kind"`
-						App   string `json:"app"`
-						Msg   string `json:"msg"`
+						State     string `json:"state"`
+						Kind      string `json:"kind"`
+						App       string `json:"app"`
+						Title     string `json:"title"`
+						Msg       string `json:"msg"`
+						UpdatedAt string `json:"updated_at"`
 					} `json:"record"`
 				} `json:"payload"`
 			} `json:"payload"`
@@ -277,12 +357,21 @@ func ParseProgramStatusEvent(line []byte) (*ProgramStatusEvent, bool) {
 	if ev.Type != "block_event" || ev.Payload.Name != "program_status_changed" {
 		return nil, false
 	}
+	rec := ev.Payload.Payload.Record
+	var updatedAt time.Time
+	if rec.UpdatedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, rec.UpdatedAt); err == nil {
+			updatedAt = parsed
+		}
+	}
 	return &ProgramStatusEvent{
-		BlockID: ev.Payload.BlockID,
-		State:   ev.Payload.Payload.Record.State,
-		Kind:    ev.Payload.Payload.Record.Kind,
-		App:     ev.Payload.Payload.Record.App,
-		Msg:     ev.Payload.Payload.Record.Msg,
+		BlockID:   ev.Payload.BlockID,
+		State:     rec.State,
+		Kind:      rec.Kind,
+		App:       rec.App,
+		Title:     rec.Title,
+		Msg:       rec.Msg,
+		UpdatedAt: updatedAt,
 	}, true
 }
 

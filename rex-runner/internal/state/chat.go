@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -30,12 +31,38 @@ type ChatRecord struct {
 	Shipped json.RawMessage `json:"shipped,omitempty"`
 	// Asks is whether the last reply asked the sender a question (`reply --ask`); each reply sets it anew, and a message
 	// of the sender's clears it.
-	Asks      bool      `json:"asks,omitempty"`
+	Asks bool `json:"asks,omitempty"`
+	// Working and Activity track the last live status pushed to the Worker so poll loops skip no-op updates.
+	Working   bool      `json:"working,omitempty"`
+	Activity  string    `json:"activity,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func chatPath(stateDir, chatID string) string {
 	return filepath.Join(stateDir, "chats", chatID+".json")
+}
+
+func chatLockPath(stateDir, chatID string) string {
+	return filepath.Join(stateDir, "chats", chatID+".lock")
+}
+
+// WithChatLock acquires an exclusive advisory lock for one chat across concurrent
+// goroutines and CLI processes. Not re-entrant.
+func WithChatLock(stateDir, chatID string, fn func() error) error {
+	lockPath := chatLockPath(stateDir, chatID)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("flock chat %s: %w", chatID, err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return fn()
 }
 
 // LoadChat reads `<stateDir>/chats/<chatID>.json`.

@@ -34,6 +34,10 @@ const builderRules = "\n\nStanding rules from rex-runner:\n" +
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
 const transcriptGrace = 2 * time.Minute
 
+// builderIdleGrace is how long an active builder may report OSC 7501 idle/done without
+// calling `rex-runner report` before it is flagged as stale.
+const builderIdleGrace = 2 * time.Minute
+
 // transcriptExists reports whether a Claude session wrote its transcript under any ~/.claude* config dir.
 // A variable so tests can stub it.
 var transcriptExists = func(sessionID string) bool {
@@ -65,6 +69,50 @@ func stuckReason(m state.RunManifest, screen string, now time.Time) string {
 	return ""
 }
 
+// builderExitedScreenReason checks the last few screen lines for unambiguous process-exit banners.
+func builderExitedScreenReason(screen string) string {
+	var tail []string
+	lines := strings.Split(screen, "\n")
+	for i := len(lines) - 1; i >= 0 && len(tail) < 5; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			tail = append(tail, strings.ToLower(line))
+		}
+	}
+	for _, line := range tail {
+		for _, m := range exitedMarkers {
+			if strings.Contains(line, m) {
+				return "the builder process exited without reporting"
+			}
+		}
+	}
+	return ""
+}
+
+// builderStatusStallReason inspects an active builder's OSC 7501 status record for blocked,
+// error, or prolonged idle/done states without a `rex-runner report`.
+// Returns (stableReason, inboxStatus, liveActivity).
+func builderStatusStallReason(m state.RunManifest, ps *rex.ProgramStatusRecord, now time.Time) (string, string, string) {
+	if ps == nil {
+		return "", "", ""
+	}
+	switch ps.State {
+	case "blocked":
+		act := builderBlockedActivity(ps.Kind)
+		if ps.Kind != "" {
+			return fmt.Sprintf("the builder is waiting for %s", ps.Kind), "stuck", act
+		}
+		return "the builder is waiting for input", "stuck", act
+	case "error":
+		return "the builder reported an error without filing a report", "stale", ActivityBuilderStalled
+	case "idle", "done":
+		if !ps.UpdatedAt.IsZero() && now.Sub(ps.UpdatedAt) >= builderIdleGrace &&
+			(m.CreatedAt.IsZero() || now.Sub(m.CreatedAt) >= builderIdleGrace) {
+			return fmt.Sprintf("the builder went %s without reporting", ps.State), "stale", ActivityBuilderStalled
+		}
+	}
+	return "", "", ""
+}
+
 // screenTail is the last few non-empty lines of a pane, on one line, for an inbox event.
 func screenTail(screen string, lines int) string {
 	var tail []string
@@ -77,17 +125,85 @@ func screenTail(screen string, lines int) string {
 	return strings.Join(tail, " | ")
 }
 
-// checkBuilder reads one active builder's pane and files a builder_blocked event the first time it is stuck.
-// The run stays active; the note is cleared once the pane looks fine, so a later stall is reported again.
+// checkBuilder inspects one active builder's pane, process, and OSC 7501 status.
+// It syncs live builder stage changes to the Worker (no-op when unchanged) and files
+// a builder_blocked event the first time a builder is stuck, idle without reporting,
+// exited, or missing its tab.
 func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m state.RunManifest, now time.Time) (string, error) {
 	if m.Status != state.StatusActive || m.RexSessionID == "" || m.RexBlockID == "" {
 		return "", nil
 	}
-	screen, err := rc.Capture(ctx, m.RexSessionID, m.RexBlockID)
+
+	var (
+		reason      string
+		inboxStatus = "stuck"
+		stuckAct    = ActivityBuilderWaiting
+		screen      string
+	)
+
+	captured, err := rc.Capture(ctx, m.RexSessionID, m.RexBlockID)
 	if err != nil {
-		return "", nil // pane gone: the reaper's business
+		if !rex.IsBlockNotFound(err) {
+			return "", nil // transient Rex error; retry next tick
+		}
+		reason = "the builder tab closed without reporting"
+		inboxStatus = "stale"
+		stuckAct = ActivityBuilderStalled
+	} else {
+		screen = captured
+		var ps *rex.ProgramStatusRecord
+		if proc, procErr := rc.BlockProcess(ctx, m.RexSessionID, m.RexBlockID); procErr == nil && proc != nil && proc.LastExit != nil {
+			reason = fmt.Sprintf("the builder process exited (code %d) without reporting", proc.LastExit.ExitCode)
+			inboxStatus = "stale"
+			stuckAct = ActivityBuilderStalled
+		}
+		if reason == "" {
+			if recs, psErr := rc.ProgramStatus(ctx, m.RexSessionID, m.RexBlockID); psErr == nil {
+				ps = primaryStatusRecord(recs)
+			}
+			if r := stuckReason(m, screen, now); r != "" {
+				reason = r
+				inboxStatus = "stuck"
+				stuckAct = ActivityBuilderWaiting
+			} else if r := builderExitedScreenReason(screen); r != "" {
+				reason = r
+				inboxStatus = "stale"
+				stuckAct = ActivityBuilderStalled
+			} else if r, st, act := builderStatusStallReason(m, ps, now); r != "" {
+				reason = r
+				inboxStatus = st
+				stuckAct = act
+			}
+		}
+
+		// Healthy builder: clear any previous stuck note and sync live stage if it changed.
+		if reason == "" {
+			if m.StuckReason != "" {
+				if fresh, loadErr := state.Load(m.Dir); loadErr == nil && fresh.Status == state.StatusActive {
+					fresh.StuckReason = ""
+					_ = state.Save(fresh)
+					m = fresh
+				}
+			}
+			blockTitle := ""
+			if ps == nil || (cleanBuilderLabel(ps.Title) == "" && cleanBuilderLabel(ps.Msg) == "") {
+				if t, titleErr := rc.BlockTitle(ctx, m.RexSessionID, m.RexBlockID); titleErr == nil {
+					blockTitle = t
+				}
+			}
+			if act, specific := deriveBuilderActivity(m, ps, blockTitle); act != "" {
+				opts := []activityOption{onlyIfWorking()}
+				if !specific {
+					opts = append(opts, preserveCustomActivity())
+				}
+				if _, actErr := setChatActivity(ctx, cfg, m.ChatID, true, act, opts...); actErr != nil {
+					log.Printf("builder activity sync %s: %v", m.ChatID, actErr)
+				}
+			}
+			return "", nil
+		}
 	}
-	reason := stuckReason(m, screen, now)
+
 	if reason == m.StuckReason {
 		return reason, nil
 	}
@@ -98,19 +214,24 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 	}
 	m = fresh
 	m.StuckReason = reason
+	m.Stage = stuckAct
 	if err := state.Save(m); err != nil {
 		return reason, err
 	}
-	if reason == "" {
-		return "", nil
+	if _, actErr := setChatActivity(ctx, cfg, m.ChatID, true, stuckAct, onlyIfWorking()); actErr != nil {
+		log.Printf("builder stale activity %s: %v", m.ChatID, actErr)
+	}
+	summary := fmt.Sprintf("rex-runner check, not the builder: %s. It is marked active but is not working.", reason)
+	if tail := screenTail(screen, 10); tail != "" {
+		summary += " Screen: " + tail
 	}
 	_, err = inbox.New(cfg.StateDir).Append(inbox.Event{
 		Kind:      "builder_blocked",
 		ChatID:    m.ChatID,
 		App:       m.App,
 		Repo:      m.Repo,
-		Status:    "stuck",
-		Summary:   fmt.Sprintf("rex-runner check, not the builder: %s. It is marked active but is not working. Screen: %s", reason, screenTail(screen, 10)),
+		Status:    inboxStatus,
+		Summary:   summary,
 		RunDir:    m.Dir,
 		RexWindow: m.RexWindowLabel,
 	})

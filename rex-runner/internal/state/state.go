@@ -41,9 +41,11 @@ type RunManifest struct {
 	RexWindowLabel string    `json:"rex_window_label,omitempty"`
 	RexBlockID     string    `json:"rex_block_id,omitempty"`
 	Status         RunStatus `json:"status"`
-	Summary        string    `json:"summary,omitempty"`
-	PR             string    `json:"pr,omitempty"`
-	KeptReason     string    `json:"kept_reason,omitempty"`
+	// Stage is the builder's current human-readable stage (e.g. "Builder starting", "Running tests").
+	Stage      string `json:"stage,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	PR         string `json:"pr,omitempty"`
+	KeptReason string `json:"kept_reason,omitempty"`
 	// StuckReason is why the runner last found this active builder not working; empty when it looked fine.
 	StuckReason string    `json:"stuck_reason,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`

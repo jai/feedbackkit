@@ -291,82 +291,98 @@ type replyInput struct {
 
 // postReply records the reply on the chat's record and posts the chat's whole agent side to the Worker.
 func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
-	rec, err := state.LoadChat(cfg.StateDir, in.ChatID)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		rec = state.ChatRecord{ChatID: in.ChatID}
-	}
-	if in.App != "" {
-		rec.App = in.App
-	}
-	if in.Login != "" {
-		rec.Login = in.Login
-	}
-	if rec.App == "" || rec.Login == "" {
-		return errors.New("chat app/login unknown; pass --app and --login")
-	}
-	if strings.TrimSpace(in.Text) != "" {
-		now := time.Now().UTC()
-		rec.Messages = append(rec.Messages, state.ChatReply{
-			ID:   fmt.Sprintf("rex-%d", now.UnixNano()),
-			Text: strings.TrimSpace(in.Text),
-			At:   now.Format(time.RFC3339),
-		})
-	}
-	if len(in.Ships) > 0 {
-		landed, err := resolveShipped(in.Ships)
-		if err != nil {
-			return err
-		}
-		rec.Shipped = landed
-	}
-	// The latest reply says whether a question is open.
-	rec.Asks = in.Ask
-	normalizedTitle := normalizeTitle(in.Title, 140)
-	if normalizedTitle != "" {
-		rec.Title = normalizedTitle
-	}
-	normalizedArea := normalizeTitle(in.Area, 40)
-	if normalizedArea != "" {
-		rec.Area = normalizedArea
-	}
-	if err := state.SaveChat(cfg.StateDir, rec); err != nil {
-		return err
-	}
-	msgs := make([]worker.AgentMessage, 0, len(rec.Messages))
-	for _, m := range rec.Messages {
-		msgs = append(msgs, worker.AgentMessage{ID: m.ID, Text: m.Text, At: m.At})
-	}
-	var act *string
-	if strings.TrimSpace(in.Activity) != "" {
-		s := truncate(in.Activity, 80)
-		act = &s
-	}
-	builderAgent := strings.TrimSpace(in.BuilderAgent)
-	builderModel := strings.TrimSpace(in.BuilderModel)
-	if builderAgent == "" && builderModel == "" {
-		if run, ok := findLatestRunForChat(cfg.RunsDir, rec.ChatID); ok {
-			builderAgent = strings.TrimSpace(run.Agent)
-			builderModel = strings.TrimSpace(run.Model)
-		}
-	}
+	var (
+		rec             state.ChatRecord
+		msgCount        int
+		normalizedTitle = normalizeTitle(in.Title, 140)
+		normalizedArea  = normalizeTitle(in.Area, 40)
+		builderAgent    = strings.TrimSpace(in.BuilderAgent)
+		builderModel    = strings.TrimSpace(in.BuilderModel)
+	)
 	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
-	if err := wc.PostAgent(ctx, worker.AgentSidePayload{
-		App:          rec.App,
-		Login:        rec.Login,
-		Chat:         rec.ChatID,
-		Messages:     msgs,
-		IsWorking:    in.Working,
-		Activity:     act,
-		Thread:       nil,
-		Shipped:      rec.Shipped,
-		Asks:         rec.Asks,
-		Title:        normalizedTitle,
-		Area:         normalizedArea,
-		BuilderAgent: builderAgent,
-		BuilderModel: builderModel,
+	if err := state.WithChatLock(cfg.StateDir, in.ChatID, func() error {
+		loaded, err := state.LoadChat(cfg.StateDir, in.ChatID)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return err
+			}
+			loaded = state.ChatRecord{ChatID: in.ChatID}
+		}
+		if in.App != "" {
+			loaded.App = in.App
+		}
+		if in.Login != "" {
+			loaded.Login = in.Login
+		}
+		if loaded.App == "" || loaded.Login == "" {
+			return errors.New("chat app/login unknown; pass --app and --login")
+		}
+		if strings.TrimSpace(in.Text) != "" {
+			now := time.Now().UTC()
+			loaded.Messages = append(loaded.Messages, state.ChatReply{
+				ID:   fmt.Sprintf("rex-%d", now.UnixNano()),
+				Text: strings.TrimSpace(in.Text),
+				At:   now.Format(time.RFC3339),
+			})
+		}
+		if len(in.Ships) > 0 {
+			landed, err := resolveShipped(in.Ships)
+			if err != nil {
+				return err
+			}
+			loaded.Shipped = landed
+		}
+		// The latest reply says whether a question is open.
+		loaded.Asks = in.Ask
+		if normalizedTitle != "" {
+			loaded.Title = normalizedTitle
+		}
+		if normalizedArea != "" {
+			loaded.Area = normalizedArea
+		}
+		var act *string
+		normAct := ""
+		if in.Working {
+			if s := normalizeActivity(in.Activity); s != "" {
+				normAct = s
+				act = &s
+			}
+		}
+		loaded.Working = in.Working
+		loaded.Activity = normAct
+		if err := state.SaveChat(cfg.StateDir, loaded); err != nil {
+			return err
+		}
+		msgs := make([]worker.AgentMessage, 0, len(loaded.Messages))
+		for _, m := range loaded.Messages {
+			msgs = append(msgs, worker.AgentMessage{ID: m.ID, Text: m.Text, At: m.At})
+		}
+		if builderAgent == "" && builderModel == "" {
+			if run, ok := findLatestRunForChat(cfg.RunsDir, loaded.ChatID); ok {
+				builderAgent = strings.TrimSpace(run.Agent)
+				builderModel = strings.TrimSpace(run.Model)
+			}
+		}
+		if err := wc.PostAgent(ctx, worker.AgentSidePayload{
+			App:          loaded.App,
+			Login:        loaded.Login,
+			Chat:         loaded.ChatID,
+			Messages:     msgs,
+			IsWorking:    in.Working,
+			Activity:     act,
+			Thread:       nil,
+			Shipped:      loaded.Shipped,
+			Asks:         loaded.Asks,
+			Title:        normalizedTitle,
+			Area:         normalizedArea,
+			BuilderAgent: builderAgent,
+			BuilderModel: builderModel,
+		}); err != nil {
+			return err
+		}
+		rec = loaded
+		msgCount = len(msgs)
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -387,7 +403,7 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 			return err
 		}
 	}
-	fmt.Printf("replied to %s (%s/%s): %d message(s) working=%v asks=%v\n", rec.ChatID, rec.App, rec.Login, len(msgs), in.Working, rec.Asks)
+	fmt.Printf("replied to %s (%s/%s): %d message(s) working=%v asks=%v\n", rec.ChatID, rec.App, rec.Login, msgCount, in.Working, rec.Asks)
 	return nil
 }
 
@@ -644,6 +660,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	model := fs.String("model", defaultModel, "optional model override")
 	dir := fs.String("dir", "", "working directory (defaults to <runs-dir>/<chat>)")
 	prompt := fs.String("prompt", "", "initial task prompt for builder")
+	activity := fs.String("activity", "", "optional initial working status line (<=80 chars)")
 	dryRun := fs.Bool("dry-run", false, "write no Rex tabs; print planned spawn")
 	_ = fs.Parse(args)
 
@@ -690,6 +707,10 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if br == "" {
 		br = *chatID
 	}
+	initialStage := normalizeActivity(*activity)
+	if initialStage == "" {
+		initialStage = ActivityBuilderStarting
+	}
 	m := state.RunManifest{
 		Version:        1,
 		ChatID:         *chatID,
@@ -705,9 +726,13 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		RexWindowLabel: *chatID,
 		RexBlockID:     created.BlockID,
 		Status:         state.StatusActive,
+		Stage:          initialStage,
 	}
 	if err := state.Save(m); err != nil {
 		return err
+	}
+	if err := updateSpawnActivity(ctx, cfg, m.ChatID, *activity); err != nil {
+		log.Printf("spawn activity %s: %v", m.ChatID, err)
 	}
 	_, err = inbox.New(cfg.StateDir).Append(inbox.Event{
 		Kind:      "spawned",
@@ -741,6 +766,7 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	chatID := fs.String("chat", "", "feedback chat ID")
 	statusStr := fs.String("status", "done", "status: active | blocked | done | failed")
+	stage := fs.String("stage", "", "optional short working stage (<=80 chars) for active updates")
 	summary := fs.String("summary", "", "concise update for Fable coordinator")
 	pr := fs.String("pr", "", "optional PR URL or commit reference")
 	var media mediaFlags
@@ -772,6 +798,19 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		m.Summary = *summary
 		if *pr != "" {
 			m.PR = *pr
+		}
+		switch m.Status {
+		case state.StatusDone:
+			m.StuckReason = ""
+			m.Stage = ActivityQueuedForVerification
+		case state.StatusBlocked, state.StatusFailed:
+			m.StuckReason = ""
+			m.Stage = ActivityQueuedForCoordinator
+		case state.StatusActive:
+			m.StuckReason = ""
+			if norm := normalizeActivity(*stage); norm != "" {
+				m.Stage = norm
+			}
 		}
 		if saveErr := state.Save(m); saveErr != nil {
 			return saveErr
@@ -841,6 +880,9 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
+	if actErr := updateReportActivity(ctx, cfg, *chatID, *statusStr, *stage); actErr != nil {
+		log.Printf("report activity %s: %v", *chatID, actErr)
+	}
 	fmt.Printf("queued %s (%s) for Fable coordinator\n", ev.ID, ev.Kind)
 	return nil
 }
@@ -905,6 +947,7 @@ func drainInbox(ctx context.Context, cfg config.Config, rc *rex.Client) (int, er
 	if err := q.Ack(nextLine); err != nil {
 		return 0, err
 	}
+	updateDrainedChatActivities(ctx, cfg, events)
 	return len(events), nil
 }
 
@@ -967,6 +1010,68 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	return nil
 }
 
+// handleClaimedWork records a newly claimed chat or user reply, sets its live Worker
+// activity to "Queued for coordinator" until inbox drain delivers it, appends the inbox
+// event, and acknowledges delivery to the Worker.
+func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client, item worker.WorkItem, claimed *worker.ClaimResponse) error {
+	kind := "new_chat"
+	act := ActivityQueuedForCoordinator
+	if err := state.WithChatLock(cfg.StateDir, claimed.Chat, func() error {
+		rec, loadErr := state.LoadChat(cfg.StateDir, claimed.Chat)
+		if loadErr == nil {
+			kind = "user_reply"
+		} else {
+			rec = state.ChatRecord{
+				ChatID: claimed.Chat,
+				App:    claimed.App,
+				Login:  claimed.Login,
+				Repo:   claimed.Repo,
+				Role:   claimed.Role,
+				Title:  claimed.Title,
+			}
+		}
+		// The sender wrote: a question the agent had open is answered.
+		rec.Asks = false
+		msgs := make([]worker.AgentMessage, 0, len(rec.Messages))
+		for _, m := range rec.Messages {
+			msgs = append(msgs, worker.AgentMessage{ID: m.ID, Text: m.Text, At: m.At})
+		}
+		if err := wc.PostAgent(ctx, worker.AgentSidePayload{
+			App:       claimed.App,
+			Login:     claimed.Login,
+			Chat:      claimed.Chat,
+			Messages:  msgs,
+			IsWorking: true,
+			Activity:  &act,
+			Shipped:   rec.Shipped,
+		}); err == nil {
+			rec.Working = true
+			rec.Activity = act
+		} else {
+			log.Printf("claim activity %s: %v", claimed.Chat, err)
+		}
+		return state.SaveChat(cfg.StateDir, rec)
+	}); err != nil {
+		return err
+	}
+	if _, err := inbox.New(cfg.StateDir).Append(inbox.Event{
+		Kind:   kind,
+		ChatID: claimed.Chat,
+		App:    claimed.App,
+		Repo:   claimed.Repo,
+		Summary: fmt.Sprintf(
+			"%s (%s): %s | Reply via: rex-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
+			claimed.Login, claimed.Role, truncate(claimed.Text, 240), claimed.Chat,
+		),
+		// The claim is the one time the Worker hands these over: saved now, or never seen.
+		Attachments: claimedAttachments(ctx, cfg.RunsDir, wc, item, claimed),
+	}); err != nil {
+		return err
+	}
+	_ = wc.Result(ctx, item, "delivered", "queued for coordinator")
+	return nil
+}
+
 func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	claimApps := fs.String("claim-apps", "", "comma-separated apps opted into Rex claiming (empty = observe only, Orca untouched)")
@@ -985,8 +1090,10 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 
 	var (
 		mu         sync.Mutex
+		drainMu    sync.Mutex
 		coordState = "idle"
 	)
+	bTracker := newBuilderTracker()
 	tryDrain := func() {
 		mu.Lock()
 		ready := coordState == "idle" || coordState == "done" || coordState == "clear"
@@ -994,6 +1101,8 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 		if !ready {
 			return
 		}
+		drainMu.Lock()
+		defer drainMu.Unlock()
 		if n, err := drainInbox(ctx, cfg, rc); err != nil {
 			log.Printf("drain error: %v", err)
 		} else if n > 0 {
@@ -1001,7 +1110,8 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 		}
 	}
 
-	// Stream Rex OSC 7501 events so inbox drains only when Fable is idle/done.
+	// Stream Rex OSC 7501 events so inbox drains only when Fable is idle/done,
+	// and live builder stages propagate to the Worker when they change.
 	// Rebound automatically whenever the coordinator watchdog recreates Tab 1.
 	var (
 		streamMu     sync.Mutex
@@ -1022,6 +1132,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			for sctx.Err() == nil {
 				err := rc.StreamProgramStatus(sctx, c.SessionID, func(ev rex.ProgramStatusEvent) {
 					if ev.BlockID != c.BlockID {
+						bTracker.HandleStatusEvent(sctx, cfg, ev)
 						return
 					}
 					mu.Lock()
@@ -1096,49 +1207,10 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 					if err != nil || claimed == nil {
 						continue
 					}
-					kind := "new_chat"
-					rec, loadErr := state.LoadChat(cfg.StateDir, claimed.Chat)
-					if loadErr == nil {
-						kind = "user_reply"
-					} else {
-						rec = state.ChatRecord{
-							ChatID: claimed.Chat,
-							App:    claimed.App,
-							Login:  claimed.Login,
-							Repo:   claimed.Repo,
-							Role:   claimed.Role,
-							Title:  claimed.Title,
-						}
+					if err := handleClaimedWork(ctx, cfg, wc, item, claimed); err != nil {
+						log.Printf("handle claimed %s: %v", claimed.Chat, err)
+						continue
 					}
-					// The sender wrote: a question the agent had open is answered.
-					rec.Asks = false
-					_ = state.SaveChat(cfg.StateDir, rec)
-					act := "Coordinator reviewing"
-					msgs := make([]worker.AgentMessage, 0, len(rec.Messages))
-					for _, m := range rec.Messages {
-						msgs = append(msgs, worker.AgentMessage{ID: m.ID, Text: m.Text, At: m.At})
-					}
-					_ = wc.PostAgent(ctx, worker.AgentSidePayload{
-						App:       claimed.App,
-						Login:     claimed.Login,
-						Chat:      claimed.Chat,
-						Messages:  msgs,
-						IsWorking: true,
-						Activity:  &act,
-					})
-					_, _ = inbox.New(cfg.StateDir).Append(inbox.Event{
-						Kind:   kind,
-						ChatID: claimed.Chat,
-						App:    claimed.App,
-						Repo:   claimed.Repo,
-						Summary: fmt.Sprintf(
-							"%s (%s): %s | Reply via: rex-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
-							claimed.Login, claimed.Role, truncate(claimed.Text, 240), claimed.Chat,
-						),
-						// The claim is the one time the Worker hands these over: saved now, or never seen.
-						Attachments: claimedAttachments(ctx, cfg.RunsDir, wc, item, claimed),
-					})
-					_ = wc.Result(ctx, item, "delivered", "queued for Fable coordinator")
 					tryDrain()
 				}
 				if !supported {
