@@ -165,6 +165,8 @@ func TestSyncReleasesBackfillCrossRepoPublishedAtAndBuilderAttribution(t *testin
 			return []byte(`{"sha":"` + sha + `","commit":{"committer":{"date":"2026-12-01T10:00:00Z"}}}`), nil
 		case "repos/acme/kit/releases?per_page=100":
 			return []byte(`[{"tag_name":"v0.10.0","name":"v0.10.0","html_url":"https://github.com/acme/kit/releases/tag/v0.10.0","draft":false,"prerelease":false,"published_at":"2026-12-01T12:30:00Z"}]`), nil
+		case "repos/acme/pager/releases?per_page=100", "repos/acme/pager/commits?per_page=100&page=1":
+			return []byte(`[]`), nil
 		default:
 			return []byte(`{}`), nil
 		}
@@ -172,6 +174,7 @@ func TestSyncReleasesBackfillCrossRepoPublishedAtAndBuilderAttribution(t *testin
 
 	var gotBackfillQuery string
 	var posted map[string]any
+	var entryPosted map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/runner/changelog/unreleased":
@@ -197,6 +200,10 @@ func TestSyncReleasesBackfillCrossRepoPublishedAtAndBuilderAttribution(t *testin
 		case r.Method == http.MethodPost && r.URL.Path == "/runner/agent":
 			raw, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(raw, &posted)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/runner/changelog/entry":
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &entryPosted)
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		default:
 			http.NotFound(w, r)
@@ -240,5 +247,73 @@ func TestSyncReleasesBackfillCrossRepoPublishedAtAndBuilderAttribution(t *testin
 	}
 	if posted["builder_agent"] != "claude" || posted["builder_model"] != "claude-sonnet-4-6" {
 		t.Fatalf("expected builder attribution from run.json, got agent=%v model=%v", posted["builder_agent"], posted["builder_model"])
+	}
+	if entryPosted["source_repo"] != "acme/kit" || entryPosted["downstream_repo"] != "acme/pager" {
+		t.Fatalf("expected two-hop source/downstream repo recorded, got %+v", entryPosted)
+	}
+}
+
+func TestCommitAdoptsDependencyAndResolveDownstreamHop(t *testing.T) {
+	oldGH := ghAPI
+	defer func() { ghAPI = oldGH }()
+
+	tokens := depTokensForCommit("acme/feedbackkit", "feat(sdk): align area pills")
+	minVer, ok := parseSemver("v0.30.0")
+	if !ok {
+		t.Fatal("failed to parse semver")
+	}
+	if !commitAdoptsDependency("fix(ios): update feedbackkit app and lockfile to v0.30.0 (#125)", tokens, minVer) {
+		t.Fatal("expected exact version Renovate bump to match")
+	}
+	if !commitAdoptsDependency("chore(ios): bump FeedbackKit from 0.29.0 to 0.30.1", tokens, minVer) {
+		t.Fatal("expected newer target version bump to match")
+	}
+	if commitAdoptsDependency("chore(ios): bump FeedbackKit from 0.26.0 to 0.29.2", tokens, minVer) {
+		t.Fatal("older target version should not match v0.30.0")
+	}
+
+	kitTokens := depTokensForCommit("acme/prhub", "fix(prkit): keep reviewer picker open")
+	prVer, _ := parseSemver("v0.53.0")
+	if !commitAdoptsDependency("fix(deps): update prkit swift and xcodegen to v0.53.0 (#124)", kitTokens, prVer) {
+		t.Fatal("expected prkit scope token to match Renovate PRKit bump")
+	}
+
+	bumpSHA := strings.Repeat("d", 40)
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch path {
+		case "repos/acme/pager/commits?per_page=100&page=1":
+			return []byte(`[
+				{"sha":"` + bumpSHA + `","html_url":"https://github.com/acme/pager/commit/` + bumpSHA + `","commit":{"message":"fix(ios): update feedbackkit app and lockfile to v0.30.0 (#125)","committer":{"date":"2026-12-04T20:00:00Z"}}}
+			]`), nil
+		case "repos/acme/pager/compare/" + bumpSHA + "...ios-v1.26.0":
+			return []byte(`{"status":"ahead"}`), nil
+		default:
+			return []byte(`[]`), nil
+		}
+	}
+
+	dstReleases := []ghRelease{
+		{TagName: "worker-v2.40.0", Name: "Worker 2.40.0", HTMLURL: "https://github.com/acme/pager/releases/tag/worker-v2.40.0", PublishedAt: "2026-12-04T20:30:00Z"},
+		{TagName: "ios-v1.26.0", Name: "iOS 1.26.0", HTMLURL: "https://github.com/acme/pager/releases/tag/ios-v1.26.0", PublishedAt: "2026-12-04T22:00:00Z"},
+	}
+	hop := resolveDownstreamHop(
+		"acme/feedbackkit",
+		"v0.30.0",
+		"2026-12-04T18:00:00Z",
+		"feat(sdk): align area pills",
+		"acme/pager",
+		dstReleases,
+		map[string][]ghCommitSummary{},
+		map[string]bool{},
+		map[string][]string{},
+	)
+	if hop == nil {
+		t.Fatal("expected resolved downstream hop")
+	}
+	if hop.CommitSHA != bumpSHA || hop.MergedAt != "2026-12-04T20:00:00Z" {
+		t.Fatalf("unexpected bump commit: %+v", hop)
+	}
+	if hop.ReleaseTag != "ios-v1.26.0" || hop.ReleasedAt != "2026-12-04T22:00:00Z" {
+		t.Fatalf("expected ios-v1.26.0 downstream release (not worker), got %+v", hop)
 	}
 }

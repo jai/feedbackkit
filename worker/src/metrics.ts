@@ -11,8 +11,9 @@ import type { AgentSide } from "./feedback.ts";
 import { parseShipped, type ShippedCommit } from "./shipped.ts";
 
 export type MetricsWindow = "7d" | "30d" | "90d" | "all";
-export type ReleaseTrainId = "ios" | "mac" | "worker" | "web" | "app";
+export type ReleaseTrainId = "ios" | "mac" | "worker" | "web" | "kit" | "app";
 export type HealthBand = "elite" | "healthy" | "moderate" | "slow" | "unknown";
+export type DependencyHopStage = "released" | "awaiting_app_release" | "awaiting_bump" | "awaiting_kit_tag";
 
 export interface DurationStats {
   count: number;
@@ -48,7 +49,74 @@ export interface MetricsSourceItem {
   released_at: number | null;
   builder_agent: string | null;
   builder_model: string | null;
+  source_repo?: string | null;
+  downstream_repo?: string | null;
+  downstream_commit_sha?: string | null;
+  downstream_commit_url?: string | null;
+  downstream_merged_at?: number | null;
+  downstream_release_tag?: string | null;
+  downstream_release_url?: string | null;
+  downstream_released_at?: number | null;
   commits: ShippedCommit[];
+}
+
+export interface DependencyHopBreakdownRow {
+  key: string;
+  source_target: string;
+  source_repo: string;
+  downstream_target: string;
+  downstream_repo: string;
+  completed_count: number;
+  in_flight_count: number;
+  kit_lead_time: DurationStats;
+  adoption_lag: DurationStats;
+  downstream_lead_time: DurationStats;
+  two_hop_total: DurationStats;
+  health_band: HealthBand;
+}
+
+export interface DependencyHopItem {
+  chat_id: string;
+  app: string;
+  headline: string;
+  area: string | null;
+  source_target: string;
+  source_repo: string;
+  downstream_target: string;
+  downstream_repo: string;
+  stage: DependencyHopStage;
+  release_tag: string | null;
+  release_url: string | null;
+  downstream_commit_sha: string | null;
+  downstream_commit_url: string | null;
+  downstream_release_tag: string | null;
+  downstream_release_url: string | null;
+  merged_at: number | null;
+  released_at: number | null;
+  downstream_merged_at: number | null;
+  downstream_released_at: number | null;
+  kit_lead_ms: number | null;
+  adoption_lag_ms: number | null;
+  downstream_lead_ms: number | null;
+  two_hop_total_ms: number | null;
+  waiting_ms: number | null;
+}
+
+export interface DependencyHopsPayload {
+  summary: {
+    total_count: number;
+    completed_count: number;
+    awaiting_kit_tag_count: number;
+    awaiting_bump_count: number;
+    awaiting_app_release_count: number;
+    kit_lead_time: DurationStats;
+    adoption_lag: DurationStats;
+    downstream_lead_time: DurationStats;
+    two_hop_total: DurationStats;
+    health_band: HealthBand;
+  };
+  by_repo: DependencyHopBreakdownRow[];
+  items: DependencyHopItem[];
 }
 
 export interface MetricsWaitingItem {
@@ -147,6 +215,7 @@ export interface PipelineMetricsPayload {
     };
   };
   breakdown: MetricsBreakdownRow[];
+  dependency_hops: DependencyHopsPayload;
   daily_trend: MetricsDailyPoint[];
   recent_items: MetricsRecentItem[];
 }
@@ -159,7 +228,7 @@ const MAX_RECENT_ITEMS = 60;
 const APP_SLUG_RE = /^[a-z][a-z0-9-]{0,39}$/;
 const COMMIT_REPO_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\//i;
 const CONVENTIONAL_SCOPE_RE = /^[a-z]+\(([\w.,/-]+)\)!?:/i;
-const TRAINS = new Set<ReleaseTrainId>(["ios", "mac", "worker", "web", "app"]);
+const TRAINS = new Set<ReleaseTrainId>(["ios", "mac", "worker", "web", "kit", "app"]);
 const WINDOWS = new Set<MetricsWindow>(["7d", "30d", "90d", "all"]);
 
 const TRAIN_LABELS: Record<ReleaseTrainId, string> = {
@@ -167,6 +236,7 @@ const TRAIN_LABELS: Record<ReleaseTrainId, string> = {
   mac: "macOS",
   worker: "Worker",
   web: "Web",
+  kit: "Kit / Package",
   app: "App / Release",
 };
 
@@ -246,16 +316,35 @@ export function extractRepoFromCommitUrl(url: string): string | null {
   return m ? m[1] : null;
 }
 
+function isKitScope(commitTitle: string | null): boolean {
+  const scopeMatch = CONVENTIONAL_SCOPE_RE.exec((commitTitle ?? "").trim());
+  const scope = (scopeMatch?.[1] ?? "").toLowerCase();
+  if (!scope) {
+    return false;
+  }
+  return scope.split(/[,/+\s]+/).some((tok) => tok === "sdk" || tok === "kit" || tok.endsWith("kit"));
+}
+
+function repoShortName(repo: string | null | undefined, fallback: string): string {
+  if (!repo) {
+    return fallback;
+  }
+  const part = repo.split("/")[1]?.toLowerCase() ?? "";
+  return APP_SLUG_RE.test(part) ? part : fallback;
+}
+
 /**
  * Classifies an item's release train from its release tag prefix (distinguishing e.g. `ios-v*` vs `worker-v*` vs
- * `mac-*` vs unprefixed `v*`), falling back to `track` or conventional commit scope when unreleased.
+ * `mac-*` vs kit/package `v*`), falling back to `track` or conventional commit scope when unreleased.
  */
 export function deriveReleaseTrain(
   releaseTag: string | null,
   track: string | null,
   commitTitle: string | null,
+  isDependencyPackage = false,
 ): { id: ReleaseTrainId; label: string } {
   const tag = (releaseTag ?? "").trim().toLowerCase();
+  const kitScoped = isDependencyPackage || isKitScope(commitTitle);
   if (tag) {
     if (tag.startsWith("ios-")) {
       return { id: "ios", label: TRAIN_LABELS.ios };
@@ -270,8 +359,11 @@ export function deriveReleaseTrain(
       return { id: "web", label: TRAIN_LABELS.web };
     }
     if (/^v\d/.test(tag)) {
-      return { id: "app", label: TRAIN_LABELS.app };
+      return kitScoped ? { id: "kit", label: TRAIN_LABELS.kit } : { id: "app", label: TRAIN_LABELS.app };
     }
+  }
+  if (kitScoped) {
+    return { id: "kit", label: TRAIN_LABELS.kit };
   }
   const normalizedTrack = (track ?? "").trim().toLowerCase();
   if (
@@ -424,7 +516,17 @@ export function computePipelineMetrics(
     }
     const { target, repo } = deriveTarget(raw.app, raw.app_repo, raw.commits);
     const firstTitle = raw.commits[0]?.title ?? null;
-    const trainInfo = deriveReleaseTrain(raw.release_tag, raw.track, firstTitle);
+    const effectiveSourceRepo = raw.source_repo ?? repo;
+    const isCrossRepo =
+      Boolean(
+        effectiveSourceRepo && raw.app_repo && effectiveSourceRepo.toLowerCase() !== raw.app_repo.toLowerCase(),
+      ) ||
+      Boolean(
+        raw.downstream_repo &&
+        effectiveSourceRepo &&
+        raw.downstream_repo.toLowerCase() !== effectiveSourceRepo.toLowerCase(),
+      );
+    const trainInfo = deriveReleaseTrain(raw.release_tag, raw.track, firstTitle, isCrossRepo);
     const isReleased = raw.release_tag !== null && raw.released_at !== null;
     const isWaiting = raw.release_tag === null && raw.merged_at !== null;
     if (!isReleased && !isWaiting) {
@@ -687,9 +789,195 @@ export function computePipelineMetrics(
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([target, count]) => ({ target, count }));
 
-  const trains = (["ios", "mac", "worker", "web", "app"] as const)
+  const trains = (["ios", "mac", "worker", "web", "kit", "app"] as const)
     .filter((id) => (trainCounts.get(id) ?? 0) > 0)
     .map((id) => ({ id, label: TRAIN_LABELS[id], count: trainCounts.get(id) ?? 0 }));
+
+  // Two-hop dependency pipeline metrics: tracks upstream dependency repos (e.g. shared SDKs/kits) through
+  // Hop 1 (Kit Merge -> Kit Tag), Adoption Lag (Kit Tag -> Host App Bump Merged), and Hop 2 (Bump -> App Release).
+  const depKitLeads: number[] = [];
+  const depAdoptionLags: number[] = [];
+  const depDownstreamLeads: number[] = [];
+  const depTwoHopTotals: number[] = [];
+  let depAwaitingKitTag = 0;
+  let depAwaitingBump = 0;
+  let depAwaitingAppRelease = 0;
+  let depCompleted = 0;
+  const depItems: DependencyHopItem[] = [];
+  const depByRepo = new Map<
+    string,
+    {
+      key: string;
+      source_target: string;
+      source_repo: string;
+      downstream_target: string;
+      downstream_repo: string;
+      completedCount: number;
+      inFlightCount: number;
+      kitLeads: number[];
+      adoptionLags: number[];
+      downstreamLeads: number[];
+      twoHopTotals: number[];
+    }
+  >();
+
+  for (const e of enrichedAll) {
+    const srcRepo = e.raw.source_repo ?? e.repo;
+    const dstRepo =
+      e.raw.downstream_repo ??
+      (srcRepo && e.raw.app_repo && srcRepo.toLowerCase() !== e.raw.app_repo.toLowerCase() ? e.raw.app_repo : null);
+    if (!srcRepo || !dstRepo || srcRepo.toLowerCase() === dstRepo.toLowerCase()) {
+      continue;
+    }
+    const anchorAt = e.raw.downstream_released_at ?? e.raw.downstream_merged_at ?? e.raw.released_at ?? e.raw.merged_at;
+    const isComplete = e.raw.downstream_released_at !== null && e.raw.downstream_released_at !== undefined;
+    if (isComplete && cutoff !== null && anchorAt !== null && anchorAt < cutoff) {
+      continue;
+    }
+
+    const kitLeadMs = safeDurationMs(e.raw.merged_at, e.raw.released_at);
+    const adoptionLagMs = safeDurationMs(e.raw.released_at, e.raw.downstream_merged_at);
+    const downstreamLeadMs = safeDurationMs(e.raw.downstream_merged_at, e.raw.downstream_released_at);
+    const twoHopTotalMs = safeDurationMs(e.raw.merged_at, e.raw.downstream_released_at);
+
+    let stage: DependencyHopStage;
+    let waitingMs: number | null = null;
+    if (isComplete) {
+      stage = "released";
+      depCompleted += 1;
+    } else if (e.raw.downstream_merged_at !== null && e.raw.downstream_merged_at !== undefined) {
+      stage = "awaiting_app_release";
+      depAwaitingAppRelease += 1;
+      waitingMs = Math.max(0, Math.round(nowMs - e.raw.downstream_merged_at));
+    } else if (e.raw.released_at !== null && e.raw.released_at !== undefined) {
+      stage = "awaiting_bump";
+      depAwaitingBump += 1;
+      waitingMs = Math.max(0, Math.round(nowMs - e.raw.released_at));
+    } else {
+      stage = "awaiting_kit_tag";
+      depAwaitingKitTag += 1;
+      waitingMs = e.raw.merged_at !== null ? Math.max(0, Math.round(nowMs - e.raw.merged_at)) : null;
+    }
+
+    const sourceTarget = repoShortName(srcRepo, e.target);
+    const downstreamTarget = repoShortName(dstRepo, e.raw.app);
+    const depKey = `${sourceTarget}->${downstreamTarget}`;
+    let grp = depByRepo.get(depKey);
+    if (!grp) {
+      grp = {
+        key: depKey,
+        source_target: sourceTarget,
+        source_repo: srcRepo,
+        downstream_target: downstreamTarget,
+        downstream_repo: dstRepo,
+        completedCount: 0,
+        inFlightCount: 0,
+        kitLeads: [],
+        adoptionLags: [],
+        downstreamLeads: [],
+        twoHopTotals: [],
+      };
+      depByRepo.set(depKey, grp);
+    }
+    if (isComplete) {
+      grp.completedCount += 1;
+    } else {
+      grp.inFlightCount += 1;
+    }
+    if (kitLeadMs !== null) {
+      depKitLeads.push(kitLeadMs);
+      grp.kitLeads.push(kitLeadMs);
+    }
+    if (adoptionLagMs !== null) {
+      depAdoptionLags.push(adoptionLagMs);
+      grp.adoptionLags.push(adoptionLagMs);
+    }
+    if (downstreamLeadMs !== null) {
+      depDownstreamLeads.push(downstreamLeadMs);
+      grp.downstreamLeads.push(downstreamLeadMs);
+    }
+    if (twoHopTotalMs !== null) {
+      depTwoHopTotals.push(twoHopTotalMs);
+      grp.twoHopTotals.push(twoHopTotalMs);
+    }
+
+    depItems.push({
+      chat_id: e.raw.chat_id,
+      app: e.raw.app,
+      headline: e.raw.headline,
+      area: e.raw.area,
+      source_target: sourceTarget,
+      source_repo: srcRepo,
+      downstream_target: downstreamTarget,
+      downstream_repo: dstRepo,
+      stage,
+      release_tag: e.raw.release_tag,
+      release_url: e.raw.release_url,
+      downstream_commit_sha: e.raw.downstream_commit_sha ?? null,
+      downstream_commit_url: e.raw.downstream_commit_url ?? null,
+      downstream_release_tag: e.raw.downstream_release_tag ?? null,
+      downstream_release_url: e.raw.downstream_release_url ?? null,
+      merged_at: e.raw.merged_at,
+      released_at: e.raw.released_at,
+      downstream_merged_at: e.raw.downstream_merged_at ?? null,
+      downstream_released_at: e.raw.downstream_released_at ?? null,
+      kit_lead_ms: kitLeadMs,
+      adoption_lag_ms: adoptionLagMs,
+      downstream_lead_ms: downstreamLeadMs,
+      two_hop_total_ms: twoHopTotalMs,
+      waiting_ms: waitingMs,
+    });
+  }
+
+  depItems.sort((a, b) => {
+    const aOpen = a.stage !== "released" ? 0 : 1;
+    const bOpen = b.stage !== "released" ? 0 : 1;
+    if (aOpen !== bOpen) {
+      return aOpen - bOpen;
+    }
+    const aAt = a.downstream_released_at ?? a.downstream_merged_at ?? a.released_at ?? a.merged_at ?? 0;
+    const bAt = b.downstream_released_at ?? b.downstream_merged_at ?? b.released_at ?? b.merged_at ?? 0;
+    return bAt - aAt || a.chat_id.localeCompare(b.chat_id);
+  });
+
+  const twoHopTotalStats = computeDurationStats(depTwoHopTotals);
+  const dependencyHops: DependencyHopsPayload = {
+    summary: {
+      total_count: depItems.length,
+      completed_count: depCompleted,
+      awaiting_kit_tag_count: depAwaitingKitTag,
+      awaiting_bump_count: depAwaitingBump,
+      awaiting_app_release_count: depAwaitingAppRelease,
+      kit_lead_time: computeDurationStats(depKitLeads),
+      adoption_lag: computeDurationStats(depAdoptionLags),
+      downstream_lead_time: computeDurationStats(depDownstreamLeads),
+      two_hop_total: twoHopTotalStats,
+      health_band: healthBand(twoHopTotalStats.p50_ms),
+    },
+    by_repo: [...depByRepo.values()]
+      .map((g) => {
+        const tot = computeDurationStats(g.twoHopTotals);
+        return {
+          key: g.key,
+          source_target: g.source_target,
+          source_repo: g.source_repo,
+          downstream_target: g.downstream_target,
+          downstream_repo: g.downstream_repo,
+          completed_count: g.completedCount,
+          in_flight_count: g.inFlightCount,
+          kit_lead_time: computeDurationStats(g.kitLeads),
+          adoption_lag: computeDurationStats(g.adoptionLags),
+          downstream_lead_time: computeDurationStats(g.downstreamLeads),
+          two_hop_total: tot,
+          health_band: healthBand(tot.p50_ms),
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.completed_count + b.in_flight_count - (a.completed_count + a.in_flight_count) || a.key.localeCompare(b.key),
+      ),
+    items: depItems.slice(0, 40),
+  };
 
   return {
     now_ms: nowMs,
@@ -719,6 +1007,7 @@ export function computePipelineMetrics(
       },
     },
     breakdown,
+    dependency_hops: dependencyHops,
     daily_trend: dailyTrend,
     recent_items: recentItems,
   };
@@ -744,6 +1033,14 @@ interface MetricsEntryRow {
   released_at: number | null;
   builder_agent: string | null;
   builder_model: string | null;
+  source_repo: string | null;
+  downstream_repo: string | null;
+  downstream_commit_sha: string | null;
+  downstream_commit_url: string | null;
+  downstream_merged_at: number | null;
+  downstream_release_tag: string | null;
+  downstream_release_url: string | null;
+  downstream_released_at: number | null;
   chat_created_at: number;
   agent: string | null;
 }
@@ -773,6 +1070,8 @@ export async function loadMetricsSourceItems(
     "SELECT ce.chat_id, ce.app, ce.headline, ce.category, ce.area, ce.release_tag, ce.release_url," +
       " ce.release_published_at, ce.track, ce.hidden, ce.shipped_at, ce.opened_at, ce.merged_at," +
       " ce.released_at, ce.builder_agent, ce.builder_model," +
+      " ce.source_repo, ce.downstream_repo, ce.downstream_commit_sha, ce.downstream_commit_url," +
+      " ce.downstream_merged_at, ce.downstream_release_tag, ce.downstream_release_url, ce.downstream_released_at," +
       " c.created_at AS chat_created_at, c.area AS chat_area, c.agent AS agent" +
       " FROM changelog_entries ce JOIN chats c ON c.id = ce.chat_id" +
       " ORDER BY COALESCE(ce.released_at, ce.release_published_at, ce.merged_at, ce.shipped_at) DESC",
@@ -806,6 +1105,14 @@ export async function loadMetricsSourceItems(
       released_at: releasedAt,
       builder_agent: row.builder_agent,
       builder_model: row.builder_model,
+      source_repo: row.source_repo,
+      downstream_repo: row.downstream_repo,
+      downstream_commit_sha: row.downstream_commit_sha,
+      downstream_commit_url: row.downstream_commit_url,
+      downstream_merged_at: row.downstream_merged_at,
+      downstream_release_tag: row.downstream_release_tag,
+      downstream_release_url: row.downstream_release_url,
+      downstream_released_at: row.downstream_released_at,
       commits,
     });
   }
@@ -1370,11 +1677,89 @@ const METRICS_HTML = `<!doctype html>
     font-size: 0.92rem;
   }
 
+  .hop-flow {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.7rem;
+    margin-bottom: 0.95rem;
+  }
+  .hop-stage {
+    background: var(--col-bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.7rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+  .hop-stage.total {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .hop-stage-kicker {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .hop-dot {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 999px;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .hop-dot.kit { background: var(--accent); }
+  .hop-dot.lag { background: var(--purple); }
+  .hop-dot.app { background: var(--live); }
+  .hop-stage-val {
+    font-size: 1.35rem;
+    font-weight: 730;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+  }
+  .hop-stage-note {
+    font-size: 0.76rem;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .hop-stack {
+    display: flex;
+    height: 0.85rem;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .hop-seg-kit { background: var(--accent); height: 100%; }
+  .hop-seg-lag { background: var(--purple); height: 100%; }
+  .hop-seg-app { background: var(--live); height: 100%; }
+  .hop-row {
+    display: grid;
+    grid-template-columns: minmax(14rem, 1.15fr) minmax(10rem, 1.65fr) 23rem;
+    gap: 0.65rem 1rem;
+    align-items: center;
+    padding: 0.68rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--col-bg);
+  }
+  .hop-items-wrap {
+    margin-top: 0.9rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--border);
+  }
+
   @media (max-width: 960px) {
     .hero-grid { grid-template-columns: minmax(0, 1fr); }
     .kpi-grid { grid-template-columns: minmax(0, 1fr); }
     .hero-subgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .breakdown-row { grid-template-columns: minmax(0, 1fr); }
+    .hop-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .breakdown-row, .hop-row { grid-template-columns: minmax(0, 1fr); }
     .breakdown-nums { justify-content: flex-start; }
   }
   @media (max-width: 720px) {
@@ -1514,11 +1899,24 @@ const METRICS_HTML = `<!doctype html>
     <div class="section-head">
       <div>
         <h2>Breakdown by App &amp; Release Train</h2>
-        <p class="subtitle">Separates app builds (e.g. <code>ios-v*</code>, <code>mac-*</code>, <code>v*</code>) from Worker deploys (<code>worker-v*</code>). Click a row to filter.</p>
+        <p class="subtitle">Separates app builds (<code>ios-v*</code>, <code>mac-*</code>), shared libraries (<code>Kit / Package</code>), and Worker deploys (<code>worker-v*</code>). Click a row to filter.</p>
       </div>
       <span class="meta-line" id="breakdownMeta">Solid bar = p50 · Translucent bar = p90</span>
     </div>
     <div class="breakdown-list" id="breakdownList"></div>
+  </section>
+
+  <section class="card" id="depHopsSection" aria-label="Two-hop dependency release pipeline">
+    <div class="section-head">
+      <div>
+        <h2>Two-Hop Dependency Pipeline (Kit → Bump → App Release)</h2>
+        <p class="subtitle">End-to-end delivery time when a fix lands in a shared dependency repo: <strong>Kit Merge → Kit Tag → Host App Bump Merged → App Release Cut</strong>.</p>
+      </div>
+      <span class="pill muted" id="depHopsBadge">0 tracked</span>
+    </div>
+    <div class="hop-flow" id="depHopFlow"></div>
+    <div class="breakdown-list" id="depHopRepos"></div>
+    <div class="hop-items-wrap" id="depHopItemsWrap"></div>
   </section>
 
   <section class="card" aria-label="Waiting for release queue">
@@ -1813,6 +2211,9 @@ function renderDashboard() {
     });
   }
 
+  // Two-hop dependency pipeline
+  renderDependencyHops(PAYLOAD.dependency_hops);
+
   // Waiting queue
   const qBadge = document.getElementById("queueBadge");
   qBadge.textContent = sup.waiting_queue.count + " waiting";
@@ -1879,6 +2280,124 @@ function renderDashboard() {
       }).join("") +
       '</tbody></table>';
   }
+}
+
+function renderDependencyHops(dh) {
+  const sec = document.getElementById("depHopsSection");
+  const badge = document.getElementById("depHopsBadge");
+  const flow = document.getElementById("depHopFlow");
+  const reposEl = document.getElementById("depHopRepos");
+  const itemsWrap = document.getElementById("depHopItemsWrap");
+  if (!dh || !dh.summary || dh.summary.total_count === 0) {
+    badge.className = "pill muted";
+    badge.textContent = "0 tracked";
+    flow.innerHTML = "";
+    reposEl.innerHTML = '<div class="empty-box">No cross-repo dependency releases in the active filters.</div>';
+    itemsWrap.innerHTML = "";
+    return;
+  }
+  const s = dh.summary;
+  const inFlight = s.awaiting_kit_tag_count + s.awaiting_bump_count + s.awaiting_app_release_count;
+  const [bCls] = bandMeta(s.health_band);
+  badge.className = "pill " + (s.two_hop_total.p50_ms !== null ? bCls : "muted");
+  badge.textContent = s.completed_count + " completed" + (inFlight > 0 ? (" · " + inFlight + " in flight") : "");
+
+  flow.innerHTML =
+    '<div class="hop-stage">' +
+      '<div class="hop-stage-kicker"><span class="hop-dot kit"></span>Hop 1 · Kit Merge → Tag</div>' +
+      '<div class="hop-stage-val">' + esc(fmtDur(s.kit_lead_time.p50_ms)) + '</div>' +
+      '<div class="hop-stage-note">p90 ' + esc(fmtDur(s.kit_lead_time.p90_ms)) + ' · n=' + s.kit_lead_time.count + '</div>' +
+    '</div>' +
+    '<div class="hop-stage">' +
+      '<div class="hop-stage-kicker"><span class="hop-dot lag"></span>Adoption · Tag → Bump</div>' +
+      '<div class="hop-stage-val">' + esc(fmtDur(s.adoption_lag.p50_ms)) + '</div>' +
+      '<div class="hop-stage-note">p90 ' + esc(fmtDur(s.adoption_lag.p90_ms)) + ' · n=' + s.adoption_lag.count + '</div>' +
+    '</div>' +
+    '<div class="hop-stage">' +
+      '<div class="hop-stage-kicker"><span class="hop-dot app"></span>Hop 2 · Bump → App</div>' +
+      '<div class="hop-stage-val">' + esc(fmtDur(s.downstream_lead_time.p50_ms)) + '</div>' +
+      '<div class="hop-stage-note">p90 ' + esc(fmtDur(s.downstream_lead_time.p90_ms)) + ' · n=' + s.downstream_lead_time.count + '</div>' +
+    '</div>' +
+    '<div class="hop-stage total">' +
+      '<div class="hop-stage-kicker">Total · Two-Hop End-to-End</div>' +
+      '<div class="hop-stage-val">' + esc(fmtDur(s.two_hop_total.p50_ms)) + '</div>' +
+      '<div class="hop-stage-note">p90 ' + esc(fmtDur(s.two_hop_total.p90_ms)) + ' · ' + s.completed_count + ' shipped</div>' +
+    '</div>';
+
+  const byRepo = dh.by_repo || [];
+  const maxTot = Math.max(
+    3600000,
+    ...byRepo.map((r) => (r.kit_lead_time.p50_ms || 0) + (r.adoption_lag.p50_ms || 0) + (r.downstream_lead_time.p50_ms || 0)),
+  );
+  reposEl.innerHTML = byRepo.map((r) => {
+    const k = r.kit_lead_time.p50_ms || 0;
+    const l = r.adoption_lag.p50_ms || 0;
+    const d = r.downstream_lead_time.p50_ms || 0;
+    const kPct = (k / maxTot) * 100;
+    const lPct = (l / maxTot) * 100;
+    const dPct = (d / maxTot) * 100;
+    const [rCls] = bandMeta(r.health_band);
+    return '<div class="hop-row">' +
+      '<div class="breakdown-name">' +
+        '<span>' + esc(formatAppName(r.source_target)) + '</span>' +
+        '<span class="meta-line">→</span>' +
+        '<span>' + esc(formatAppName(r.downstream_target)) + '</span>' +
+        (r.in_flight_count > 0 ? '<span class="pill warn">' + r.in_flight_count + ' in flight</span>' : '') +
+      '</div>' +
+      '<div class="hop-stack" title="Kit ' + esc(fmtDur(r.kit_lead_time.p50_ms)) + ' + Adoption ' + esc(fmtDur(r.adoption_lag.p50_ms)) + ' + App ' + esc(fmtDur(r.downstream_lead_time.p50_ms)) + '">' +
+        (kPct > 0 ? '<div class="hop-seg-kit" style="width:' + kPct.toFixed(1) + '%"></div>' : '') +
+        (lPct > 0 ? '<div class="hop-seg-lag" style="width:' + lPct.toFixed(1) + '%"></div>' : '') +
+        (dPct > 0 ? '<div class="hop-seg-app" style="width:' + dPct.toFixed(1) + '%"></div>' : '') +
+      '</div>' +
+      '<div class="breakdown-nums">' +
+        '<span class="pill ' + rCls + '">2-hop ' + esc(fmtDur(r.two_hop_total.p50_ms)) + '</span>' +
+        '<span>kit ' + esc(fmtDur(r.kit_lead_time.p50_ms)) + '</span>' +
+        '<span>lag ' + esc(fmtDur(r.adoption_lag.p50_ms)) + '</span>' +
+        '<span>app ' + esc(fmtDur(r.downstream_lead_time.p50_ms)) + '</span>' +
+      '</div></div>';
+  }).join("");
+
+  const items = dh.items || [];
+  if (!items.length) {
+    itemsWrap.innerHTML = "";
+    return;
+  }
+  itemsWrap.innerHTML = '<div class="table-wrap"><table class="recent-table"><thead><tr>' +
+    '<th>Dependency Change</th><th>Pipeline Path</th><th>Hop 1 (Kit)</th><th>Adoption Lag</th><th>Hop 2 (App)</th><th>Total 2-Hop</th>' +
+    '</tr></thead><tbody>' +
+    items.slice(0, 20).map((it) => {
+      const stagePill = it.stage === "released"
+        ? (it.downstream_release_url
+            ? '<a class="chip-link green" href="' + esc(it.downstream_release_url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.downstream_release_tag) + ' ↗</a>'
+            : '<span class="pill live">' + esc(it.downstream_release_tag || "Released") + '</span>')
+        : it.stage === "awaiting_app_release"
+          ? '<span class="pill accent">Bump merged · awaiting app build</span>'
+          : it.stage === "awaiting_bump"
+            ? '<span class="pill warn">Kit cut · awaiting bump</span>'
+            : '<span class="pill warn">On kit main · awaiting tag</span>';
+      const kitLink = it.release_tag
+        ? (it.release_url ? '<a class="chip-link" href="' + esc(it.release_url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.release_tag) + '</a>' : '<span class="pill muted">' + esc(it.release_tag) + '</span>')
+        : '<span class="meta-line">untagged</span>';
+      const bumpLink = it.downstream_commit_sha
+        ? (it.downstream_commit_url ? '<a class="chip-link" href="' + esc(it.downstream_commit_url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.downstream_commit_sha.slice(0, 7)) + '</a>' : '<span class="pill muted">' + esc(it.downstream_commit_sha.slice(0, 7)) + '</span>')
+        : '<span class="meta-line">—</span>';
+      const totCell = it.two_hop_total_ms !== null
+        ? '<span class="pill ' + leadPillClass(it.two_hop_total_ms) + '">' + esc(fmtDur(it.two_hop_total_ms)) + '</span>'
+        : '<span class="pill ' + leadPillClass(it.waiting_ms) + '">+' + esc(fmtDur(it.waiting_ms)) + '</span>';
+      return '<tr>' +
+        '<td><div class="feature-cell">' +
+          '<a class="feature-link" href="/changelog#' + esc(it.chat_id) + '">' + esc(it.headline) + '</a>' +
+          '<div class="feature-meta"><span>' + esc(formatAppName(it.source_target)) + ' → ' + esc(formatAppName(it.downstream_target)) + '</span>' +
+            (it.area ? '<span class="pill purple">' + esc(it.area) + '</span>' : '') + '</div>' +
+        '</div></td>' +
+        '<td data-label="Path">' + kitLink + ' → ' + bumpLink + ' → ' + stagePill + '</td>' +
+        '<td class="num-cell" data-label="Hop 1">' + esc(fmtDur(it.kit_lead_ms)) + '</td>' +
+        '<td class="num-cell" data-label="Adoption">' + esc(fmtDur(it.adoption_lag_ms)) + '</td>' +
+        '<td class="num-cell" data-label="Hop 2">' + esc(fmtDur(it.downstream_lead_ms)) + '</td>' +
+        '<td class="num-cell" data-label="Total">' + totCell + '</td>' +
+      '</tr>';
+    }).join("") +
+    '</tbody></table></div>';
 }
 
 async function load() {

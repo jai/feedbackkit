@@ -300,3 +300,91 @@ test("migration 0008 backfills opened_at, merged_at, and released_at on pre-exis
     builder_model: null,
   });
 });
+
+test("two-hop dependency milestones persist via /runner/changelog/entry and compute end-to-end metrics on /metrics.json", async () => {
+  const e = makeEnv();
+  const now = Date.now();
+  const openedAt = now - 9 * 3_600_000;
+  const kitMergedAt = now - 8 * 3_600_000;
+  const kitReleasedAt = now - 6 * 3_600_000;
+  const bumpMergedAt = now - 3 * 3_600_000;
+  const appReleasedAt = now - 2 * 3_600_000;
+
+  const chat = await (await fromApp(e, "/feedback", "octocat", { text: "Align shared pill badge" }, "pager")).json();
+  await e.DB.prepare("UPDATE chats SET created_at = ? WHERE id = ?").bind(openedAt, chat.id).run();
+  const res1 = await fromRunner(e, "/runner/agent", {
+    body: JSON.stringify({
+      app: "pager",
+      login: "octocat",
+      chat: chat.id,
+      title: "Align shared pill badge",
+      area: "UI",
+      messages: [{ id: "m1", text: "Cut v0.30.0.", at: new Date(kitReleasedAt).toISOString() }],
+      isWorking: false,
+      activity: null,
+      thread: null,
+      shipped: {
+        commits: [
+          {
+            sha: SHA_1,
+            title: "feat(sdk): align shared pill badge",
+            at: new Date(kitMergedAt).toISOString(),
+            url: `https://github.com/acme/uikit/commit/${SHA_1}`,
+            ci: "success",
+            release: {
+              tag: "v0.30.0",
+              name: "v0.30.0",
+              url: "https://github.com/acme/uikit/releases/tag/v0.30.0",
+              prerelease: false,
+              published_at: new Date(kitReleasedAt).toISOString(),
+            },
+          },
+        ],
+        prs: [],
+      },
+    }),
+  });
+  assert.equal(res1.status, 200);
+
+  const res2 = await fromRunner(e, "/runner/changelog/entry", {
+    body: JSON.stringify({
+      chat_id: chat.id,
+      source_repo: "acme/uikit",
+      downstream_repo: "acme/pager",
+      downstream_commit_sha: SHA_2,
+      downstream_commit_url: `https://github.com/acme/pager/commit/${SHA_2}`,
+      downstream_merged_at: new Date(bumpMergedAt).toISOString(),
+      downstream_release_tag: "ios-v1.26.0",
+      downstream_release_url: "https://github.com/acme/pager/releases/tag/ios-v1.26.0",
+      downstream_released_at: new Date(appReleasedAt).toISOString(),
+    }),
+  });
+  assert.equal(res2.status, 200);
+
+  const metricsRes = await serveFeatureKit(
+    new Request("https://kit.example/metrics.json?window=30d", { headers: { Authorization: "Bearer runner" } }),
+    e,
+  );
+  assert.equal(metricsRes.status, 200);
+  const payload = (await metricsRes.json()) as {
+    dependency_hops: {
+      summary: {
+        completed_count: number;
+        kit_lead_time: { p50_ms: number };
+        adoption_lag: { p50_ms: number };
+        downstream_lead_time: { p50_ms: number };
+        two_hop_total: { p50_ms: number };
+      };
+      by_repo: Array<{ key: string }>;
+      items: Array<{ stage: string; downstream_release_tag: string }>;
+    };
+  };
+  assert.equal(payload.dependency_hops.summary.completed_count, 1);
+  assert.equal(payload.dependency_hops.summary.kit_lead_time.p50_ms, 2 * 3_600_000);
+  assert.equal(payload.dependency_hops.summary.adoption_lag.p50_ms, 3 * 3_600_000);
+  assert.equal(payload.dependency_hops.summary.downstream_lead_time.p50_ms, 1 * 3_600_000);
+  assert.equal(payload.dependency_hops.summary.two_hop_total.p50_ms, 6 * 3_600_000);
+  assert.equal(payload.dependency_hops.by_repo[0].key, "uikit->pager");
+  assert.equal(payload.dependency_hops.items[0].stage, "released");
+  assert.equal(payload.dependency_hops.items[0].downstream_release_tag, "ios-v1.26.0");
+});

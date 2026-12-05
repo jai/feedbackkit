@@ -23,6 +23,7 @@ const DEFAULT_PAGE_LIMIT = 40;
 const MAX_PAGE_LIMIT = 100;
 
 const APP_SLUG_RE = /^[a-z][a-z0-9-]{0,39}$/;
+const REPO_SLUG_RE = /^[\w.-]+\/[\w.-]+$/;
 const MEDIA_ID_RE = /^cm_[0-9a-f]{16}$/;
 const MESSAGE_ID_RE = /^m_[0-9a-f]{16}$/;
 const SHA_RE = /^[0-9a-f]{7,40}$/i;
@@ -82,6 +83,14 @@ export interface ChangelogEntryDto {
   released_at: number | null;
   builder_agent: string | null;
   builder_model: string | null;
+  source_repo?: string | null;
+  downstream_repo?: string | null;
+  downstream_commit_sha?: string | null;
+  downstream_commit_url?: string | null;
+  downstream_merged_at?: number | null;
+  downstream_release_tag?: string | null;
+  downstream_release_url?: string | null;
+  downstream_released_at?: number | null;
   updated_at: number;
   commits: ShippedCommit[];
   prs: Shipped["prs"];
@@ -155,6 +164,19 @@ export function normalizeBuilderModel(raw: unknown): string | null {
   }
   const clean = raw.replace(/\s+/g, " ").trim();
   return clean.length > 0 && clean.length <= 80 ? clean : null;
+}
+
+function normalizeRepoSlug(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const clean = raw.trim();
+  return clean.length <= 120 && REPO_SLUG_RE.test(clean) ? clean : null;
+}
+
+function extractCommitRepo(url: string): string | null {
+  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\//i.exec(url.trim());
+  return m ? m[1] : null;
 }
 
 function clipText(raw: string, max: number): string {
@@ -498,6 +520,7 @@ export function buildAutoChangelogUpsert(
   input: {
     chatId: string;
     app: string;
+    appRepo?: string | null;
     chatTitle: string;
     commits: ShippedCommit[];
     area?: string | null;
@@ -517,13 +540,21 @@ export function buildAutoChangelogUpsert(
     typeof input.openedAt === "number" && Number.isFinite(input.openedAt) ? Math.trunc(input.openedAt) : null;
   const builderAgent = normalizeBuilderAgent(input.builderAgent);
   const builderModel = normalizeBuilderModel(input.builderModel);
+  const commitRepos = new Set(
+    input.commits.map((c) => extractCommitRepo(c.url)).filter((r): r is string => r !== null),
+  );
+  const sourceRepo = commitRepos.size === 1 ? [...commitRepos][0] : normalizeRepoSlug(input.appRepo);
+  const downstreamRepo =
+    sourceRepo && input.appRepo && sourceRepo.toLowerCase() !== input.appRepo.toLowerCase()
+      ? normalizeRepoSlug(input.appRepo)
+      : null;
   return db
     .prepare(
       "INSERT INTO changelog_entries" +
         " (chat_id, app, headline, summary, category, area, release_tag, release_name, release_url," +
         "  release_published_at, track, verified_sha, hidden, shipped_at, opened_at, merged_at, released_at," +
-        "  builder_agent, builder_model, updated_at)" +
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)" +
+        "  builder_agent, builder_model, source_repo, downstream_repo, updated_at)" +
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)" +
         " ON CONFLICT (chat_id) DO UPDATE SET" +
         "  area = COALESCE(excluded.area, changelog_entries.area)," +
         "  release_tag = CASE WHEN excluded.release_tag IS NOT NULL AND (changelog_entries.released_at IS NULL OR excluded.released_at IS NULL OR excluded.released_at >= changelog_entries.released_at) THEN excluded.release_tag ELSE COALESCE(changelog_entries.release_tag, excluded.release_tag) END," +
@@ -538,6 +569,8 @@ export function buildAutoChangelogUpsert(
         "  released_at = COALESCE(excluded.released_at, changelog_entries.released_at)," +
         "  builder_agent = COALESCE(excluded.builder_agent, changelog_entries.builder_agent)," +
         "  builder_model = COALESCE(excluded.builder_model, changelog_entries.builder_model)," +
+        "  source_repo = COALESCE(excluded.source_repo, changelog_entries.source_repo)," +
+        "  downstream_repo = COALESCE(changelog_entries.downstream_repo, excluded.downstream_repo)," +
         "  updated_at = excluded.updated_at",
     )
     .bind(
@@ -560,6 +593,8 @@ export function buildAutoChangelogUpsert(
       meta.releasedAt,
       builderAgent,
       builderModel,
+      sourceRepo,
+      downstreamRepo,
       input.now,
     );
 }
@@ -867,13 +902,66 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
         : normalizeBuilderModel(body.builder_model)
       : (existing?.builder_model ?? null);
 
+  const parseOptionalTs = (raw: unknown, fallback: number | null): number | null => {
+    if (raw === undefined) {
+      return fallback;
+    }
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return Math.trunc(raw);
+    }
+    if (typeof raw === "string") {
+      return parseIsoMs(raw);
+    }
+    return null;
+  };
+  const sourceRepo =
+    body?.source_repo !== undefined
+      ? body.source_repo === null || body.source_repo === ""
+        ? null
+        : normalizeRepoSlug(body.source_repo)
+      : (existing?.source_repo ?? null);
+  const downstreamRepo =
+    body?.downstream_repo !== undefined
+      ? body.downstream_repo === null || body.downstream_repo === ""
+        ? null
+        : normalizeRepoSlug(body.downstream_repo)
+      : (existing?.downstream_repo ?? null);
+  const downstreamCommitSha =
+    body?.downstream_commit_sha !== undefined
+      ? typeof body.downstream_commit_sha === "string" && SHA_RE.test(body.downstream_commit_sha.trim())
+        ? body.downstream_commit_sha.trim().toLowerCase()
+        : null
+      : (existing?.downstream_commit_sha ?? null);
+  const downstreamCommitUrl =
+    body?.downstream_commit_url !== undefined
+      ? typeof body.downstream_commit_url === "string" && GITHUB_URL_RE.test(body.downstream_commit_url.trim())
+        ? body.downstream_commit_url.trim()
+        : null
+      : (existing?.downstream_commit_url ?? null);
+  const downstreamMergedAt = parseOptionalTs(body?.downstream_merged_at, existing?.downstream_merged_at ?? null);
+  const downstreamReleaseTag =
+    body?.downstream_release_tag !== undefined
+      ? typeof body.downstream_release_tag === "string" && body.downstream_release_tag.trim()
+        ? clipText(body.downstream_release_tag, 100)
+        : null
+      : (existing?.downstream_release_tag ?? null);
+  const downstreamReleaseUrl =
+    body?.downstream_release_url !== undefined
+      ? typeof body.downstream_release_url === "string" && GITHUB_URL_RE.test(body.downstream_release_url.trim())
+        ? body.downstream_release_url.trim()
+        : null
+      : (existing?.downstream_release_url ?? null);
+  const downstreamReleasedAt = parseOptionalTs(body?.downstream_released_at, existing?.downstream_released_at ?? null);
+
   const writes: D1PreparedStatement[] = [
     env.DB.prepare(
       "INSERT INTO changelog_entries" +
         " (chat_id, app, headline, summary, category, area, release_tag, release_name, release_url," +
         "  release_published_at, track, verified_sha, platform, grade, hidden, shipped_at," +
-        "  opened_at, merged_at, released_at, builder_agent, builder_model, updated_at)" +
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)" +
+        "  opened_at, merged_at, released_at, builder_agent, builder_model," +
+        "  source_repo, downstream_repo, downstream_commit_sha, downstream_commit_url, downstream_merged_at," +
+        "  downstream_release_tag, downstream_release_url, downstream_released_at, updated_at)" +
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)" +
         " ON CONFLICT (chat_id) DO UPDATE SET" +
         "  headline = excluded.headline," +
         "  summary = excluded.summary," +
@@ -894,6 +982,14 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
         "  released_at = excluded.released_at," +
         "  builder_agent = excluded.builder_agent," +
         "  builder_model = excluded.builder_model," +
+        "  source_repo = excluded.source_repo," +
+        "  downstream_repo = excluded.downstream_repo," +
+        "  downstream_commit_sha = excluded.downstream_commit_sha," +
+        "  downstream_commit_url = excluded.downstream_commit_url," +
+        "  downstream_merged_at = excluded.downstream_merged_at," +
+        "  downstream_release_tag = excluded.downstream_release_tag," +
+        "  downstream_release_url = excluded.downstream_release_url," +
+        "  downstream_released_at = excluded.downstream_released_at," +
         "  updated_at = excluded.updated_at",
     ).bind(
       chatId,
@@ -917,6 +1013,14 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
       releasedAt,
       builderAgent,
       builderModel,
+      sourceRepo,
+      downstreamRepo,
+      downstreamCommitSha,
+      downstreamCommitUrl,
+      downstreamMergedAt,
+      downstreamReleaseTag,
+      downstreamReleaseUrl,
+      downstreamReleasedAt,
       now,
     ),
   ];
@@ -954,7 +1058,9 @@ export async function runnerUnreleasedChangelog(
     "SELECT c.id, c.app, c.login, c.title, c.area, c.agent, c.created_at," +
       " ce.release_tag AS entry_release_tag, ce.opened_at AS entry_opened_at," +
       " ce.merged_at AS entry_merged_at, ce.released_at AS entry_released_at," +
-      " ce.builder_agent AS entry_builder_agent, ce.builder_model AS entry_builder_model" +
+      " ce.builder_agent AS entry_builder_agent, ce.builder_model AS entry_builder_model," +
+      " ce.source_repo AS entry_source_repo, ce.downstream_repo AS entry_downstream_repo," +
+      " ce.downstream_merged_at AS entry_downstream_merged_at, ce.downstream_released_at AS entry_downstream_released_at" +
       " FROM chats c LEFT JOIN changelog_entries ce ON ce.chat_id = c.id" +
       " WHERE c.kind = 'agent' AND c.agent IS NOT NULL" +
       " ORDER BY c.created_at DESC",
@@ -972,6 +1078,10 @@ export async function runnerUnreleasedChangelog(
     entry_released_at: number | null;
     entry_builder_agent: string | null;
     entry_builder_model: string | null;
+    entry_source_repo: string | null;
+    entry_downstream_repo: string | null;
+    entry_downstream_merged_at: number | null;
+    entry_downstream_released_at: number | null;
   }>();
 
   const items: Array<{
@@ -988,6 +1098,10 @@ export async function runnerUnreleasedChangelog(
     entry_released_at: number | null;
     entry_builder_agent: string | null;
     entry_builder_model: string | null;
+    entry_source_repo: string | null;
+    entry_downstream_repo: string | null;
+    entry_downstream_merged_at: number | null;
+    entry_downstream_released_at: number | null;
   }> = [];
 
   for (const row of results ?? []) {
@@ -1007,14 +1121,32 @@ export async function runnerUnreleasedChangelog(
     const missingCommitMetadata = shipped.commits.some(
       (commit) => commit.at === null || (commit.release !== null && !commit.release.published_at),
     );
+    const commitRepos = new Set(
+      shipped.commits.map((c) => extractCommitRepo(c.url)).filter((r): r is string => r !== null),
+    );
+    const isCrossRepo = commitRepos.size === 1 && [...commitRepos][0].toLowerCase() !== cfg.repo.toLowerCase();
+    const isUnprefixedKitRelease = row.entry_release_tag !== null && /^v\d/i.test(row.entry_release_tag);
+    const pendingDownstream =
+      (isCrossRepo || row.entry_downstream_repo !== null) && row.entry_downstream_released_at === null;
     const invertedMilestones =
       row.entry_released_at !== null &&
       row.entry_merged_at !== null &&
       row.entry_released_at < row.entry_merged_at - 5 * 60_000;
     const needsBackfill =
       backfill &&
-      (missingCommitMetadata || row.entry_opened_at === null || row.entry_builder_agent === null || invertedMilestones);
-    if (!hasUnreleasedCommit && !entryMissingRelease && !entryMissingMilestones && !needsBackfill) {
+      (missingCommitMetadata ||
+        row.entry_opened_at === null ||
+        row.entry_builder_agent === null ||
+        invertedMilestones ||
+        row.entry_source_repo === null ||
+        (isUnprefixedKitRelease && row.entry_downstream_released_at === null));
+    if (
+      !hasUnreleasedCommit &&
+      !entryMissingRelease &&
+      !entryMissingMilestones &&
+      !pendingDownstream &&
+      !needsBackfill
+    ) {
       continue;
     }
     items.push({
@@ -1031,6 +1163,10 @@ export async function runnerUnreleasedChangelog(
       entry_released_at: row.entry_released_at,
       entry_builder_agent: row.entry_builder_agent,
       entry_builder_model: row.entry_builder_model,
+      entry_source_repo: row.entry_source_repo,
+      entry_downstream_repo: row.entry_downstream_repo,
+      entry_downstream_merged_at: row.entry_downstream_merged_at,
+      entry_downstream_released_at: row.entry_downstream_released_at,
     });
   }
 
@@ -1226,6 +1362,14 @@ interface ChangelogEntryRow {
   released_at: number | null;
   builder_agent: string | null;
   builder_model: string | null;
+  source_repo?: string | null;
+  downstream_repo?: string | null;
+  downstream_commit_sha?: string | null;
+  downstream_commit_url?: string | null;
+  downstream_merged_at?: number | null;
+  downstream_release_tag?: string | null;
+  downstream_release_url?: string | null;
+  downstream_released_at?: number | null;
   updated_at: number;
   chat_created_at?: number | null;
   chat_area?: string | null;

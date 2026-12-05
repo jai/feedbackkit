@@ -1255,6 +1255,7 @@ export async function runnerAgent(
   title?: string,
   area?: string,
   builder?: { agent?: string; model?: string },
+  appRepo?: string | null,
 ): Promise<404 | 200> {
   const before = await chatSide(store, chat);
   if (!before) {
@@ -1320,6 +1321,7 @@ export async function runnerAgent(
       buildAutoChangelogUpsert(store.db, {
         chatId: chat,
         app: store.app,
+        appRepo: appRepo ?? null,
         chatTitle: nextTitle,
         commits: agent.shipped.commits,
         area: nextArea,

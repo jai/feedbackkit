@@ -226,6 +226,39 @@ func LoadRuntimeBuilderModel(stateDir, base string) string {
 	return loadRuntimeString(stateDir, "builder_model", base)
 }
 
+// LoadRuntimeDependencyConsumers reads optional `dependency_consumers` from `<stateDir>/config.json`,
+// mapping an upstream library repo (`owner/lib`) to one or more downstream host app repos (`owner/app`)
+// so `sync-releases` can track two-hop adoption & release lead times for dual-purpose kit repos.
+func LoadRuntimeDependencyConsumers(stateDir string) map[string][]string {
+	out := map[string][]string{}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
+	if err != nil {
+		return out
+	}
+	var file struct {
+		DependencyConsumers map[string][]string `json:"dependency_consumers"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return out
+	}
+	for src, consumers := range file.DependencyConsumers {
+		key := strings.ToLower(strings.TrimSpace(src))
+		if key == "" {
+			continue
+		}
+		var clean []string
+		for _, c := range consumers {
+			if s := strings.TrimSpace(c); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		if len(clean) > 0 {
+			out[key] = clean
+		}
+	}
+	return out
+}
+
 func loadRuntimeString(stateDir, key, fallback string) string {
 	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
 	if err != nil {

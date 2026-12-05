@@ -420,11 +420,19 @@ type ChangelogEntryPayload struct {
 	ReleasePublishedAt string `json:"release_published_at,omitempty"`
 	Track              string `json:"track,omitempty"`
 	VerifiedSHA        string `json:"verified_sha,omitempty"`
-	Platform           string `json:"platform,omitempty"`
-	Grade              string `json:"grade,omitempty"`
-	BuilderAgent       string `json:"builder_agent,omitempty"`
-	BuilderModel       string `json:"builder_model,omitempty"`
-	Hidden             *bool  `json:"hidden,omitempty"`
+	Platform             string `json:"platform,omitempty"`
+	Grade                string `json:"grade,omitempty"`
+	BuilderAgent         string `json:"builder_agent,omitempty"`
+	BuilderModel         string `json:"builder_model,omitempty"`
+	SourceRepo           string `json:"source_repo,omitempty"`
+	DownstreamRepo       string `json:"downstream_repo,omitempty"`
+	DownstreamCommitSHA  string `json:"downstream_commit_sha,omitempty"`
+	DownstreamCommitURL  string `json:"downstream_commit_url,omitempty"`
+	DownstreamMergedAt   string `json:"downstream_merged_at,omitempty"`
+	DownstreamReleaseTag string `json:"downstream_release_tag,omitempty"`
+	DownstreamReleaseURL string `json:"downstream_release_url,omitempty"`
+	DownstreamReleasedAt string `json:"downstream_released_at,omitempty"`
+	Hidden               *bool  `json:"hidden,omitempty"`
 }
 
 // UpsertChangelogEntry pushes curated metadata to `POST /runner/changelog/entry`.
@@ -482,8 +490,12 @@ type UnreleasedChat struct {
 	EntryReleaseTag   *string             `json:"entry_release_tag,omitempty"`
 	EntryMergedAt     *int64              `json:"entry_merged_at,omitempty"`
 	EntryReleasedAt   *int64              `json:"entry_released_at,omitempty"`
-	EntryBuilderAgent *string             `json:"entry_builder_agent,omitempty"`
-	EntryBuilderModel *string             `json:"entry_builder_model,omitempty"`
+	EntryBuilderAgent       *string             `json:"entry_builder_agent,omitempty"`
+	EntryBuilderModel       *string             `json:"entry_builder_model,omitempty"`
+	EntrySourceRepo         *string             `json:"entry_source_repo,omitempty"`
+	EntryDownstreamRepo     *string             `json:"entry_downstream_repo,omitempty"`
+	EntryDownstreamMergedAt *int64              `json:"entry_downstream_merged_at,omitempty"`
+	EntryDownstreamRelAt    *int64              `json:"entry_downstream_released_at,omitempty"`
 }
 
 // ListUnreleasedChangelog fetches `GET /runner/changelog/unreleased` (or `?backfill=1` when backfill is true).

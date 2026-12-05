@@ -57,6 +57,8 @@ test("deriveReleaseTrain and deriveTarget distinguish app builds, worker deploys
   assert.equal(deriveReleaseTrain("mac-services-v0.8.0", null, null).id, "mac");
   assert.equal(deriveReleaseTrain("frontend-v0.9.0", null, null).id, "web");
   assert.equal(deriveReleaseTrain("v0.54.0", "mac", null).id, "app");
+  assert.equal(deriveReleaseTrain("v0.54.0", "mac", "fix(prkit): picker").id, "kit");
+  assert.equal(deriveReleaseTrain("v0.30.0", "ios", "feat(sdk): chips", true).id, "kit");
   assert.equal(deriveReleaseTrain(null, "ios", null).id, "ios");
   assert.equal(deriveReleaseTrain(null, null, "fix(worker): handle timeout").id, "worker");
 
@@ -286,12 +288,104 @@ test("computePipelineMetrics computes 7d vs 30d trend, per-train breakdown, wait
   assert.equal(metrics.supporting.waiting_queue.oldest_wait_ms, 5 * HOUR);
   assert.equal(metrics.supporting.waiting_queue.items[0].target, "kit");
 
-  // Breakdown separates pager ios, pager worker, and kit ios!
+  // Breakdown separates pager ios, pager worker, and kit package!
   const keys = metrics.breakdown.map((b) => b.key).sort();
-  assert.deepEqual(keys, ["kit::ios", "pager::ios", "pager::worker"]);
+  assert.deepEqual(keys, ["kit::kit", "pager::ios", "pager::worker"]);
 
   const summary = computeLeadTimeSummary(items, now, 30);
   assert.equal(summary.p50_ms, 2 * HOUR);
   assert.equal(summary.waiting_count, 1);
   assert.equal(summary.sample_count, 3);
+});
+
+test("computePipelineMetrics calculates two-hop dependency pipeline (kit tag -> adoption lag -> app release)", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  const items: MetricsSourceItem[] = [
+    // Completed 2-hop: kit merge -> 2h -> kit tag -> 3h adoption lag -> host bump -> 1h -> host ios release (6h total)
+    {
+      chat_id: "fb_00000000000000a1",
+      app: "pager",
+      app_repo: "acme/pager",
+      headline: "Right-align area pills",
+      category: "design",
+      area: "UI",
+      release_tag: "v0.30.0",
+      release_url: "https://github.com/acme/kit/releases/tag/v0.30.0",
+      track: "ios",
+      hidden: false,
+      opened_at: now - 10 * HOUR,
+      merged_at: now - 8 * HOUR,
+      released_at: now - 6 * HOUR,
+      builder_agent: "claude",
+      builder_model: "claude-sonnet-4-6",
+      source_repo: "acme/kit",
+      downstream_repo: "acme/pager",
+      downstream_commit_sha: SHA_2,
+      downstream_commit_url: `https://github.com/acme/pager/commit/${SHA_2}`,
+      downstream_merged_at: now - 3 * HOUR,
+      downstream_release_tag: "ios-v1.26.0",
+      downstream_release_url: "https://github.com/acme/pager/releases/tag/ios-v1.26.0",
+      downstream_released_at: now - 2 * HOUR,
+      commits: [
+        {
+          sha: SHA_1,
+          title: "feat(sdk): align area pills",
+          at: new Date(now - 8 * HOUR).toISOString(),
+          url: `https://github.com/acme/kit/commit/${SHA_1}`,
+          ci: "success",
+          release: null,
+        },
+      ],
+    },
+    // In-flight 2-hop: kit released 4h ago, bump merged 1h ago, awaiting host app release
+    {
+      chat_id: "fb_00000000000000a2",
+      app: "pager",
+      app_repo: "acme/pager",
+      headline: "Keep composer focus",
+      category: "fix",
+      area: "Composer",
+      release_tag: "v0.14.0",
+      release_url: "https://github.com/acme/chatkit/releases/tag/v0.14.0",
+      track: "ios",
+      hidden: false,
+      opened_at: now - 7 * HOUR,
+      merged_at: now - 5 * HOUR,
+      released_at: now - 4 * HOUR,
+      builder_agent: null,
+      builder_model: null,
+      source_repo: "acme/chatkit",
+      downstream_repo: "acme/pager",
+      downstream_commit_sha: SHA_1,
+      downstream_commit_url: `https://github.com/acme/pager/commit/${SHA_1}`,
+      downstream_merged_at: now - 1 * HOUR,
+      downstream_release_tag: null,
+      downstream_release_url: null,
+      downstream_released_at: null,
+      commits: [
+        {
+          sha: SHA_2,
+          title: "fix(chatkit): keep focus",
+          at: new Date(now - 5 * HOUR).toISOString(),
+          url: `https://github.com/acme/chatkit/commit/${SHA_2}`,
+          ci: "success",
+          release: null,
+        },
+      ],
+    },
+  ];
+
+  const m = computePipelineMetrics(items, now, { window: "30d" });
+  const dh = m.dependency_hops;
+  assert.equal(dh.summary.total_count, 2);
+  assert.equal(dh.summary.completed_count, 1);
+  assert.equal(dh.summary.awaiting_app_release_count, 1);
+  assert.equal(dh.summary.kit_lead_time.p50_ms, 90 * 60_000, "median of 1h and 2h");
+  assert.equal(dh.summary.adoption_lag.p50_ms, 3 * HOUR);
+  assert.equal(dh.summary.downstream_lead_time.p50_ms, 1 * HOUR);
+  assert.equal(dh.summary.two_hop_total.p50_ms, 6 * HOUR);
+  assert.equal(dh.by_repo.length, 2);
+  assert.equal(dh.items[0].stage, "awaiting_app_release", "in-flight items sort before completed ones");
+  assert.equal(dh.items[1].stage, "released");
+  assert.equal(dh.items[1].two_hop_total_ms, 6 * HOUR);
 });
