@@ -227,7 +227,7 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 	if tail := screenTail(screen, 10); tail != "" {
 		summary += " Screen: " + tail
 	}
-	_, err = inbox.New(cfg.StateDir).Append(inbox.Event{
+	_, _, err = appendRoutedEvent(cfg, inbox.Event{
 		Kind:      "builder_blocked",
 		ChatID:    m.ChatID,
 		App:       m.App,

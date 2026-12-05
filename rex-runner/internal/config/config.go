@@ -9,18 +9,21 @@ import (
 )
 
 const (
-	DefaultSessionName     = "feedback-loop"
-	DefaultCoordWindow     = "fable-coordinator"
-	DefaultCoordAgent      = "claude"
-	DefaultCoordLauncher   = "cly"
-	DefaultCoordModel      = "claude-fable-5-2"
-	DefaultAgyCoordModel   = "gemini-4-neon-medium"
-	DefaultAgyBuilderModel = "gemini-4-neon-high"
-	DefaultBuilderAgent    = "claude"
-	DefaultWorkerURL       = "https://featurekit.jai-f89.workers.dev"
+	DefaultSessionName        = "feedback-loop"
+	DefaultCoordWindow        = "fable-coordinator"
+	DefaultCoordAgent         = "claude"
+	DefaultCoordLauncher      = "cly"
+	DefaultCoordModel         = "claude-fable-5-2"
+	DefaultAgyCoordModel      = "gemini-4-neon-medium"
+	DefaultAgyBuilderModel    = "gemini-4-neon-high"
+	DefaultBuilderAgent       = "claude"
+	DefaultOrchestratorWindow = "orchestrator"
+	DefaultOrchestratorAgent  = "agy"
+	DefaultOrchestratorModel  = "gemini-4-neon-high"
+	DefaultWorkerURL          = "https://featurekit.jai-f89.workers.dev"
 )
 
-// Config holds runtime paths and options for rex-runner.
+// Config holds runtime paths and options for feedbackkit-runner.
 type Config struct {
 	SessionName     string
 	CoordWindow     string
@@ -29,8 +32,16 @@ type Config struct {
 	CoordLauncher   string
 	CoordModel      string
 	ClaudeSwitchBin string
-	BuilderAgent    string
-	BuilderModel    string
+	// Optional 3-layer routing (Main Session -> Orchestrator -> Builders).
+	// Disabled by default for 100% backwards compatibility with 2-layer setups.
+	OrchestratorEnabled  bool
+	OrchestratorWindow   string
+	OrchestratorDir      string
+	OrchestratorAgent    string
+	OrchestratorLauncher string
+	OrchestratorModel    string
+	BuilderAgent         string
+	BuilderModel         string
 	// BuilderConfigDir is passed to Claude builders as CLAUDE_CONFIG_DIR, so they run on that Claude account.
 	// Empty leaves the builder on the default account.
 	BuilderConfigDir string
@@ -40,8 +51,8 @@ type Config struct {
 	RexBinary        string
 	WorkerURL        string
 	RunnerToken      string
-	// ClaimApps restricts which apps rex-runner may claim from the Worker.
-	// Empty by default so rex-runner is strictly nondestructive to the existing Python/Orca runner.
+	// ClaimApps restricts which apps feedbackkit-runner may claim from the Worker.
+	// Empty by default so feedbackkit-runner is strictly nondestructive to the existing Python/Orca runner.
 	ClaimApps map[string]bool
 }
 
@@ -49,21 +60,27 @@ type Config struct {
 func Default() Config {
 	home, _ := os.UserHomeDir()
 	return Config{
-		SessionName:      envOr("FEEDBACK_REX_SESSION", DefaultSessionName),
-		CoordWindow:      envOr("FEEDBACK_COORD_WINDOW", DefaultCoordWindow),
-		CoordDir:         envOr("FEEDBACK_COORD_DIR", filepath.Join(home, "Developer", "feedback-coordinator")),
-		CoordAgent:       envOr("FEEDBACK_COORD_AGENT", DefaultCoordAgent),
-		CoordLauncher:    envOr("FEEDBACK_COORD_LAUNCHER", DefaultCoordLauncher),
-		CoordModel:       envOr("FEEDBACK_COORD_MODEL", envOr("FABLE_MODEL", DefaultCoordModel)),
-		ClaudeSwitchBin:  envOr("CLAUDE_SWITCH_BIN", ""),
-		BuilderAgent:     envOr("FEEDBACK_BUILDER_AGENT", DefaultBuilderAgent),
-		BuilderModel:     envOr("FEEDBACK_BUILDER_MODEL", ""),
-		BuilderConfigDir: envOr("FEEDBACK_BUILDER_CONFIG_DIR", ""),
-		RunsDir:          envOr("FEEDBACK_RUNS_DIR", filepath.Join(home, "Developer", "feedback-runs")),
-		StateDir:         envOr("FEEDBACK_REX_STATE_DIR", filepath.Join(home, "Library", "Application Support", "feedbackkit-rex-runner")),
-		CredsPath:        envOr("FEEDBACK_CREDS_PATH", filepath.Join(home, ".credentials", "feedbackkit")),
-		RexBinary:        envOr("REX_BIN", "rex"),
-		ClaimApps:        map[string]bool{},
+		SessionName:          envOr("FEEDBACK_REX_SESSION", DefaultSessionName),
+		CoordWindow:          envOr("FEEDBACK_COORD_WINDOW", DefaultCoordWindow),
+		CoordDir:             envOr("FEEDBACK_COORD_DIR", filepath.Join(home, "Developer", "feedback-coordinator")),
+		CoordAgent:           envOr("FEEDBACK_COORD_AGENT", DefaultCoordAgent),
+		CoordLauncher:        envOr("FEEDBACK_COORD_LAUNCHER", DefaultCoordLauncher),
+		CoordModel:           envOr("FEEDBACK_COORD_MODEL", envOr("FABLE_MODEL", DefaultCoordModel)),
+		ClaudeSwitchBin:      envOr("CLAUDE_SWITCH_BIN", ""),
+		OrchestratorEnabled:  envBool("FEEDBACK_ORCHESTRATOR_ENABLED", false),
+		OrchestratorWindow:   envOr("FEEDBACK_ORCHESTRATOR_WINDOW", DefaultOrchestratorWindow),
+		OrchestratorDir:      envOr("FEEDBACK_ORCHESTRATOR_DIR", filepath.Join(home, "Developer", "feedback-orchestrator")),
+		OrchestratorAgent:    envOr("FEEDBACK_ORCHESTRATOR_AGENT", DefaultOrchestratorAgent),
+		OrchestratorLauncher: envOr("FEEDBACK_ORCHESTRATOR_LAUNCHER", ""),
+		OrchestratorModel:    envOr("FEEDBACK_ORCHESTRATOR_MODEL", DefaultOrchestratorModel),
+		BuilderAgent:         envOr("FEEDBACK_BUILDER_AGENT", DefaultBuilderAgent),
+		BuilderModel:         envOr("FEEDBACK_BUILDER_MODEL", ""),
+		BuilderConfigDir:     envOr("FEEDBACK_BUILDER_CONFIG_DIR", ""),
+		RunsDir:              envOr("FEEDBACK_RUNS_DIR", filepath.Join(home, "Developer", "feedback-runs")),
+		StateDir:             envOr("FEEDBACK_RUNNER_STATE_DIR", envOr("FEEDBACK_REX_STATE_DIR", filepath.Join(home, "Library", "Application Support", "feedbackkit-rex-runner"))),
+		CredsPath:            envOr("FEEDBACK_CREDS_PATH", filepath.Join(home, ".credentials", "feedbackkit")),
+		RexBinary:            envOr("REX_BIN", "rex"),
+		ClaimApps:            map[string]bool{},
 	}
 }
 
@@ -276,6 +293,92 @@ func loadRuntimeStringListMap(stateDir, key string) map[string][]string {
 	return out
 }
 
+// LoadRuntimeOrchestratorEnabled returns whether 3-layer routing is enabled:
+// `FEEDBACK_ORCHESTRATOR_ENABLED` wins, else `orchestrator_enabled` in `<stateDir>/config.json`, else base.
+func LoadRuntimeOrchestratorEnabled(stateDir string, base bool) bool {
+	if raw := strings.TrimSpace(os.Getenv("FEEDBACK_ORCHESTRATOR_ENABLED")); raw != "" {
+		return parseBool(raw, base)
+	}
+	return loadRuntimeBool(stateDir, "orchestrator_enabled", base)
+}
+
+// LoadRuntimeOrchestratorWindow returns the Tab 2 Rex window label: `FEEDBACK_ORCHESTRATOR_WINDOW` wins,
+// else `orchestrator_window` in `<stateDir>/config.json`, else base.
+func LoadRuntimeOrchestratorWindow(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_ORCHESTRATOR_WINDOW")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "orchestrator_window", base)
+}
+
+// LoadRuntimeOrchestratorDir returns the Tab 2 working directory: `FEEDBACK_ORCHESTRATOR_DIR` wins,
+// else `orchestrator_dir` in `<stateDir>/config.json`, else base.
+func LoadRuntimeOrchestratorDir(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_ORCHESTRATOR_DIR")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "orchestrator_dir", base)
+}
+
+// LoadRuntimeOrchestratorAgent returns the Tab 2 agent (`agy` or `claude`): `FEEDBACK_ORCHESTRATOR_AGENT` wins,
+// else `orchestrator_agent` in `<stateDir>/config.json`, else base.
+func LoadRuntimeOrchestratorAgent(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_ORCHESTRATOR_AGENT")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "orchestrator_agent", base)
+}
+
+// LoadRuntimeOrchestratorLauncher returns the Tab 2 Claude account launcher: `FEEDBACK_ORCHESTRATOR_LAUNCHER` wins,
+// else `orchestrator_launcher` in `<stateDir>/config.json`, else base.
+func LoadRuntimeOrchestratorLauncher(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_ORCHESTRATOR_LAUNCHER")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "orchestrator_launcher", base)
+}
+
+// LoadRuntimeOrchestratorModel returns the Tab 2 model: `FEEDBACK_ORCHESTRATOR_MODEL` wins,
+// else `orchestrator_model` in `<stateDir>/config.json`, else base.
+func LoadRuntimeOrchestratorModel(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_ORCHESTRATOR_MODEL")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "orchestrator_model", base)
+}
+
+// ApplyRuntimeOverrides reloads runtime agent, model, and orchestrator overrides from `<stateDir>/config.json`
+// while preserving explicit environment-variable overrides.
+func ApplyRuntimeOverrides(cfg Config) Config {
+	cfg.CoordAgent = LoadRuntimeCoordAgent(cfg.StateDir, cfg.CoordAgent)
+	cfg.CoordLauncher = LoadRuntimeCoordLauncher(cfg.StateDir, cfg.CoordLauncher)
+	cfg.CoordModel = LoadRuntimeCoordModel(cfg.StateDir, cfg.CoordModel)
+	cfg.OrchestratorEnabled = LoadRuntimeOrchestratorEnabled(cfg.StateDir, cfg.OrchestratorEnabled)
+	cfg.OrchestratorWindow = LoadRuntimeOrchestratorWindow(cfg.StateDir, cfg.OrchestratorWindow)
+	cfg.OrchestratorDir = LoadRuntimeOrchestratorDir(cfg.StateDir, cfg.OrchestratorDir)
+	cfg.OrchestratorAgent = LoadRuntimeOrchestratorAgent(cfg.StateDir, cfg.OrchestratorAgent)
+	cfg.OrchestratorLauncher = LoadRuntimeOrchestratorLauncher(cfg.StateDir, cfg.OrchestratorLauncher)
+	cfg.OrchestratorModel = LoadRuntimeOrchestratorModel(cfg.StateDir, cfg.OrchestratorModel)
+	cfg.BuilderAgent = LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
+	cfg.BuilderModel = LoadRuntimeBuilderModel(cfg.StateDir, cfg.BuilderModel)
+	return cfg
+}
+
+func loadRuntimeBool(stateDir, key string, fallback bool) bool {
+	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
+	if err != nil {
+		return fallback
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return fallback
+	}
+	if v, ok := m[key].(bool); ok {
+		return v
+	}
+	return fallback
+}
+
 func loadRuntimeString(stateDir, key, fallback string) string {
 	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
 	if err != nil {
@@ -308,4 +411,23 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	return parseBool(v, fallback)
+}
+
+func parseBool(raw string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }

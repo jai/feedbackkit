@@ -13,8 +13,68 @@ import (
 	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
 )
+
+// persistentTabSpec describes one long-lived Rex tab supervised by feedbackkit-runner
+// (Tab 1 Coordinator Main or optional Tab 2 Orchestrator).
+type persistentTabSpec struct {
+	Role        string       // "coordinator" | "orchestrator"
+	Target      inbox.Target // inbox.TargetMain | inbox.TargetOrchestrator
+	WindowLabel string
+	Dir         string
+	Agent       string
+	Launcher    string
+	Model       string
+	ClaudeName  string
+}
+
+func mainTabSpec(cfg config.Config) persistentTabSpec {
+	win := strings.TrimSpace(cfg.CoordWindow)
+	if win == "" {
+		win = config.DefaultCoordWindow
+	}
+	return persistentTabSpec{
+		Role:        "coordinator",
+		Target:      inbox.TargetMain,
+		WindowLabel: win,
+		Dir:         cfg.CoordDir,
+		Agent:       cfg.CoordAgent,
+		Launcher:    cfg.CoordLauncher,
+		Model:       cfg.CoordModel,
+		ClaudeName:  "feedback-coordinator",
+	}
+}
+
+func orchestratorTabSpec(cfg config.Config) persistentTabSpec {
+	win := strings.TrimSpace(cfg.OrchestratorWindow)
+	if win == "" {
+		win = config.DefaultOrchestratorWindow
+	}
+	agent := strings.TrimSpace(cfg.OrchestratorAgent)
+	if agent == "" {
+		agent = config.DefaultOrchestratorAgent
+	}
+	model := strings.TrimSpace(cfg.OrchestratorModel)
+	if model == "" {
+		model = config.DefaultOrchestratorModel
+	}
+	launcher := strings.TrimSpace(cfg.OrchestratorLauncher)
+	if launcher == "" {
+		launcher = cfg.CoordLauncher
+	}
+	return persistentTabSpec{
+		Role:        "orchestrator",
+		Target:      inbox.TargetOrchestrator,
+		WindowLabel: win,
+		Dir:         cfg.OrchestratorDir,
+		Agent:       agent,
+		Launcher:    launcher,
+		Model:       model,
+		ClaudeName:  "feedback-orchestrator",
+	}
+}
 
 const (
 	coordRestartCooldown = 60 * time.Second
@@ -169,13 +229,22 @@ var agyCoordStarted = func(coordDir string) bool {
 	return err == nil
 }
 
-// coordinatorCommand builds the command that launches or resumes the feedback coordinator inside Rex
-// without any wrapper shell script. Supports both Claude (`claude-switch`) and Antigravity (`agy`).
+// coordinatorCommand builds the command that launches or resumes the Tab 1 feedback coordinator inside Rex.
 func coordinatorCommand(cfg config.Config, sessionID string, hasTranscript bool) []string {
-	if strings.EqualFold(strings.TrimSpace(cfg.CoordAgent), "agy") {
-		model := strings.TrimSpace(cfg.CoordModel)
+	return tabCommand(cfg, mainTabSpec(cfg), sessionID, hasTranscript)
+}
+
+// tabCommand builds the command that launches or resumes one persistent tab (coordinator or orchestrator)
+// inside Rex without any wrapper shell script. Supports both Claude (`claude-switch`) and Antigravity (`agy`).
+func tabCommand(cfg config.Config, spec persistentTabSpec, sessionID string, hasTranscript bool) []string {
+	if strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
+		model := strings.TrimSpace(spec.Model)
 		if model == "" || strings.HasPrefix(model, "claude-fable") {
-			model = config.DefaultAgyCoordModel
+			if spec.Target == inbox.TargetOrchestrator {
+				model = config.DefaultOrchestratorModel
+			} else {
+				model = config.DefaultAgyCoordModel
+			}
 		}
 		args := []string{
 			"env", "REX_SESSION_NAMING=false",
@@ -187,11 +256,11 @@ func coordinatorCommand(cfg config.Config, sessionID string, hasTranscript bool)
 		return args
 	}
 	bin := resolveClaudeSwitchBin(cfg.ClaudeSwitchBin)
-	model := strings.TrimSpace(cfg.CoordModel)
+	model := strings.TrimSpace(spec.Model)
 	if model == "" {
 		model = config.DefaultCoordModel
 	}
-	launcher := strings.TrimSpace(cfg.CoordLauncher)
+	launcher := strings.TrimSpace(spec.Launcher)
 	if launcher == "" {
 		launcher = config.DefaultCoordLauncher
 	}
@@ -210,7 +279,11 @@ func coordinatorCommand(cfg config.Config, sessionID string, hasTranscript bool)
 	if sessionID != "" {
 		args = append(args, "--session-id", sessionID)
 	}
-	args = append(args, "--name", "feedback-coordinator")
+	claudeName := spec.ClaudeName
+	if claudeName == "" {
+		claudeName = "feedback-coordinator"
+	}
+	args = append(args, "--name", claudeName)
 	return args
 }
 
@@ -343,13 +416,13 @@ var alertCoordinatorDown = func(reason string) {
 // coordWatchdog supervises the feedback coordinator pane inside `rex-runner serve`.
 // It enforces restart cooldown + sliding-window caps so a broken account never thrash-loops.
 type coordWatchdog struct {
-	mu           sync.Mutex
-	restarts     []time.Time
-	lastRestart  time.Time
-	now          func() time.Time
-	cooldown     time.Duration
-	window       time.Duration
-	maxInWindow  int
+	mu          sync.Mutex
+	restarts    []time.Time
+	lastRestart time.Time
+	now         func() time.Time
+	cooldown    time.Duration
+	window      time.Duration
+	maxInWindow int
 }
 
 func newCoordWatchdog() *coordWatchdog {
@@ -383,9 +456,14 @@ func (w *coordWatchdog) allowRestart() (bool, string) {
 	return true, ""
 }
 
-// check verifies that the coordinator window exists and Claude is healthy inside it.
-// Returns (updatedCoord, changed, err). When changed is true, callers should rebind OSC 7501 streaming.
+// check verifies that the Tab 1 coordinator window exists and its agent is healthy inside it.
 func (w *coordWatchdog) check(ctx context.Context, cfg config.Config, rc *rex.Client, current rex.CreatedWindow) (rex.CreatedWindow, bool, error) {
+	return w.checkTab(ctx, cfg, rc, mainTabSpec(cfg), current)
+}
+
+// checkTab verifies that one persistent tab (coordinator or orchestrator) exists and its agent is healthy.
+// Returns (updatedTab, changed, err). When changed is true, callers should rebind OSC 7501 tracking.
+func (w *coordWatchdog) checkTab(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec, current rex.CreatedWindow) (rex.CreatedWindow, bool, error) {
 	sess, err := findCoordSession(ctx, cfg, rc)
 	if err != nil {
 		return current, false, err
@@ -397,24 +475,24 @@ func (w *coordWatchdog) check(ctx context.Context, cfg config.Config, rc *rex.Cl
 			return current, false, err
 		}
 		for i := range wins {
-			if wins[i].Label == cfg.CoordWindow {
+			if wins[i].Label == spec.WindowLabel {
 				liveWin = &wins[i]
 				break
 			}
 		}
 	}
 
-	// Case 1: session or coordinator tab vanished.
+	// Case 1: session or target tab vanished.
 	if sess == nil || liveWin == nil {
 		ok, why := w.allowRestart()
 		if !ok {
-			alertCoordinatorDown(why)
+			alertCoordinatorDown(fmt.Sprintf("%s: %s", spec.Role, why))
 			return current, false, nil
 		}
-		log.Printf("coordinator watchdog: tab missing; recreating via claude-switch")
-		recreated, err := ensureCoordinator(ctx, cfg, rc)
+		log.Printf("%s watchdog: tab %q missing; recreating (%s)", spec.Role, spec.WindowLabel, spec.Agent)
+		recreated, err := ensurePersistentTab(ctx, cfg, rc, spec)
 		if err != nil {
-			alertCoordinatorDown("recreate failed: " + err.Error())
+			alertCoordinatorDown(fmt.Sprintf("%s recreate failed: %s", spec.Role, err.Error()))
 			return current, false, err
 		}
 		return recreated, true, nil
@@ -432,12 +510,12 @@ func (w *coordWatchdog) check(ctx context.Context, cfg config.Config, rc *rex.Cl
 	if err != nil {
 		return updated, rebound, err
 	}
-	// Auto-dismiss non-destructive Claude Code nag modals (e.g. "We recommend compacting earlier · esc not now")
-	// so the coordinator never stalls overnight waiting for Escape.
+	// Auto-dismiss non-destructive nag modals (e.g. "We recommend compacting earlier · esc not now")
+	// so persistent tabs never stall overnight waiting for Escape.
 	if rex.DialogMarker(screen) == "esc not now" {
-		log.Printf("coordinator watchdog: dismissing %q modal via Escape in %s", "esc not now", updated.BlockID)
+		log.Printf("%s watchdog: dismissing %q modal via Escape in %s", spec.Role, "esc not now", updated.BlockID)
 		if err := rc.SendKey(ctx, updated.SessionID, updated.BlockID, "escape"); err != nil {
-			log.Printf("coordinator watchdog: send escape failed: %v", err)
+			log.Printf("%s watchdog: send escape failed: %v", spec.Role, err)
 		}
 		return updated, rebound, nil
 	}
@@ -448,23 +526,27 @@ func (w *coordWatchdog) check(ctx context.Context, cfg config.Config, rc *rex.Cl
 
 	ok, why := w.allowRestart()
 	if !ok {
-		alertCoordinatorDown(fmt.Sprintf("%s (%s)", reason, why))
+		alertCoordinatorDown(fmt.Sprintf("%s %s (%s)", spec.Role, reason, why))
 		return updated, rebound, nil
 	}
-	log.Printf("coordinator watchdog: detected %s in %s; relaunching (%s)", reason, updated.BlockID, cfg.CoordAgent)
-	if reason == "rate_limit" && !strings.EqualFold(strings.TrimSpace(cfg.CoordAgent), "agy") {
-		if sid, err := ensureCoordSessionID(cfg.CoordDir); err == nil {
-			scanLimitForAccount(ctx, cfg, sid)
+	log.Printf("%s watchdog: detected %s in %s; relaunching (%s)", spec.Role, reason, updated.BlockID, spec.Agent)
+	if reason == "rate_limit" && !strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
+		if sid, err := ensureCoordSessionID(spec.Dir); err == nil {
+			scanCfg := cfg
+			if spec.Launcher != "" {
+				scanCfg.CoordLauncher = spec.Launcher
+			}
+			scanLimitForAccount(ctx, scanCfg, sid)
 		}
 	}
 	if err := rc.CloseWindow(ctx, updated.SessionID, updated.WindowID); err != nil {
-		log.Printf("coordinator watchdog: close old window %s failed: %v", updated.WindowID, err)
+		log.Printf("%s watchdog: close old window %s failed: %v", spec.Role, updated.WindowID, err)
 	}
-	recreated, err := ensureCoordinator(ctx, cfg, rc)
+	recreated, err := ensurePersistentTab(ctx, cfg, rc, spec)
 	if err != nil {
-		alertCoordinatorDown("relaunch failed: " + err.Error())
+		alertCoordinatorDown(fmt.Sprintf("%s relaunch failed: %s", spec.Role, err.Error()))
 		return updated, rebound, err
 	}
-	log.Printf("coordinator watchdog: relaunched coordinator session=%s window=%s block=%s", recreated.SessionID, recreated.WindowID, recreated.BlockID)
+	log.Printf("%s watchdog: relaunched %s session=%s window=%s block=%s", spec.Role, spec.Role, recreated.SessionID, recreated.WindowID, recreated.BlockID)
 	return recreated, true, nil
 }

@@ -13,12 +13,37 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
-// Event is a serialized message queued for the Fable coordinator.
-// Builders and the wake-up loop append Events to inbox.jsonl instead of
-// writing directly to Fable's TTY, preventing concurrent output collisions.
+// Target identifies which persistent Rex tab's FIFO inbox owns an event.
+type Target string
+
+const (
+	TargetMain         Target = "main"         // Tab 1: Coordinator Main (inbox.jsonl)
+	TargetOrchestrator Target = "orchestrator" // Tab 2: Orchestrator (orchestrator.inbox.jsonl)
+)
+
+// Route maps an event kind to its owning inbox target.
+// In 2-layer mode (threeLayer=false), every event goes to TargetMain.
+// In 3-layer mode (threeLayer=true), Tab 1 (TargetMain) receives only user
+// messages and clean orchestrator handbacks while Tab 2 (TargetOrchestrator)
+// absorbs delegations and all builder lifecycle chatter.
+func Route(threeLayer bool, kind string) Target {
+	if !threeLayer {
+		return TargetMain
+	}
+	switch kind {
+	case "main_brief", "spawned", "builder_update", "builder_blocked", "reap_notice":
+		return TargetOrchestrator
+	default:
+		return TargetMain
+	}
+}
+
+// Event is a serialized message queued for a persistent Rex tab inbox.
+// Builders, the orchestrator, and the wake-up loop append Events to a locked
+// JSONL file instead of writing directly to a TTY, preventing concurrent collisions.
 type Event struct {
 	ID        string    `json:"id"`
-	Kind      string    `json:"kind"` // new_chat | user_reply | spawned | builder_update | builder_blocked | reap_notice
+	Kind      string    `json:"kind"` // new_chat | user_reply | main_brief | orchestrator_report | spawned | builder_update | builder_blocked | reap_notice
 	ChatID    string    `json:"chat_id,omitempty"`
 	App       string    `json:"app,omitempty"`
 	Repo      string    `json:"repo,omitempty"`
@@ -38,18 +63,30 @@ type cursorFile struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// Queue manages an append-only FIFO `inbox.jsonl` with an atomic ack cursor.
+// Queue manages an append-only FIFO JSONL inbox with an atomic ack cursor.
 type Queue struct {
-	Dir string
+	Dir    string
+	Prefix string
 }
 
 func New(dir string) *Queue {
 	return &Queue{Dir: dir}
 }
 
-func (q *Queue) logPath() string    { return filepath.Join(q.Dir, "inbox.jsonl") }
-func (q *Queue) cursorPath() string { return filepath.Join(q.Dir, "inbox.cursor.json") }
-func (q *Queue) lockPath() string   { return filepath.Join(q.Dir, "inbox.lock") }
+// ForTarget returns the Queue for the given persistent tab target.
+// TargetMain uses the legacy inbox.jsonl / inbox.cursor.json / inbox.lock names;
+// TargetOrchestrator uses separate orchestrator.inbox.* files so the two layers
+// never share locks or cursors.
+func ForTarget(dir string, target Target) *Queue {
+	if target == TargetOrchestrator {
+		return &Queue{Dir: dir, Prefix: "orchestrator."}
+	}
+	return &Queue{Dir: dir}
+}
+
+func (q *Queue) logPath() string    { return filepath.Join(q.Dir, q.Prefix+"inbox.jsonl") }
+func (q *Queue) cursorPath() string { return filepath.Join(q.Dir, q.Prefix+"inbox.cursor.json") }
+func (q *Queue) lockPath() string   { return filepath.Join(q.Dir, q.Prefix+"inbox.lock") }
 
 func (q *Queue) withLock(fn func() error) error {
 	if err := os.MkdirAll(q.Dir, 0o700); err != nil {
@@ -185,10 +222,19 @@ func (q *Queue) readAllLocked() ([]Event, error) {
 	return out, sc.Err()
 }
 
-// FormatBatch renders queued events into a compact prompt block for Fable.
+// FormatBatch renders queued events into a compact prompt block for Tab 1 (main).
 func FormatBatch(events []Event) string {
+	return FormatBatchFor(TargetMain, events)
+}
+
+// FormatBatchFor renders queued events into a compact prompt block labeled for target.
+func FormatBatchFor(target Target, events []Event) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[feedbackkit-runner inbox: %d event(s)]\n", len(events))
+	if target == TargetOrchestrator {
+		fmt.Fprintf(&b, "[feedbackkit-runner orchestrator inbox: %d event(s)]\n", len(events))
+	} else {
+		fmt.Fprintf(&b, "[feedbackkit-runner inbox: %d event(s)]\n", len(events))
+	}
 	for i, ev := range events {
 		fmt.Fprintf(&b, "%d. [%s]", i+1, ev.Kind)
 		if ev.ChatID != "" {

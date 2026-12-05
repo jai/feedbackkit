@@ -42,3 +42,68 @@ func TestInboxFIFOAppendPendingAckAndFormat(t *testing.T) {
 		t.Fatalf("unexpected post-ack pending: %+v cursor=%d err=%v", pending, cursor, err)
 	}
 }
+
+func TestRouteAndDualTargetIsolation(t *testing.T) {
+	// 2-layer mode routes every event kind to TargetMain.
+	for _, kind := range []string{"new_chat", "user_reply", "orchestrator_report", "main_brief", "spawned", "builder_update", "builder_blocked", "reap_notice"} {
+		if got := Route(false, kind); got != TargetMain {
+			t.Fatalf("2-layer Route(%q) = %q, want %q", kind, got, TargetMain)
+		}
+	}
+	// 3-layer mode isolates user/handback traffic on TargetMain and builder/delegation traffic on TargetOrchestrator.
+	for _, kind := range []string{"new_chat", "user_reply", "orchestrator_report"} {
+		if got := Route(true, kind); got != TargetMain {
+			t.Fatalf("3-layer Route(%q) = %q, want %q", kind, got, TargetMain)
+		}
+	}
+	for _, kind := range []string{"main_brief", "spawned", "builder_update", "builder_blocked", "reap_notice"} {
+		if got := Route(true, kind); got != TargetOrchestrator {
+			t.Fatalf("3-layer Route(%q) = %q, want %q", kind, got, TargetOrchestrator)
+		}
+	}
+
+	dir := t.TempDir()
+	mainQ := ForTarget(dir, TargetMain)
+	orchQ := ForTarget(dir, TargetOrchestrator)
+
+	if _, err := mainQ.Append(Event{Kind: "new_chat", ChatID: "fb-1", Summary: "Hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orchQ.Append(Event{Kind: "main_brief", ChatID: "fb-1", Summary: "Build feature"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orchQ.Append(Event{Kind: "builder_update", ChatID: "fb-1", Status: "done", Summary: "Tests green"}); err != nil {
+		t.Fatal(err)
+	}
+
+	mainPending, mainCursor, err := mainQ.Pending()
+	if err != nil || len(mainPending) != 1 || mainPending[0].Kind != "new_chat" {
+		t.Fatalf("main pending = %+v err=%v", mainPending, err)
+	}
+	orchPending, orchCursor, err := orchQ.Pending()
+	if err != nil || len(orchPending) != 2 || orchPending[0].Kind != "main_brief" || orchPending[1].Kind != "builder_update" {
+		t.Fatalf("orch pending = %+v err=%v", orchPending, err)
+	}
+
+	orchFormatted := FormatBatchFor(TargetOrchestrator, orchPending)
+	if !strings.Contains(orchFormatted, "[feedbackkit-runner orchestrator inbox: 2 event(s)]") {
+		t.Fatalf("unexpected orchestrator header:\n%s", orchFormatted)
+	}
+
+	// Acking main does not affect orchestrator cursor.
+	if err := mainQ.Ack(mainCursor); err != nil {
+		t.Fatal(err)
+	}
+	if rem, _, _ := mainQ.Pending(); len(rem) != 0 {
+		t.Fatalf("expected 0 main pending after ack, got %d", len(rem))
+	}
+	if rem, _, _ := orchQ.Pending(); len(rem) != 2 {
+		t.Fatalf("expected orchestrator pending untouched after main ack, got %d", len(rem))
+	}
+	if err := orchQ.Ack(orchCursor); err != nil {
+		t.Fatal(err)
+	}
+	if rem, _, _ := orchQ.Pending(); len(rem) != 0 {
+		t.Fatalf("expected 0 orchestrator pending after ack, got %d", len(rem))
+	}
+}

@@ -20,6 +20,9 @@ import (
 const (
 	ActivityQueuedForCoordinator  = "Queued for coordinator"
 	ActivityCoordinatorReviewing  = "Coordinator reviewing"
+	ActivityQueuedForOrchestrator = "Queued for orchestrator"
+	ActivityOrchestratorReviewing = "Orchestrator reviewing"
+	ActivityOrchestratorVerifying = "Orchestrator verifying"
 	ActivityBuilderStarting       = "Builder starting"
 	ActivityBuilderWorking        = "Building"
 	ActivityBuilderWaiting        = "Builder waiting for input"
@@ -127,6 +130,9 @@ func isRunnerManagedActivity(activity string) bool {
 	case "",
 		ActivityQueuedForCoordinator,
 		ActivityCoordinatorReviewing,
+		ActivityQueuedForOrchestrator,
+		ActivityOrchestratorReviewing,
+		ActivityOrchestratorVerifying,
 		ActivityBuilderStarting,
 		ActivityBuilderWorking,
 		ActivityBuilderWaiting,
@@ -229,14 +235,37 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 	return changed, err
 }
 
-// drainActivityForEvent maps one inbox event delivered to the coordinator into the
+// drainActivityForEvent maps one main-inbox event delivered to Tab 1 into the
 // live activity string that chat should display once the coordinator has received it.
 func drainActivityForEvent(ev inbox.Event) (string, bool) {
+	return drainActivityForTargetEvent(inbox.TargetMain, ev)
+}
+
+// drainActivityForTargetEvent maps one drained inbox event for a specific layer target
+// (main coordinator vs orchestrator) into its live chat activity string.
+func drainActivityForTargetEvent(target inbox.Target, ev inbox.Event) (string, bool) {
 	if ev.ChatID == "" {
 		return "", false
 	}
+	if target == inbox.TargetOrchestrator {
+		switch ev.Kind {
+		case "main_brief", "builder_blocked":
+			return ActivityOrchestratorReviewing, true
+		case "builder_update":
+			switch ev.Status {
+			case string(state.StatusDone):
+				return ActivityOrchestratorVerifying, true
+			case string(state.StatusFailed):
+				return ActivityOrchestratorReviewing, true
+			default:
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
 	switch ev.Kind {
-	case "new_chat", "user_reply", "builder_blocked":
+	case "new_chat", "user_reply", "orchestrator_report", "builder_blocked":
 		return ActivityCoordinatorReviewing, true
 	case "builder_update":
 		switch ev.Status {
@@ -252,16 +281,22 @@ func drainActivityForEvent(ev inbox.Event) (string, bool) {
 	}
 }
 
-// updateDrainedChatActivities flips each chat whose inbox event was just delivered to
-// the coordinator pane to its active coordinator stage.
+// updateDrainedChatActivities flips each chat whose main-inbox event was just delivered
+// to Tab 1 to its active coordinator stage.
 func updateDrainedChatActivities(ctx context.Context, cfg config.Config, events []inbox.Event) {
+	updateDrainedChatActivitiesForTarget(ctx, cfg, inbox.TargetMain, events)
+}
+
+// updateDrainedChatActivitiesForTarget flips each chat whose inbox event was just delivered
+// to target (main or orchestrator) to its active stage.
+func updateDrainedChatActivitiesForTarget(ctx context.Context, cfg config.Config, target inbox.Target, events []inbox.Event) {
 	if len(events) == 0 || cfg.WorkerURL == "" || cfg.RunnerToken == "" {
 		return
 	}
 	var order []string
 	latest := map[string]string{}
 	for _, ev := range events {
-		act, ok := drainActivityForEvent(ev)
+		act, ok := drainActivityForTargetEvent(target, ev)
 		if !ok {
 			continue
 		}
@@ -275,6 +310,17 @@ func updateDrainedChatActivities(ctx context.Context, cfg config.Config, events 
 			log.Printf("update drained activity %s: %v", chatID, err)
 		}
 	}
+}
+
+// updateDelegateActivity sets a delegated chat's live activity to "Queued for orchestrator"
+// unless explicitActivity is supplied or the coordinator already set a custom working message.
+func updateDelegateActivity(ctx context.Context, cfg config.Config, chatID, explicitActivity string) error {
+	if act := normalizeActivity(explicitActivity); act != "" {
+		_, err := setChatActivity(ctx, cfg, chatID, true, act)
+		return err
+	}
+	_, err := setChatActivity(ctx, cfg, chatID, true, ActivityQueuedForOrchestrator, preserveCustomActivity())
+	return err
 }
 
 // updateSpawnActivity sets a newly spawned builder's initial live activity.

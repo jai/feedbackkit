@@ -1,50 +1,51 @@
-# rex-runner (Go)
+# feedbackkit-runner (Go)
 
-Nondestructive Go binary for the Superlogical Rex feedback loop. Runs in parallel with the existing Python Orca runner (`runner/`) without modifying or claiming its chats.
+Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-runner` symlink) for the FeedbackKit Rex Loop. Runs in parallel with the existing Python runner (`runner/`) without modifying or claiming its chats unless apps are explicitly opted in.
 
 ## Design
 
-- **Zero external dependencies:** standard library Go (`go 1.25+`), compiled to a single binary (`~/.local/bin/rex-runner`).
-- **Nondestructive by default:** `rex-runner serve` leaves `--claim-apps` empty by default so it never claims Worker messages belonging to the live Python Orca runner until apps are explicitly opted in.
-- **Per-run isolation & reboot recovery:** every spawned builder gets its own folder (`~/Developer/feedback-runs/<chat>/`) and `run.json` manifest (`chat_id`, `repo`, `agent`, `session_id`, `rex_window_id`, `status`). `rex-runner boot` restores the `feedback-loop` Rex session, Tab 1 Fable coordinator (`start.sh`), and any unfinished Claude, Codex, or Antigravity builder tabs.
-- **Serialized FIFO inbox:** `rex-runner report` appends events to `inbox.jsonl` (file-locked). `rex-runner serve` watches Rex OSC 7501 `program_status_changed` events and drains into Fable only when Fable is `idle` or `done`.
-- **Drain waits for the prompt:** before typing, drain reads the coordinator pane. If its last lines show a dialog or
-  menu (`Esc not now`, `Enter to confirm`, `Esc to cancel`, `Enter to select`), nothing is sent or acked; the events
-  stay queued and an alert goes out at most every 10 minutes (`FEEDBACK_ALERT_CMD <message>`, else a macOS
-  notification).
-- **Attachments reach the builders:** a claim is the one time the Worker hands over a message's screenshots (inline)
-  and names its videos. `serve` saves both under `<runs dir>/_shots/<chat>/` (`<message>-<n>.jpg`,
-  `<message>-video-<n>.mp4|mov`, each video fetched with `/runner/media`, and `frames.swift` to make stills from one)
-  and the inbox event's `attached:` line lists the paths, a video's length and how to look at it. The coordinator
-  passes those paths to its builders. One that could not be saved is named there too; the message is delivered
-  either way.
-- **Deterministic reaper:** `rex-runner reap` checks idle TTL, clean `git status`, and zero unpushed commits before closing Rex tabs; dirty/unpushed folders are marked `kept` and reported to Fable.
+- **Zero external dependencies:** standard library Go (`go 1.25+`), compiled to a single binary (`~/.local/bin/feedbackkit-runner`) with a backwards-compatible `~/.local/bin/rex-runner -> feedbackkit-runner` symlink so existing scripts and in-flight builders keep working.
+- **Nondestructive by default:** `feedbackkit-runner serve` leaves `--claim-apps` empty by default so it never claims Worker messages belonging to another runner until apps are explicitly opted in via `config.json` (`claim_apps`) or `--claim-apps`.
+- **Per-run isolation & reboot recovery:** every spawned builder gets its own folder (`~/Developer/feedback-runs/<chat>/`) and `run.json` manifest (`chat_id`, `repo`, `agent`, `session_id`, `rex_window_id`, `status`). `feedbackkit-runner boot` restores the `feedback-loop` Rex session, Tab 1 coordinator, optional Tab 2 orchestrator, and any unfinished Claude, Codex, or Antigravity builder tabs.
+- **Serialized FIFO inbox (2-layer or 3-layer):**
+  - **2-layer mode (default, 100% backwards-compatible):** all events append to `inbox.jsonl` (file-locked) and drain into Tab 1 (`coordinator`) when OSC 7501 reports `idle` or `done`.
+  - **3-layer mode (`"orchestrator_enabled": true` in `config.json` or `FEEDBACK_ORCHESTRATOR_ENABLED=1`):**
+    - **Tab 1 (Coordinator Main, `inbox.jsonl`):** receives ONLY `[new_chat]`, `[user_reply]`, and clean `[orchestrator_report]` handbacks. Delegates work via `feedbackkit-runner delegate --chat <id> --brief "..."`.
+    - **Tab 2 (Orchestrator, `orchestrator.inbox.jsonl`, default `agy` `gemini-4-neon-high`):** receives `[main_brief]` delegations and ALL noisy `[spawned]`, `[builder_update]`, `[builder_blocked]`, and `[reap_notice]` builder traffic. Manages builders, checks CI, bounces failures back silently, and escalates to Tab 1 via `feedbackkit-runner report --to main --chat <id> ...` only when verified done or genuinely needing user input.
+- **Drain waits for the prompt:** before typing, drain reads the target pane. If its last lines show a dialog or menu (`Esc not now`, `Enter to confirm`, `Esc to cancel`, `Enter to select`), nothing is sent or acked; events stay queued and an alert goes out at most every 10 minutes (`FEEDBACK_ALERT_CMD <message>`, else a macOS notification).
+- **Attachments reach the builders:** a claim is the one time the Worker hands over a message's screenshots (inline) and names its videos. `serve` saves both under `<runs dir>/_shots/<chat>/` and lists the saved paths on the inbox event's `attached:` line.
+- **Deterministic reaper:** `feedbackkit-runner reap` checks idle TTL, clean `git status`, and zero unpushed commits before closing Rex tabs; dirty/unpushed folders are marked `kept` and reported to the active inbox.
 
-## Builder account
+## Configuration (`<state dir>/config.json`)
 
-A Claude builder runs on the default Claude account unless a config dir is set. Set `FEEDBACK_BUILDER_CONFIG_DIR`, or
-`"builder_config_dir"` in `<state dir>/config.json` (read at each spawn and resume, so `spawn` from any shell and the
-launchd `serve` agree). The builder then starts as `env CLAUDE_CONFIG_DIR=<dir> claude ...`. The environment variable
-wins. The coordinator's account is `FEEDBACK_COORD_LAUNCHER`, or `"coord_launcher"` in the same file (`cly`, `cw`, `cl1`,
-`clk` or `cla`).
+All runtime keys hot-reload in `serve` without a restart (environment variables take precedence):
+
+- `claim_apps`: list of app slugs opted into claiming
+- `coord_agent`, `coord_model`, `coord_launcher`: Tab 1 coordinator settings
+- `orchestrator_enabled` (`bool`, default `false`): toggle 3-layer event routing
+- `orchestrator_window` (default `"orchestrator"`), `orchestrator_dir` (default `~/Developer/feedback-orchestrator`), `orchestrator_agent` (default `"agy"`), `orchestrator_model` (default `"gemini-4-neon-high"`), `orchestrator_launcher`: Tab 2 orchestrator settings
+- `builder_agent`, `builder_model`, `builder_config_dir`: default builder settings
+- `dependency_consumers`, `dependency_aliases`: two-hop kit-to-app release tracking for `sync-releases`
 
 ## Build & Install
 
 ```sh
 cd rex-runner
 make test
-make install   # installs ~/.local/bin/rex-runner
+make install   # atomically installs ~/.local/bin/feedbackkit-runner and symlinks ~/.local/bin/rex-runner -> feedbackkit-runner
 ```
 
 ## Commands
 
 ```sh
-rex-runner status --json
-rex-runner boot
-rex-runner spawn --chat fb-1a2b3c4d --app prhub --repo jai/prhub --agent claude --prompt "Fix font size"
-rex-runner report --chat fb-1a2b3c4d --status done --summary "Merged fix and verified CI"
-rex-runner reply --chat fb-1a2b3c4d --text "Which screen do you mean?" --ask   # the chat shows Needs you until the sender answers
-rex-runner drain
-rex-runner reap --dry-run
-rex-runner serve --claim-apps ""   # observe/local Rex loop only; add app slugs to opt into Worker claiming
+feedbackkit-runner status --json
+feedbackkit-runner boot
+feedbackkit-runner delegate --chat fb-1a2b3c4d --brief "Fix font size and verify CI"
+feedbackkit-runner spawn --chat fb-1a2b3c4d --app demo --repo owner/repo --agent agy --prompt "Fix font size"
+feedbackkit-runner report --chat fb-1a2b3c4d --status done --summary "Merged fix and verified CI"
+feedbackkit-runner report --to main --chat fb-1a2b3c4d --status done --summary "Verified CI green; ready to reply"
+feedbackkit-runner reply --chat fb-1a2b3c4d --text "Which screen do you mean?" --ask
+feedbackkit-runner drain --target auto
+feedbackkit-runner reap --dry-run
+feedbackkit-runner serve --claim-apps ""
 ```

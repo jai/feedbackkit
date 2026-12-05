@@ -43,3 +43,46 @@ func TestLoadRuntimeCoordLauncher(t *testing.T) {
 		t.Fatalf("env wins: got %q", got)
 	}
 }
+
+func TestLoadRuntimeOrchestratorOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FEEDBACK_ORCHESTRATOR_ENABLED", "")
+	t.Setenv("FEEDBACK_ORCHESTRATOR_WINDOW", "")
+	t.Setenv("FEEDBACK_ORCHESTRATOR_AGENT", "")
+	t.Setenv("FEEDBACK_ORCHESTRATOR_MODEL", "")
+
+	base := Default()
+	base.StateDir = dir
+	if base.OrchestratorEnabled {
+		t.Fatal("expected orchestrator disabled by default")
+	}
+	if base.OrchestratorWindow != DefaultOrchestratorWindow || base.OrchestratorAgent != DefaultOrchestratorAgent || base.OrchestratorModel != DefaultOrchestratorModel {
+		t.Fatalf("unexpected orchestrator defaults: %+v", base)
+	}
+
+	raw := []byte(`{
+		"orchestrator_enabled": true,
+		"orchestrator_window": "orch-tab",
+		"orchestrator_agent": "agy",
+		"orchestrator_model": "gemini-4-neon-xhigh"
+	}`)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ApplyRuntimeOverrides(base)
+	if !got.OrchestratorEnabled || got.OrchestratorWindow != "orch-tab" || got.OrchestratorModel != "gemini-4-neon-xhigh" {
+		t.Fatalf("from config.json: %+v", got)
+	}
+
+	t.Setenv("FEEDBACK_ORCHESTRATOR_ENABLED", "0")
+	t.Setenv("FEEDBACK_ORCHESTRATOR_MODEL", "gemini-4-neon-high")
+	baseEnv := Default()
+	baseEnv.StateDir = dir
+	gotEnv := ApplyRuntimeOverrides(baseEnv)
+	if gotEnv.OrchestratorEnabled {
+		t.Fatal("env FEEDBACK_ORCHESTRATOR_ENABLED=0 should override config.json")
+	}
+	if gotEnv.OrchestratorModel != "gemini-4-neon-high" {
+		t.Fatalf("env model should win, got %q", gotEnv.OrchestratorModel)
+	}
+}

@@ -218,14 +218,18 @@ type RexRunSummary struct {
 
 // RexStatusPayload is pushed to `POST /runner/rex-status` for the live `/about` dashboard.
 type RexStatusPayload struct {
-	SessionName       string          `json:"session_name"`
-	SessionActive     bool            `json:"session_active"`
-	CoordinatorActive bool            `json:"coordinator_active"`
-	CoordinatorState  string          `json:"coordinator_state"`
-	InboxPending      int             `json:"inbox_pending"`
-	DaemonRunning     bool            `json:"daemon_running"`
-	ClaimApps         []string        `json:"claim_apps"`
-	Runs              []RexRunSummary `json:"runs"`
+	SessionName              string          `json:"session_name"`
+	SessionActive            bool            `json:"session_active"`
+	CoordinatorActive        bool            `json:"coordinator_active"`
+	CoordinatorState         string          `json:"coordinator_state"`
+	InboxPending             int             `json:"inbox_pending"`
+	OrchestratorEnabled      bool            `json:"orchestrator_enabled,omitempty"`
+	OrchestratorActive       bool            `json:"orchestrator_active,omitempty"`
+	OrchestratorState        string          `json:"orchestrator_state,omitempty"`
+	OrchestratorInboxPending int             `json:"orchestrator_inbox_pending,omitempty"`
+	DaemonRunning            bool            `json:"daemon_running"`
+	ClaimApps                []string        `json:"claim_apps"`
+	Runs                     []RexRunSummary `json:"runs"`
 }
 
 // PushRexStatus publishes sanitized Rex runner telemetry to `POST /runner/rex-status`.
@@ -409,17 +413,17 @@ func (c *Client) UploadChangelogMedia(ctx context.Context, in ChangelogMediaUplo
 
 // ChangelogEntryPayload is sent to `POST /runner/changelog/entry`.
 type ChangelogEntryPayload struct {
-	ChatID             string `json:"chat_id"`
-	Headline           string `json:"headline,omitempty"`
-	Summary            string `json:"summary,omitempty"`
-	Category           string `json:"category,omitempty"`
-	Area               string `json:"area,omitempty"`
-	ReleaseTag         string `json:"release_tag,omitempty"`
-	ReleaseName        string `json:"release_name,omitempty"`
-	ReleaseURL         string `json:"release_url,omitempty"`
-	ReleasePublishedAt string `json:"release_published_at,omitempty"`
-	Track              string `json:"track,omitempty"`
-	VerifiedSHA        string `json:"verified_sha,omitempty"`
+	ChatID               string `json:"chat_id"`
+	Headline             string `json:"headline,omitempty"`
+	Summary              string `json:"summary,omitempty"`
+	Category             string `json:"category,omitempty"`
+	Area                 string `json:"area,omitempty"`
+	ReleaseTag           string `json:"release_tag,omitempty"`
+	ReleaseName          string `json:"release_name,omitempty"`
+	ReleaseURL           string `json:"release_url,omitempty"`
+	ReleasePublishedAt   string `json:"release_published_at,omitempty"`
+	Track                string `json:"track,omitempty"`
+	VerifiedSHA          string `json:"verified_sha,omitempty"`
 	Platform             string `json:"platform,omitempty"`
 	Grade                string `json:"grade,omitempty"`
 	BuilderAgent         string `json:"builder_agent,omitempty"`
@@ -479,17 +483,17 @@ type UnreleasedAgentSide struct {
 
 // UnreleasedChat is one shipped chat returned by `GET /runner/changelog/unreleased`.
 type UnreleasedChat struct {
-	ChatID            string              `json:"chat_id"`
-	App               string              `json:"app"`
-	Login             string              `json:"login"`
-	Repo              string              `json:"repo"`
-	Title             string              `json:"title"`
-	Area              *string             `json:"area,omitempty"`
-	Agent             UnreleasedAgentSide `json:"agent"`
-	Commits           []UnreleasedCommit  `json:"commits"`
-	EntryReleaseTag   *string             `json:"entry_release_tag,omitempty"`
-	EntryMergedAt     *int64              `json:"entry_merged_at,omitempty"`
-	EntryReleasedAt   *int64              `json:"entry_released_at,omitempty"`
+	ChatID                  string              `json:"chat_id"`
+	App                     string              `json:"app"`
+	Login                   string              `json:"login"`
+	Repo                    string              `json:"repo"`
+	Title                   string              `json:"title"`
+	Area                    *string             `json:"area,omitempty"`
+	Agent                   UnreleasedAgentSide `json:"agent"`
+	Commits                 []UnreleasedCommit  `json:"commits"`
+	EntryReleaseTag         *string             `json:"entry_release_tag,omitempty"`
+	EntryMergedAt           *int64              `json:"entry_merged_at,omitempty"`
+	EntryReleasedAt         *int64              `json:"entry_released_at,omitempty"`
 	EntryBuilderAgent       *string             `json:"entry_builder_agent,omitempty"`
 	EntryBuilderModel       *string             `json:"entry_builder_model,omitempty"`
 	EntrySourceRepo         *string             `json:"entry_source_repo,omitempty"`

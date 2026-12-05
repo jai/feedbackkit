@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,12 +32,7 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	cfg := config.Default()
-	cfg.CoordAgent = config.LoadRuntimeCoordAgent(cfg.StateDir, cfg.CoordAgent)
-	cfg.CoordLauncher = config.LoadRuntimeCoordLauncher(cfg.StateDir, cfg.CoordLauncher)
-	cfg.CoordModel = config.LoadRuntimeCoordModel(cfg.StateDir, cfg.CoordModel)
-	cfg.BuilderAgent = config.LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
-	cfg.BuilderModel = config.LoadRuntimeBuilderModel(cfg.StateDir, cfg.BuilderModel)
+	cfg := config.ApplyRuntimeOverrides(config.Default())
 	_ = cfg.LoadCredentials()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -49,6 +45,8 @@ func main() {
 		err = cmdPushStatus(ctx, cfg, os.Args[2:])
 	case "boot":
 		err = cmdBoot(ctx, cfg, os.Args[2:])
+	case "delegate":
+		err = cmdDelegate(ctx, cfg, os.Args[2:])
 	case "spawn":
 		err = cmdSpawn(ctx, cfg, os.Args[2:])
 	case "report":
@@ -87,6 +85,7 @@ Commands:
   status         Show Rex session, coordinator, optional orchestrator, inbox depth, and builder runs
   push-status    Publish sanitized Rex status snapshot to Worker (/about live dashboard)
   boot           Ensure feedback-loop session, Tab 1 coordinator, optional Tab 2 orchestrator, and resume unfinished runs
+  delegate       Enqueue a [main_brief] task from Tab 1 Coordinator to Tab 2 Orchestrator (3-layer mode)
   spawn          Create an isolated run folder + run.json, open a Rex tab, enqueue inbox
   report         Record builder progress/completion (or orchestrator handback via --to main), upload visual proof media, and enqueue inbox
   reply          Post a user-facing reply/status/area/after-media back to the FeedbackKit Worker (phone/app)
@@ -97,23 +96,40 @@ Commands:
 `)
 }
 
+// appendRoutedEvent appends ev to the inbox owned by its kind under the current 2-layer / 3-layer config.
+func appendRoutedEvent(cfg config.Config, ev inbox.Event) (inbox.Target, inbox.Event, error) {
+	target := inbox.Route(cfg.OrchestratorEnabled, ev.Kind)
+	saved, err := inbox.ForTarget(cfg.StateDir, target).Append(ev)
+	return target, saved, err
+}
+
 type statusSnapshot struct {
-	SessionName    string              `json:"session_name"`
-	SessionID      string              `json:"session_id,omitempty"`
-	CoordWindowID  string              `json:"coord_window_id,omitempty"`
-	CoordBlockID   string              `json:"coord_block_id,omitempty"`
-	InboxPending   int                 `json:"inbox_pending"`
-	Runs           []state.RunManifest `json:"runs"`
-	ClaimApps      []string            `json:"claim_apps"`
-	GeneratedAtUTC time.Time           `json:"generated_at_utc"`
+	SessionName              string              `json:"session_name"`
+	SessionID                string              `json:"session_id,omitempty"`
+	CoordWindowID            string              `json:"coord_window_id,omitempty"`
+	CoordBlockID             string              `json:"coord_block_id,omitempty"`
+	InboxPending             int                 `json:"inbox_pending"`
+	OrchestratorEnabled      bool                `json:"orchestrator_enabled,omitempty"`
+	OrchestratorWindow       string              `json:"orchestrator_window,omitempty"`
+	OrchestratorWindowID     string              `json:"orchestrator_window_id,omitempty"`
+	OrchestratorBlockID      string              `json:"orchestrator_block_id,omitempty"`
+	OrchestratorInboxPending int                 `json:"orchestrator_inbox_pending,omitempty"`
+	Runs                     []state.RunManifest `json:"runs"`
+	ClaimApps                []string            `json:"claim_apps"`
+	GeneratedAtUTC           time.Time           `json:"generated_at_utc"`
 }
 
 func buildStatus(ctx context.Context, cfg config.Config, rc *rex.Client) (statusSnapshot, error) {
+	orchSpec := orchestratorTabSpec(cfg)
 	snap := statusSnapshot{
-		SessionName:    cfg.SessionName,
-		Runs:           []state.RunManifest{},
-		ClaimApps:      []string{},
-		GeneratedAtUTC: time.Now().UTC(),
+		SessionName:         cfg.SessionName,
+		OrchestratorEnabled: cfg.OrchestratorEnabled,
+		Runs:                []state.RunManifest{},
+		ClaimApps:           []string{},
+		GeneratedAtUTC:      time.Now().UTC(),
+	}
+	if cfg.OrchestratorEnabled {
+		snap.OrchestratorWindow = orchSpec.WindowLabel
 	}
 	if sess, err := findCoordSession(ctx, cfg, rc); err == nil && sess != nil {
 		snap.SessionID = sess.SessionID
@@ -122,13 +138,20 @@ func buildStatus(ctx context.Context, cfg config.Config, rc *rex.Client) (status
 				if w.Label == cfg.CoordWindow {
 					snap.CoordWindowID = w.WindowID
 					snap.CoordBlockID = w.FocusedBlockID
-					break
+				}
+				if w.Label == orchSpec.WindowLabel {
+					snap.OrchestratorWindow = w.Label
+					snap.OrchestratorWindowID = w.WindowID
+					snap.OrchestratorBlockID = w.FocusedBlockID
 				}
 			}
 		}
 	}
-	if pending, _, err := inbox.New(cfg.StateDir).Pending(); err == nil {
+	if pending, _, err := inbox.ForTarget(cfg.StateDir, inbox.TargetMain).Pending(); err == nil {
 		snap.InboxPending = len(pending)
+	}
+	if pending, _, err := inbox.ForTarget(cfg.StateDir, inbox.TargetOrchestrator).Pending(); err == nil {
+		snap.OrchestratorInboxPending = len(pending)
 	}
 	if runs, err := state.ListAll(cfg.RunsDir); err == nil && len(runs) > 0 {
 		snap.Runs = runs
@@ -136,10 +159,11 @@ func buildStatus(ctx context.Context, cfg config.Config, rc *rex.Client) (status
 	for app := range cfg.ClaimApps {
 		snap.ClaimApps = append(snap.ClaimApps, app)
 	}
+	sort.Strings(snap.ClaimApps)
 	return snap, nil
 }
 
-func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coordState string, daemon bool) error {
+func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coordState, orchState string, daemon bool) error {
 	if cfg.WorkerURL == "" || cfg.RunnerToken == "" {
 		return errors.New("FEEDBACKKIT_URL and FEEDBACKKIT_RUNNER_TOKEN are required")
 	}
@@ -160,16 +184,23 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	if coordState == "" {
 		coordState = "idle"
 	}
+	if cfg.OrchestratorEnabled && orchState == "" {
+		orchState = "idle"
+	}
 	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 	if err := wc.PushRexStatus(ctx, worker.RexStatusPayload{
-		SessionName:       snap.SessionName,
-		SessionActive:     snap.SessionID != "",
-		CoordinatorActive: snap.CoordBlockID != "",
-		CoordinatorState:  coordState,
-		InboxPending:      snap.InboxPending,
-		DaemonRunning:     daemon,
-		ClaimApps:         snap.ClaimApps,
-		Runs:              runs,
+		SessionName:              snap.SessionName,
+		SessionActive:            snap.SessionID != "",
+		CoordinatorActive:        snap.CoordBlockID != "",
+		CoordinatorState:         coordState,
+		InboxPending:             snap.InboxPending,
+		OrchestratorEnabled:      cfg.OrchestratorEnabled,
+		OrchestratorActive:       snap.OrchestratorBlockID != "",
+		OrchestratorState:        orchState,
+		OrchestratorInboxPending: snap.OrchestratorInboxPending,
+		DaemonRunning:            daemon,
+		ClaimApps:                snap.ClaimApps,
+		Runs:                     runs,
 	}); err != nil {
 		return err
 	}
@@ -178,12 +209,29 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	var panes []worker.RexInspectPane
 	if snap.SessionID != "" && snap.CoordBlockID != "" {
 		if capText, err := rc.Capture(ctx, snap.SessionID, snap.CoordBlockID); err == nil {
+			coordAgent := strings.TrimSpace(cfg.CoordAgent)
+			if coordAgent == "" {
+				coordAgent = config.DefaultCoordAgent
+			}
 			panes = append(panes, worker.RexInspectPane{
 				ID:      cfg.CoordWindow,
-				Label:   "Fable 5.2 Coordinator",
+				Label:   "Coordinator Main",
 				Kind:    "coordinator",
 				Status:  coordState,
-				Agent:   "claude-fable-5-2",
+				Agent:   coordAgent,
+				Capture: capText,
+			})
+		}
+	}
+	if snap.SessionID != "" && snap.OrchestratorBlockID != "" {
+		if capText, err := rc.Capture(ctx, snap.SessionID, snap.OrchestratorBlockID); err == nil {
+			orchSpec := orchestratorTabSpec(cfg)
+			panes = append(panes, worker.RexInspectPane{
+				ID:      orchSpec.WindowLabel,
+				Label:   "Orchestrator",
+				Kind:    "orchestrator",
+				Status:  orchState,
+				Agent:   orchSpec.Agent,
 				Capture: capText,
 			})
 		}
@@ -204,19 +252,30 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 			})
 		}
 	}
-	var recentInbox []worker.RexInspectInboxEvent
-	if evs, err := inbox.New(cfg.StateDir).Recent(20); err == nil {
-		for _, ev := range evs {
-			recentInbox = append(recentInbox, worker.RexInspectInboxEvent{
-				ID:        ev.ID,
-				Kind:      ev.Kind,
-				ChatID:    ev.ChatID,
-				App:       ev.App,
-				Status:    ev.Status,
-				Summary:   ev.Summary,
-				CreatedAt: ev.CreatedAt.UTC().Format(time.RFC3339),
-			})
-		}
+	var merged []inbox.Event
+	if evs, err := inbox.ForTarget(cfg.StateDir, inbox.TargetMain).Recent(20); err == nil {
+		merged = append(merged, evs...)
+	}
+	if evs, err := inbox.ForTarget(cfg.StateDir, inbox.TargetOrchestrator).Recent(20); err == nil {
+		merged = append(merged, evs...)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		return merged[i].CreatedAt.Before(merged[j].CreatedAt)
+	})
+	if len(merged) > 20 {
+		merged = merged[len(merged)-20:]
+	}
+	recentInbox := make([]worker.RexInspectInboxEvent, 0, len(merged))
+	for _, ev := range merged {
+		recentInbox = append(recentInbox, worker.RexInspectInboxEvent{
+			ID:        ev.ID,
+			Kind:      ev.Kind,
+			ChatID:    ev.ChatID,
+			App:       ev.App,
+			Status:    ev.Status,
+			Summary:   ev.Summary,
+			CreatedAt: ev.CreatedAt.UTC().Format(time.RFC3339),
+		})
 	}
 	_ = wc.PushRexInspect(ctx, worker.RexInspectPayload{
 		SessionName: snap.SessionName,
@@ -229,11 +288,12 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 func cmdPushStatus(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("push-status", flag.ExitOnError)
 	coordState := fs.String("coord-state", "idle", "current coordinator OSC 7501 state")
+	orchState := fs.String("orch-state", "idle", "current orchestrator OSC 7501 state")
 	daemon := fs.Bool("daemon", false, "mark daemon_running=true")
 	_ = fs.Parse(args)
 
 	cfg.ClaimApps = config.LoadRuntimeClaimApps(cfg.StateDir, cfg.ClaimApps)
-	if err := pushLiveStatus(ctx, cfg, rex.NewClient(cfg.RexBinary), *coordState, *daemon); err != nil {
+	if err := pushLiveStatus(ctx, cfg, rex.NewClient(cfg.RexBinary), *coordState, *orchState, *daemon); err != nil {
 		return err
 	}
 	fmt.Printf("pushed Rex status + live inspect snapshot to %s\n", strings.TrimRight(cfg.WorkerURL, "/"))
@@ -424,6 +484,14 @@ func cmdStatus(ctx context.Context, cfg config.Config, args []string) error {
 	fmt.Printf("session:     %s (%s)\n", snap.SessionName, orNone(snap.SessionID))
 	fmt.Printf("coordinator: %s (window=%s block=%s)\n", cfg.CoordWindow, orNone(snap.CoordWindowID), orNone(snap.CoordBlockID))
 	fmt.Printf("inbox:       %d pending event(s)\n", snap.InboxPending)
+	if snap.OrchestratorEnabled || snap.OrchestratorWindowID != "" || snap.OrchestratorInboxPending > 0 {
+		orchWin := snap.OrchestratorWindow
+		if orchWin == "" {
+			orchWin = orchestratorTabSpec(cfg).WindowLabel
+		}
+		fmt.Printf("orchestrator:%s %s (enabled=%v window=%s block=%s)\n", "", orchWin, snap.OrchestratorEnabled, orNone(snap.OrchestratorWindowID), orNone(snap.OrchestratorBlockID))
+		fmt.Printf("orch inbox:  %d pending event(s)\n", snap.OrchestratorInboxPending)
+	}
 	fmt.Printf("runs:        %d recorded in %s\n", len(snap.Runs), cfg.RunsDir)
 	for _, r := range snap.Runs {
 		fmt.Printf("  - %-14s [%s] agent=%-6s repo=%s tab=%s\n", r.ChatID, r.Status, r.Agent, r.Repo, orNone(r.RexWindowLabel))
@@ -432,45 +500,62 @@ func cmdStatus(ctx context.Context, cfg config.Config, args []string) error {
 }
 
 func ensureCoordinator(ctx context.Context, cfg config.Config, rc *rex.Client) (rex.CreatedWindow, error) {
+	return ensurePersistentTab(ctx, cfg, rc, mainTabSpec(cfg))
+}
+
+func ensureOrchestrator(ctx context.Context, cfg config.Config, rc *rex.Client) (rex.CreatedWindow, error) {
+	return ensurePersistentTab(ctx, cfg, rc, orchestratorTabSpec(cfg))
+}
+
+func ensurePersistentTab(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec) (rex.CreatedWindow, error) {
 	var (
 		sessionID     string
 		hasTranscript bool
 	)
-	if strings.EqualFold(strings.TrimSpace(cfg.CoordAgent), "agy") {
-		if err := os.MkdirAll(cfg.CoordDir, 0o755); err != nil {
-			return rex.CreatedWindow{}, fmt.Errorf("coordinator dir: %w", err)
+	if strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
+		if err := os.MkdirAll(spec.Dir, 0o755); err != nil {
+			return rex.CreatedWindow{}, fmt.Errorf("%s dir: %w", spec.Role, err)
 		}
-		if err := ensureAgyTrustedWorkspace(cfg.CoordDir); err != nil {
-			log.Printf("trust agy coord dir %s: %v", cfg.CoordDir, err)
+		if err := ensureAgyTrustedWorkspace(spec.Dir); err != nil {
+			log.Printf("trust agy %s dir %s: %v", spec.Role, spec.Dir, err)
 		}
-		hasTranscript = agyCoordStarted(cfg.CoordDir)
+		hasTranscript = agyCoordStarted(spec.Dir)
 	} else {
 		var err error
-		sessionID, err = ensureCoordSessionID(cfg.CoordDir)
+		sessionID, err = ensureCoordSessionID(spec.Dir)
 		if err != nil {
-			return rex.CreatedWindow{}, fmt.Errorf("coordinator session id: %w", err)
+			return rex.CreatedWindow{}, fmt.Errorf("%s session id: %w", spec.Role, err)
 		}
-		hasTranscript = coordTranscriptExists(cfg.CoordDir, sessionID)
+		hasTranscript = coordTranscriptExists(spec.Dir, sessionID)
 	}
-	coordCmd := coordinatorCommand(cfg, sessionID, hasTranscript)
+	cmdArgs := tabCommand(cfg, spec, sessionID, hasTranscript)
 
 	sess, err := findCoordSession(ctx, cfg, rc)
 	if err != nil {
 		return rex.CreatedWindow{}, err
 	}
 	if sess == nil {
-		created, err := rc.NewSession(ctx, cfg.SessionName, cfg.CoordWindow, cfg.CoordDir, coordCmd)
-		if err == nil && strings.EqualFold(strings.TrimSpace(cfg.CoordAgent), "agy") {
-			_ = os.WriteFile(filepath.Join(cfg.CoordDir, ".agy-started"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+		if spec.Target != inbox.TargetMain {
+			// Ensure Tab 1 creates the shared feedback-loop session first so Tab 1 stays index 1.
+			coord, err := ensureCoordinator(ctx, cfg, rc)
+			if err != nil {
+				return rex.CreatedWindow{}, err
+			}
+			sess = &rex.Session{SessionID: coord.SessionID, Label: cfg.SessionName}
+		} else {
+			created, err := rc.NewSession(ctx, cfg.SessionName, spec.WindowLabel, spec.Dir, cmdArgs)
+			if err == nil && strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
+				_ = os.WriteFile(filepath.Join(spec.Dir, ".agy-started"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+			}
+			return created, err
 		}
-		return created, err
 	}
 	wins, err := rc.ListWindows(ctx, sess.SessionID)
 	if err != nil {
 		return rex.CreatedWindow{}, err
 	}
 	for _, w := range wins {
-		if w.Label == cfg.CoordWindow {
+		if w.Label == spec.WindowLabel {
 			return rex.CreatedWindow{
 				SessionID: sess.SessionID,
 				WindowID:  w.WindowID,
@@ -478,9 +563,9 @@ func ensureCoordinator(ctx context.Context, cfg config.Config, rc *rex.Client) (
 			}, nil
 		}
 	}
-	created, err := rc.NewWindow(ctx, sess.SessionID, cfg.CoordWindow, cfg.CoordDir, false, coordCmd)
-	if err == nil && strings.EqualFold(strings.TrimSpace(cfg.CoordAgent), "agy") {
-		_ = os.WriteFile(filepath.Join(cfg.CoordDir, ".agy-started"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+	created, err := rc.NewWindow(ctx, sess.SessionID, spec.WindowLabel, spec.Dir, false, cmdArgs)
+	if err == nil && strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
+		_ = os.WriteFile(filepath.Join(spec.Dir, ".agy-started"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 	}
 	return created, err
 }
@@ -578,6 +663,7 @@ func builderCommand(agent, model, sessionID, prompt, configDir string, resume bo
 func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("boot", flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "report what boot would start without opening Rex windows")
+	withOrch := fs.Bool("orchestrator", false, "also ensure Tab 2 orchestrator even if orchestrator_enabled is false")
 	_ = fs.Parse(args)
 
 	rc := rex.NewClient(cfg.RexBinary)
@@ -586,7 +672,8 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("[dry-run] session=%s coord_block=%s runs=%d\n", orNone(snap.SessionID), orNone(snap.CoordBlockID), len(snap.Runs))
+		fmt.Printf("[dry-run] session=%s coord_block=%s orch_enabled=%v orch_block=%s runs=%d\n",
+			orNone(snap.SessionID), orNone(snap.CoordBlockID), cfg.OrchestratorEnabled || *withOrch, orNone(snap.OrchestratorBlockID), len(snap.Runs))
 		return nil
 	}
 
@@ -595,6 +682,14 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 		return err
 	}
 	fmt.Printf("coordinator ready: session=%s window=%s block=%s\n", coord.SessionID, coord.WindowID, coord.BlockID)
+
+	if cfg.OrchestratorEnabled || *withOrch {
+		orch, err := ensureOrchestrator(ctx, cfg, rc)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("orchestrator ready: session=%s window=%s block=%s\n", orch.SessionID, orch.WindowID, orch.BlockID)
+	}
 
 	wins, err := rc.ListWindows(ctx, coord.SessionID)
 	if err != nil {
@@ -642,6 +737,71 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 		fmt.Printf("resumed %s in window=%s (%s)\n", m.ChatID, created.WindowID, m.Agent)
 	}
 	fmt.Printf("boot complete (%d builder run(s) resumed)\n", resumed)
+	return nil
+}
+
+func cmdDelegate(ctx context.Context, cfg config.Config, args []string) error {
+	fs := flag.NewFlagSet("delegate", flag.ExitOnError)
+	chatID := fs.String("chat", "", "feedback chat ID (e.g. fb_...)")
+	app := fs.String("app", "", "app slug (auto-resolved from chat record if omitted)")
+	repo := fs.String("repo", "", "target repository (owner/name; auto-resolved from chat record if omitted)")
+	brief := fs.String("brief", "", "task brief for Tab 2 Orchestrator")
+	promptAlias := fs.String("prompt", "", "alias for --brief")
+	summaryAlias := fs.String("summary", "", "alias for --brief")
+	attachments := fs.String("attachments", "", "optional saved attachment paths forwarded to orchestrator")
+	activity := fs.String("activity", "", "optional live working status line (<=80 chars)")
+	_ = fs.Parse(args)
+
+	if strings.TrimSpace(*chatID) == "" {
+		return errors.New("--chat is required")
+	}
+	text := strings.TrimSpace(*brief)
+	if text == "" {
+		text = strings.TrimSpace(*promptAlias)
+	}
+	if text == "" {
+		text = strings.TrimSpace(*summaryAlias)
+	}
+	if text == "" {
+		return errors.New("--brief is required")
+	}
+	if !cfg.OrchestratorEnabled {
+		return errors.New("orchestrator mode is not enabled (set \"orchestrator_enabled\": true in config.json or FEEDBACK_ORCHESTRATOR_ENABLED=1)")
+	}
+
+	resolvedApp := strings.TrimSpace(*app)
+	resolvedRepo := strings.TrimSpace(*repo)
+	if resolvedApp == "" || resolvedRepo == "" {
+		lookupID := baseFeedbackChatID(*chatID)
+		if lookupID == "" {
+			lookupID = *chatID
+		}
+		if rec, err := state.LoadChat(cfg.StateDir, lookupID); err == nil {
+			if resolvedApp == "" {
+				resolvedApp = rec.App
+			}
+			if resolvedRepo == "" {
+				resolvedRepo = rec.Repo
+			}
+		}
+	}
+
+	ev, err := inbox.ForTarget(cfg.StateDir, inbox.TargetOrchestrator).Append(inbox.Event{
+		Kind:        "main_brief",
+		ChatID:      strings.TrimSpace(*chatID),
+		App:         resolvedApp,
+		Repo:        resolvedRepo,
+		Status:      "delegated",
+		Summary:     text,
+		Attachments: strings.TrimSpace(*attachments),
+	})
+	if err != nil {
+		return err
+	}
+	if actErr := updateDelegateActivity(ctx, cfg, *chatID, *activity); actErr != nil {
+		log.Printf("delegate activity %s: %v", *chatID, actErr)
+	}
+	fmt.Printf("delegated %s (main_brief) to orchestrator (chat=%s)\n", ev.ID, ev.ChatID)
 	return nil
 }
 
@@ -734,7 +894,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if err := updateSpawnActivity(ctx, cfg, m.ChatID, *activity); err != nil {
 		log.Printf("spawn activity %s: %v", m.ChatID, err)
 	}
-	_, err = inbox.New(cfg.StateDir).Append(inbox.Event{
+	_, _, err = appendRoutedEvent(cfg, inbox.Event{
 		Kind:      "spawned",
 		ChatID:    m.ChatID,
 		App:       m.App,
@@ -765,9 +925,10 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	chatID := fs.String("chat", "", "feedback chat ID")
+	to := fs.String("to", "", "optional destination inbox override: auto (default) | orchestrator | main")
 	statusStr := fs.String("status", "done", "status: active | blocked | done | failed")
 	stage := fs.String("stage", "", "optional short working stage (<=80 chars) for active updates")
-	summary := fs.String("summary", "", "concise update for Fable coordinator")
+	summary := fs.String("summary", "", "concise update for coordinator or orchestrator")
 	pr := fs.String("pr", "", "optional PR URL or commit reference")
 	var media mediaFlags
 	fs.Var(&media, "media", "after-state verification screenshot or video: <path>[::<caption>]; repeatable")
@@ -785,15 +946,30 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	if *chatID == "" || strings.TrimSpace(*summary) == "" {
 		return errors.New("--chat and --summary are required")
 	}
+	dest := strings.ToLower(strings.TrimSpace(*to))
+	switch dest {
+	case "", "auto", "main", "orchestrator":
+	default:
+		return fmt.Errorf("unsupported --to %q (expected auto, orchestrator, or main)", *to)
+	}
+	if dest == "orchestrator" && !cfg.OrchestratorEnabled {
+		return errors.New("orchestrator mode is not enabled (set \"orchestrator_enabled\": true in config.json or FEEDBACK_ORCHESTRATOR_ENABLED=1)")
+	}
+
 	m, err := state.FindByChat(cfg.RunsDir, *chatID)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	isOrchToMain := dest == "main"
 	kind := "builder_update"
-	if *statusStr == string(state.StatusBlocked) {
+	if isOrchToMain {
+		kind = "orchestrator_report"
+	} else if *statusStr == string(state.StatusBlocked) {
 		kind = "builder_blocked"
 	}
-	if err == nil {
+
+	// Builder reports update their own run.json; orchestrator handbacks (--to main) leave builder manifests intact.
+	if err == nil && !isOrchToMain {
 		m.Status = state.RunStatus(*statusStr)
 		m.Summary = *summary
 		if *pr != "" {
@@ -805,7 +981,11 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 			m.Stage = ActivityQueuedForVerification
 		case state.StatusBlocked, state.StatusFailed:
 			m.StuckReason = ""
-			m.Stage = ActivityQueuedForCoordinator
+			if cfg.OrchestratorEnabled {
+				m.Stage = ActivityQueuedForOrchestrator
+			} else {
+				m.Stage = ActivityQueuedForCoordinator
+			}
 		case state.StatusActive:
 			m.StuckReason = ""
 			if norm := normalizeActivity(*stage); norm != "" {
@@ -814,6 +994,27 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		}
 		if saveErr := state.Save(m); saveErr != nil {
 			return saveErr
+		}
+	}
+
+	evApp := m.App
+	evRepo := m.Repo
+	evPR := strings.TrimSpace(*pr)
+	if evPR == "" {
+		evPR = m.PR
+	}
+	if evApp == "" || evRepo == "" {
+		lookupID := baseFeedbackChatID(*chatID)
+		if lookupID == "" {
+			lookupID = *chatID
+		}
+		if rec, recErr := state.LoadChat(cfg.StateDir, lookupID); recErr == nil {
+			if evApp == "" {
+				evApp = rec.App
+			}
+			if evRepo == "" {
+				evRepo = rec.Repo
+			}
 		}
 	}
 
@@ -848,7 +1049,7 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 			Summary:      strings.TrimSpace(*changelogSummary),
 			Category:     strings.TrimSpace(*category),
 			Area:         normalizeTitle(*area, 40),
-			VerifiedSHA:  extractCommitSHA(*pr),
+			VerifiedSHA:  extractCommitSHA(evPR),
 			Platform:     strings.TrimSpace(*platform),
 			Grade:        strings.TrimSpace(*grade),
 			BuilderAgent: builderAgent,
@@ -865,14 +1066,20 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		}
 	}
 
-	ev, err := inbox.New(cfg.StateDir).Append(inbox.Event{
+	target := inbox.Route(cfg.OrchestratorEnabled, kind)
+	if dest == "main" {
+		target = inbox.TargetMain
+	} else if dest == "orchestrator" {
+		target = inbox.TargetOrchestrator
+	}
+	ev, err := inbox.ForTarget(cfg.StateDir, target).Append(inbox.Event{
 		Kind:        kind,
 		ChatID:      *chatID,
-		App:         m.App,
-		Repo:        m.Repo,
+		App:         evApp,
+		Repo:        evRepo,
 		Status:      *statusStr,
 		Summary:     *summary,
-		PR:          *pr,
+		PR:          evPR,
 		RunDir:      m.Dir,
 		RexWindow:   m.RexWindowLabel,
 		Attachments: attachmentsNote,
@@ -880,10 +1087,27 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	if actErr := updateReportActivity(ctx, cfg, *chatID, *statusStr, *stage); actErr != nil {
+	if isOrchToMain {
+		switch state.RunStatus(*statusStr) {
+		case state.StatusDone, state.StatusBlocked, state.StatusFailed:
+			if _, actErr := setChatActivity(ctx, cfg, *chatID, true, ActivityQueuedForCoordinator); actErr != nil {
+				log.Printf("report activity %s: %v", *chatID, actErr)
+			}
+		case state.StatusActive:
+			if norm := normalizeActivity(*stage); norm != "" {
+				if _, actErr := setChatActivity(ctx, cfg, *chatID, true, norm, onlyIfWorking()); actErr != nil {
+					log.Printf("report activity %s: %v", *chatID, actErr)
+				}
+			}
+		}
+	} else if actErr := updateReportActivity(ctx, cfg, *chatID, *statusStr, *stage); actErr != nil {
 		log.Printf("report activity %s: %v", *chatID, actErr)
 	}
-	fmt.Printf("queued %s (%s) for Fable coordinator\n", ev.ID, ev.Kind)
+	if target == inbox.TargetOrchestrator {
+		fmt.Printf("queued %s (%s) for orchestrator\n", ev.ID, ev.Kind)
+	} else {
+		fmt.Printf("queued %s (%s) for main coordinator\n", ev.ID, ev.Kind)
+	}
 	return nil
 }
 
@@ -894,16 +1118,19 @@ var (
 	alertedAt time.Time
 )
 
-// alertBlockedDrain tells the person at the Mac that the inbox is held, at most once every 10 minutes:
+// alertBlockedDrain tells the person at the Mac that an inbox is held, at most once every 10 minutes:
 // `FEEDBACK_ALERT_CMD <message>` when set, else a macOS notification.
-func alertBlockedDrain(pending int, marker string) {
+func alertBlockedDrain(role string, pending int, marker string) {
 	alertMu.Lock()
 	defer alertMu.Unlock()
 	if time.Since(alertedAt) < 10*time.Minute {
 		return
 	}
 	alertedAt = time.Now()
-	msg := fmt.Sprintf("Feedback coordinator pane shows a dialog (%q). %d inbox event(s) are held until it is dismissed.", marker, pending)
+	if role == "" {
+		role = "coordinator"
+	}
+	msg := fmt.Sprintf("Feedback %s pane shows a dialog (%q). %d inbox event(s) are held until it is dismissed.", role, marker, pending)
 	log.Printf("ALERT: %s", msg)
 	var cmd *exec.Cmd
 	if custom := strings.TrimSpace(os.Getenv("FEEDBACK_ALERT_CMD")); custom != "" {
@@ -919,61 +1146,95 @@ func alertBlockedDrain(pending int, marker string) {
 }
 
 func drainInbox(ctx context.Context, cfg config.Config, rc *rex.Client) (int, error) {
-	q := inbox.New(cfg.StateDir)
+	return drainInboxForTarget(ctx, cfg, rc, mainTabSpec(cfg))
+}
+
+func drainOrchestratorInbox(ctx context.Context, cfg config.Config, rc *rex.Client) (int, error) {
+	return drainInboxForTarget(ctx, cfg, rc, orchestratorTabSpec(cfg))
+}
+
+func drainInboxForTarget(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec) (int, error) {
+	q := inbox.ForTarget(cfg.StateDir, spec.Target)
 	events, nextLine, err := q.Pending()
 	if err != nil || len(events) == 0 {
 		return 0, err
 	}
-	coord, err := ensureCoordinator(ctx, cfg, rc)
+	tab, err := ensurePersistentTab(ctx, cfg, rc, spec)
 	if err != nil {
 		return 0, err
 	}
-	if coord.BlockID == "" {
-		return 0, errors.New("coordinator Rex block ID is empty")
+	if tab.BlockID == "" {
+		return 0, fmt.Errorf("%s Rex block ID is empty", spec.Role)
 	}
 	// A dialog or menu in the pane would swallow the text, so nothing is sent or acked while one is open.
-	screen, err := rc.Capture(ctx, coord.SessionID, coord.BlockID)
+	screen, err := rc.Capture(ctx, tab.SessionID, tab.BlockID)
 	if err != nil {
-		return 0, fmt.Errorf("read coordinator pane before drain: %w", err)
+		return 0, fmt.Errorf("read %s pane before drain: %w", spec.Role, err)
 	}
 	if marker := rex.DialogMarker(screen); marker != "" {
-		alertBlockedDrain(len(events), marker)
-		return 0, fmt.Errorf("%w (%q on screen); %d event(s) kept", errCoordinatorDialog, marker, len(events))
+		alertBlockedDrain(spec.Role, len(events), marker)
+		return 0, fmt.Errorf("%w (%s: %q on screen); %d event(s) kept", errCoordinatorDialog, spec.Role, marker, len(events))
 	}
-	msg := inbox.FormatBatch(events)
-	if err := rc.SendPrompt(ctx, coord.SessionID, coord.BlockID, msg); err != nil {
+	msg := inbox.FormatBatchFor(spec.Target, events)
+	if err := rc.SendPrompt(ctx, tab.SessionID, tab.BlockID, msg); err != nil {
 		return 0, err
 	}
 	if err := q.Ack(nextLine); err != nil {
 		return 0, err
 	}
-	updateDrainedChatActivities(ctx, cfg, events)
+	updateDrainedChatActivitiesForTarget(ctx, cfg, spec.Target, events)
 	return len(events), nil
 }
 
 func cmdDrain(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("drain", flag.ExitOnError)
-	dryRun := fs.Bool("dry-run", false, "print formatted batch without sending to Fable")
+	dryRun := fs.Bool("dry-run", false, "print formatted batch without sending to Rex")
+	targetFlag := fs.String("target", "auto", "inbox target: auto | main | orchestrator | all")
 	_ = fs.Parse(args)
 
-	q := inbox.New(cfg.StateDir)
+	var specs []persistentTabSpec
+	switch strings.ToLower(strings.TrimSpace(*targetFlag)) {
+	case "", "auto":
+		specs = append(specs, mainTabSpec(cfg))
+		if cfg.OrchestratorEnabled {
+			specs = append(specs, orchestratorTabSpec(cfg))
+		}
+	case "main":
+		specs = append(specs, mainTabSpec(cfg))
+	case "orchestrator":
+		specs = append(specs, orchestratorTabSpec(cfg))
+	case "all":
+		specs = append(specs, mainTabSpec(cfg), orchestratorTabSpec(cfg))
+	default:
+		return fmt.Errorf("unsupported --target %q (expected auto, main, orchestrator, or all)", *targetFlag)
+	}
+
 	if *dryRun {
-		events, _, err := q.Pending()
+		printed := false
+		for _, spec := range specs {
+			events, _, err := inbox.ForTarget(cfg.StateDir, spec.Target).Pending()
+			if err != nil {
+				return err
+			}
+			if len(events) == 0 {
+				continue
+			}
+			fmt.Println(inbox.FormatBatchFor(spec.Target, events))
+			printed = true
+		}
+		if !printed {
+			fmt.Println("inbox empty")
+		}
+		return nil
+	}
+	rc := rex.NewClient(cfg.RexBinary)
+	for _, spec := range specs {
+		n, err := drainInboxForTarget(ctx, cfg, rc, spec)
 		if err != nil {
 			return err
 		}
-		if len(events) == 0 {
-			fmt.Println("inbox empty")
-			return nil
-		}
-		fmt.Println(inbox.FormatBatch(events))
-		return nil
+		fmt.Printf("drained %d event(s) to %s\n", n, spec.WindowLabel)
 	}
-	n, err := drainInbox(ctx, cfg, rex.NewClient(cfg.RexBinary))
-	if err != nil {
-		return err
-	}
-	fmt.Printf("drained %d event(s) to %s\n", n, cfg.CoordWindow)
 	return nil
 }
 
@@ -996,7 +1257,7 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	for _, d := range decisions {
 		fmt.Printf("%-14s %-8s %s\n", d.ChatID, d.Action, d.Reason)
 		if !*dryRun && d.Action == "kept" {
-			_, _ = inbox.New(cfg.StateDir).Append(inbox.Event{
+			_, _, _ = appendRoutedEvent(cfg, inbox.Event{
 				Kind:    "reap_notice",
 				ChatID:  d.ChatID,
 				Status:  "kept",
@@ -1054,7 +1315,7 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 	}); err != nil {
 		return err
 	}
-	if _, err := inbox.New(cfg.StateDir).Append(inbox.Event{
+	if _, _, err := appendRoutedEvent(cfg, inbox.Event{
 		Kind:   kind,
 		ChatID: claimed.Chat,
 		App:    claimed.App,
@@ -1079,46 +1340,101 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	reapTTL := fs.Duration("reap-ttl", 24*time.Hour, "idle TTL before reaping")
 	_ = fs.Parse(args)
 
+	baseCfg := cfg
 	baseClaimApps := config.ParseAppList(*claimApps)
-	cfg.ClaimApps = config.LoadRuntimeClaimApps(cfg.StateDir, baseClaimApps)
-	rc := rex.NewClient(cfg.RexBinary)
-	coord, err := ensureCoordinator(ctx, cfg, rc)
+	reloadCfg := func() config.Config {
+		c := config.ApplyRuntimeOverrides(baseCfg)
+		c.ClaimApps = config.LoadRuntimeClaimApps(c.StateDir, baseClaimApps)
+		return c
+	}
+
+	var (
+		cfgMu   sync.RWMutex
+		liveCfg = reloadCfg()
+	)
+	getCfg := func() config.Config {
+		cfgMu.RLock()
+		defer cfgMu.RUnlock()
+		return liveCfg
+	}
+	refreshCfg := func() config.Config {
+		next := reloadCfg()
+		cfgMu.Lock()
+		liveCfg = next
+		cfgMu.Unlock()
+		return next
+	}
+
+	rc := rex.NewClient(liveCfg.RexBinary)
+	coord, err := ensureCoordinator(ctx, liveCfg, rc)
 	if err != nil {
 		return fmt.Errorf("boot coordinator: %w", err)
 	}
-	log.Printf("serve started: session=%s coord_block=%s claim_apps=%v", coord.SessionID, coord.BlockID, cfg.ClaimApps)
+	var orch rex.CreatedWindow
+	if liveCfg.OrchestratorEnabled {
+		orch, err = ensureOrchestrator(ctx, liveCfg, rc)
+		if err != nil {
+			return fmt.Errorf("boot orchestrator: %w", err)
+		}
+	}
+	log.Printf("serve started: session=%s coord_block=%s orch_enabled=%v orch_block=%s claim_apps=%v",
+		coord.SessionID, coord.BlockID, liveCfg.OrchestratorEnabled, orNone(orch.BlockID), liveCfg.ClaimApps)
 
 	var (
-		mu         sync.Mutex
-		drainMu    sync.Mutex
-		coordState = "idle"
+		mu          sync.Mutex
+		mainDrainMu sync.Mutex
+		orchDrainMu sync.Mutex
+		coordState  = "idle"
+		orchState   = "idle"
+		activeOrch  = orch
 	)
 	bTracker := newBuilderTracker()
-	tryDrain := func() {
+
+	tryDrainMain := func() {
 		mu.Lock()
 		ready := coordState == "idle" || coordState == "done" || coordState == "clear"
 		mu.Unlock()
 		if !ready {
 			return
 		}
-		drainMu.Lock()
-		defer drainMu.Unlock()
-		if n, err := drainInbox(ctx, cfg, rc); err != nil {
-			log.Printf("drain error: %v", err)
+		mainDrainMu.Lock()
+		defer mainDrainMu.Unlock()
+		cur := getCfg()
+		if n, err := drainInbox(ctx, cur, rc); err != nil {
+			log.Printf("main drain error: %v", err)
 		} else if n > 0 {
-			log.Printf("drained %d event(s) to Fable", n)
+			log.Printf("drained %d event(s) to %s", n, cur.CoordWindow)
 		}
 	}
 
-	// Stream Rex OSC 7501 events so inbox drains only when Fable is idle/done,
-	// and live builder stages propagate to the Worker when they change.
-	// Rebound automatically whenever the coordinator watchdog recreates Tab 1.
+	tryDrainOrch := func() {
+		cur := getCfg()
+		if !cur.OrchestratorEnabled {
+			return
+		}
+		mu.Lock()
+		ready := orchState == "idle" || orchState == "done" || orchState == "clear"
+		mu.Unlock()
+		if !ready {
+			return
+		}
+		orchDrainMu.Lock()
+		defer orchDrainMu.Unlock()
+		if n, err := drainOrchestratorInbox(ctx, cur, rc); err != nil {
+			log.Printf("orchestrator drain error: %v", err)
+		} else if n > 0 {
+			log.Printf("drained %d event(s) to %s", n, orchestratorTabSpec(cur).WindowLabel)
+		}
+	}
+
+	// Stream Rex OSC 7501 events for the shared feedback-loop session so each persistent tab
+	// drains independently only when idle/done, while builder stage updates propagate live.
 	var (
 		streamMu     sync.Mutex
 		streamCancel context.CancelFunc
 		activeCoord  = coord
 	)
-	startCoordStream := func(target rex.CreatedWindow) {
+	startSessionStream := func(target rex.CreatedWindow) {
 		streamMu.Lock()
 		if streamCancel != nil {
 			streamCancel()
@@ -1131,17 +1447,31 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 		go func(c rex.CreatedWindow) {
 			for sctx.Err() == nil {
 				err := rc.StreamProgramStatus(sctx, c.SessionID, func(ev rex.ProgramStatusEvent) {
-					if ev.BlockID != c.BlockID {
-						bTracker.HandleStatusEvent(sctx, cfg, ev)
+					if ev.BlockID == c.BlockID {
+						mu.Lock()
+						coordState = ev.State
+						mu.Unlock()
+						log.Printf("coordinator status: state=%s kind=%s", ev.State, ev.Kind)
+						if ev.State == "idle" || ev.State == "done" || ev.State == "clear" {
+							tryDrainMain()
+						}
 						return
 					}
 					mu.Lock()
-					coordState = ev.State
+					orchBlk := activeOrch.BlockID
 					mu.Unlock()
-					log.Printf("coordinator status: state=%s kind=%s", ev.State, ev.Kind)
-					if ev.State == "idle" || ev.State == "done" || ev.State == "clear" {
-						tryDrain()
+					cur := getCfg()
+					if cur.OrchestratorEnabled && orchBlk != "" && ev.BlockID == orchBlk {
+						mu.Lock()
+						orchState = ev.State
+						mu.Unlock()
+						log.Printf("orchestrator status: state=%s kind=%s", ev.State, ev.Kind)
+						if ev.State == "idle" || ev.State == "done" || ev.State == "clear" {
+							tryDrainOrch()
+						}
+						return
 					}
+					bTracker.HandleStatusEvent(sctx, cur, ev)
 				})
 				if sctx.Err() != nil {
 					return
@@ -1155,7 +1485,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			}
 		}(target)
 	}
-	startCoordStream(coord)
+	startSessionStream(coord)
 	defer func() {
 		streamMu.Lock()
 		if streamCancel != nil {
@@ -1164,14 +1494,16 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 		streamMu.Unlock()
 	}()
 	watchdog := newCoordWatchdog()
+	orchWatchdog := newCoordWatchdog()
 
 	// Worker wake-up loop (hot-reloads config.json claim_apps so switching apps needs no restart).
-	if cfg.WorkerURL != "" && cfg.RunnerToken != "" {
-		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
+	if liveCfg.WorkerURL != "" && liveCfg.RunnerToken != "" {
+		wc := worker.NewClient(liveCfg.WorkerURL, liveCfg.RunnerToken)
 		go func() {
 			var seq *int
 			for ctx.Err() == nil {
-				activeApps := config.LoadRuntimeClaimApps(cfg.StateDir, baseClaimApps)
+				cur := getCfg()
+				activeApps := config.LoadRuntimeClaimApps(cur.StateDir, baseClaimApps)
 				if len(activeApps) == 0 {
 					select {
 					case <-ctx.Done():
@@ -1199,7 +1531,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 						continue // Leave non-opted-in apps untouched for Python Orca runner.
 					}
 					if !item.First {
-						if _, err := state.LoadChat(cfg.StateDir, item.Chat); err != nil {
+						if _, err := state.LoadChat(cur.StateDir, item.Chat); err != nil {
 							continue // A reply in a chat Orca started: Orca keeps it.
 						}
 					}
@@ -1207,11 +1539,11 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 					if err != nil || claimed == nil {
 						continue
 					}
-					if err := handleClaimedWork(ctx, cfg, wc, item, claimed); err != nil {
+					if err := handleClaimedWork(ctx, cur, wc, item, claimed); err != nil {
 						log.Printf("handle claimed %s: %v", claimed.Chat, err)
 						continue
 					}
-					tryDrain()
+					tryDrainMain()
 				}
 				if !supported {
 					time.Sleep(15 * time.Second)
@@ -1232,9 +1564,8 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	defer syncReleasesTicker.Stop()
 	var syncReleasesBusy sync.Mutex
 
-	if cfg.WorkerURL != "" && cfg.RunnerToken != "" {
-		cfg.ClaimApps = config.LoadRuntimeClaimApps(cfg.StateDir, baseClaimApps)
-		_ = pushLiveStatus(ctx, cfg, rc, "idle", true)
+	if liveCfg.WorkerURL != "" && liveCfg.RunnerToken != "" {
+		_ = pushLiveStatus(ctx, liveCfg, rc, "idle", "idle", true)
 	}
 
 	for {
@@ -1243,45 +1574,64 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			log.Println("serve stopping cleanly")
 			return nil
 		case <-drainTicker.C:
-			tryDrain()
+			tryDrainMain()
+			tryDrainOrch()
 		case <-statusTicker.C:
-			if cfg.WorkerURL != "" && cfg.RunnerToken != "" {
+			cur := refreshCfg()
+			if cur.WorkerURL != "" && cur.RunnerToken != "" {
 				mu.Lock()
 				st := coordState
+				ost := orchState
 				mu.Unlock()
-				cfg.ClaimApps = config.LoadRuntimeClaimApps(cfg.StateDir, baseClaimApps)
-				if err := pushLiveStatus(ctx, cfg, rc, st, true); err != nil {
+				if err := pushLiveStatus(ctx, cur, rc, st, ost, true); err != nil {
 					log.Printf("push-status error: %v", err)
 				}
 			}
 		case <-builderTicker.C:
+			cur := refreshCfg()
 			streamMu.Lock()
 			curCoord := activeCoord
 			streamMu.Unlock()
-			if nextCoord, changed, err := watchdog.check(ctx, cfg, rc, curCoord); err != nil {
+			if nextCoord, changed, err := watchdog.checkTab(ctx, cur, rc, mainTabSpec(cur), curCoord); err != nil {
 				log.Printf("coordinator watchdog error: %v", err)
 			} else if changed {
 				mu.Lock()
 				coordState = "idle"
 				mu.Unlock()
-				startCoordStream(nextCoord)
+				startSessionStream(nextCoord)
 			}
-			checkBuilders(ctx, cfg, rc)
+			if cur.OrchestratorEnabled {
+				mu.Lock()
+				curOrch := activeOrch
+				mu.Unlock()
+				if nextOrch, changed, err := orchWatchdog.checkTab(ctx, cur, rc, orchestratorTabSpec(cur), curOrch); err != nil {
+					log.Printf("orchestrator watchdog error: %v", err)
+				} else if changed {
+					mu.Lock()
+					activeOrch = nextOrch
+					orchState = "idle"
+					mu.Unlock()
+					tryDrainOrch()
+				}
+			}
+			checkBuilders(ctx, cur, rc)
 		case <-syncReleasesTicker.C:
-			if cfg.WorkerURL != "" && cfg.RunnerToken != "" && syncReleasesBusy.TryLock() {
-				go func() {
+			cur := getCfg()
+			if cur.WorkerURL != "" && cur.RunnerToken != "" && syncReleasesBusy.TryLock() {
+				go func(c config.Config) {
 					defer syncReleasesBusy.Unlock()
-					res, err := syncReleases(ctx, cfg, false, false)
+					res, err := syncReleases(ctx, c, false, false)
 					if err != nil {
 						log.Printf("sync-releases error: %v", err)
 					} else if res.Promoted > 0 {
 						log.Printf("sync-releases promoted=%d checked=%d errors=%d", res.Promoted, res.Checked, res.Errors)
 					}
-				}()
+				}(cur)
 			}
 		case <-reapTicker.C:
+			cur := getCfg()
 			decisions, err := reaper.Sweep(ctx, reaper.Options{
-				RunsDir:     cfg.RunsDir,
+				RunsDir:     cur.RunsDir,
 				TTL:         *reapTTL,
 				CloseWindow: rc.CloseWindow,
 			})

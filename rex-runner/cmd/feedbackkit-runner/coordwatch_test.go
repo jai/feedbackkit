@@ -126,9 +126,9 @@ func TestCoordinatorDownReason(t *testing.T) {
 			want: "rate_limit",
 		},
 		{
-			name: "bare shell prompt after crash",
+			name:   "bare shell prompt after crash",
 			screen: "feedback-coordinator %\n",
-			want: "exited",
+			want:   "exited",
 		},
 		{
 			name: "live idle agy",
@@ -139,9 +139,9 @@ func TestCoordinatorDownReason(t *testing.T) {
 			want: "",
 		},
 		{
-			name: "empty screen ignored",
+			name:   "empty screen ignored",
 			screen: "\n   \n",
-			want: "",
+			want:   "",
 		},
 	}
 	for _, tc := range cases {
