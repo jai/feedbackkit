@@ -74,38 +74,52 @@ struct FeedbackThreadRow: View {
         thread?.ended == true
     }
 
+    private var showsStackedChevron: Bool {
+        #if os(iOS)
+        isStacked
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if isStacked {
-                NavigationLink(value: route) {
-                    rowLabel
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("feedback-thread")
-            } else {
-                Button(action: open) {
-                    rowLabel
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("feedback-thread")
+            Button(action: open) {
+                rowLabel
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("feedback-thread")
             if showsToggle {
                 toggleFooter
+                    .padding(.top, 2)
             }
         }
-        .rowGround(isSelected: isSelected && !isStacked)
+        .accessibilityAddTraits(isSelected && !isStacked ? .isSelected : [])
     }
 
     private var rowLabel: some View {
         Group {
             if let custom {
-                custom
+                HStack(alignment: .center, spacing: theme.spacing.sm) {
+                    custom
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if showsStackedChevron {
+                        FeedbackCardChevron()
+                    }
+                }
             } else {
-                VStack(alignment: .leading, spacing: theme.spacing.xs) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: theme.spacing.sm) {
                         primaryText
-                        if !statusOnOwnLine, hasMeta {
-                            rowMeta
+                        if !statusOnOwnLine, hasMeta || showsStackedChevron {
+                            HStack(alignment: .center, spacing: ChatSpace.xs) {
+                                if hasMeta {
+                                    rowMeta
+                                }
+                                if showsStackedChevron {
+                                    FeedbackCardChevron()
+                                }
+                            }
                         }
                     }
                     if statusOnOwnLine, hasMeta {
@@ -119,7 +133,6 @@ struct FeedbackThreadRow: View {
                     }
                     metadataRow
                 }
-                .padding(.vertical, theme.spacing.xs)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                     if width > 0, abs(rowLabelWidth - width) > 0.5 {
                         rowLabelWidth = width

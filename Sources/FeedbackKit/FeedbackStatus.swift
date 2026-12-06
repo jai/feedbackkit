@@ -182,6 +182,7 @@ struct FeedbackRowStatus: View {
 /// conversation puts it at the end (`FeedbackConversation.shipped`).
 public struct FeedbackReleaseNote: View {
     @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     private let release: FeedbackShipped.Release
 
     public init(release: FeedbackShipped.Release) {
@@ -197,21 +198,32 @@ public struct FeedbackReleaseNote: View {
     }
 
     public var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: ChatSpace.sm) {
+        HStack(alignment: .center, spacing: ChatSpace.md) {
             Image(systemName: "shippingbox.fill")
+                .symbolRenderingMode(.hierarchical)
+                .font(theme.font(.subheadline))
                 .foregroundStyle(theme.toneGood)
-            VStack(alignment: .leading, spacing: ChatSpace.xs) {
+                .frame(width: 30, height: 30)
+                .background(theme.toneGood.opacity(colorScheme == .dark ? 0.20 : 0.13), in: .circle)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Released in \(Text(release.name).fontWeight(.semibold))")
                     .foregroundStyle(theme.ink)
-                Link("Release notes", destination: release.url)
+                Link(destination: release.url) {
+                    HStack(spacing: 3) {
+                        Text("Release notes")
+                        Image(systemName: "arrow.up.right")
+                            .font(theme.font(.caption2).weight(.semibold))
+                    }
                     .foregroundStyle(theme.inkQuiet)
+                }
             }
             Spacer(minLength: 0)
         }
         .font(theme.font(.footnote))
-        .padding(ChatSpace.md)
+        .padding(FeedbackCardMetrics.inlineInsets)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.groundCard, in: .rect(cornerRadius: ChatRadius.md))
+        .feedbackInlineCard(.inline)
         .padding(.horizontal, ChatSpace.lg)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("feedback-release-note")

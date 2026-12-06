@@ -173,9 +173,12 @@ struct BuilderNote: View {
         } icon: {
             Image(systemName: theme.symbols.paused)
         }
-        .font(theme.font(.caption))
+        .font(theme.font(.caption).weight(.medium))
         .foregroundStyle(theme.toneWaiting)
-        .padding(.horizontal, ChatSpace.lg)
+        .padding(.horizontal, ChatSpace.md)
+        .padding(.vertical, ChatSpace.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .feedbackInlineCard(.waiting)
         .accessibilityIdentifier("feedback-builder-offline")
     }
 }

@@ -13,6 +13,8 @@ struct FeedbackListPresentation: Equatable, Sendable {
 
     /// Pinned thread IDs for the flat list; nil means display canonical `filteredFeedbackThreads`.
     var pinnedThreadIDs: [String]?
+    /// Pinned thread IDs for the top "Needs you" section; non-nil (including empty) freezes membership across refreshes.
+    var pinnedNeedsYouIDs: [String]?
     /// Pinned section order and per-section thread IDs for `By area` mode; nil means display canonical `groupedFeedbackThreads`.
     var pinnedGroups: [PinnedGroup]?
     /// Pinned Feature Area pill order so filter chips stay steady during live status changes.
@@ -22,10 +24,14 @@ struct FeedbackListPresentation: Equatable, Sendable {
     mutating func pinIfNeeded(
         flatThreads: [FeedbackThread],
         groups: [FeedbackAreaGroup],
-        areas: [FeedbackAreaSummary]
+        areas: [FeedbackAreaSummary],
+        needsYouThreads: [FeedbackThread] = []
     ) {
         if pinnedThreadIDs == nil, !flatThreads.isEmpty {
             pinnedThreadIDs = flatThreads.map(\.id)
+        }
+        if pinnedNeedsYouIDs == nil, !flatThreads.isEmpty || !groups.isEmpty {
+            pinnedNeedsYouIDs = needsYouThreads.map(\.id)
         }
         if pinnedGroups == nil, !groups.isEmpty {
             pinnedGroups = groups.map {
@@ -40,6 +46,7 @@ struct FeedbackListPresentation: Equatable, Sendable {
     /// Clears pinned order and membership so the list syncs immediately to canonical order.
     mutating func reset() {
         pinnedThreadIDs = nil
+        pinnedNeedsYouIDs = nil
         pinnedGroups = nil
         pinnedAreaIDs = nil
     }
@@ -50,6 +57,10 @@ struct FeedbackListPresentation: Equatable, Sendable {
             ids.removeAll { $0 == threadID }
             pinnedThreadIDs = ids.isEmpty ? nil : ids
         }
+        if var needsYou = pinnedNeedsYouIDs {
+            needsYou.removeAll { $0 == threadID }
+            pinnedNeedsYouIDs = pinnedThreadIDs == nil ? nil : needsYou
+        }
         if var groups = pinnedGroups {
             groups = groups.compactMap { group in
                 var updated = group
@@ -58,6 +69,17 @@ struct FeedbackListPresentation: Equatable, Sendable {
             }
             pinnedGroups = groups.isEmpty ? nil : groups
         }
+    }
+
+    /// Projects the latest live `FeedbackThread` values onto the pinned "Needs you" top section order so rows never
+    /// jump into or out of the top section while the user is reading or scrolling.
+    func displayedNeedsYou(
+        canonical: [FeedbackThread],
+        allAvailable: [FeedbackThread]
+    ) -> [FeedbackThread] {
+        guard let pinnedNeedsYouIDs else { return canonical }
+        let byID = Dictionary(uniqueKeysWithValues: allAvailable.map { ($0.id, $0) })
+        return pinnedNeedsYouIDs.compactMap { byID[$0] }
     }
 
     /// Projects the latest live `FeedbackThread` values onto the pinned flat order so status badges, titles, and
@@ -123,24 +145,29 @@ extension FeedbackRequestsModel {
     /// Number of newly arrived matching threads not yet shown in the pinned list.
     var pendingNewThreadCount: Int {
         let displayedIDs: Set<String> = if groupByArea {
-            Set(displayedGroupedFeedbackThreads.flatMap { $0.threads.map(\.id) })
+            Set(displayedNeedsYouThreads.map(\.id))
+                .union(displayedRemainingGroupedFeedbackThreads.flatMap { $0.threads.map(\.id) })
         } else {
             Set(displayedFeedbackThreads.map(\.id))
         }
         return filteredFeedbackThreads.count { !displayedIDs.contains($0.id) }
     }
 
-    /// True when canonical sort order, section order, or filter membership differs from the currently pinned display.
+    /// True when canonical sort order, "Needs you" top-section membership, section order, or filter membership differs
+    /// from the currently pinned display.
     var hasPendingListOrderChanges: Bool {
+        if displayedNeedsYouThreads.map(\.id) != needsYouFeedbackThreads.map(\.id) {
+            return true
+        }
         if groupByArea {
-            let displayed = displayedGroupedFeedbackThreads
-            let canonical = groupedFeedbackThreads
+            let displayed = displayedRemainingGroupedFeedbackThreads
+            let canonical = remainingGroupedFeedbackThreads
             guard displayed.count == canonical.count else { return true }
             return zip(displayed, canonical).contains { lhs, rhs in
                 lhs.id != rhs.id || lhs.threads.map(\.id) != rhs.threads.map(\.id)
             }
         }
-        return displayedFeedbackThreads.map(\.id) != filteredFeedbackThreads.map(\.id)
+        return displayedRemainingFeedbackThreads.map(\.id) != remainingFeedbackThreads.map(\.id)
     }
 
     /// Concise label for the floating update pill when deferred order or new-thread changes are waiting.
@@ -157,7 +184,8 @@ extension FeedbackRequestsModel {
         listPresentation.pinIfNeeded(
             flatThreads: filteredFeedbackThreads,
             groups: groupedFeedbackThreads,
-            areas: availableAreas
+            areas: availableAreas,
+            needsYouThreads: needsYouFeedbackThreads
         )
     }
 

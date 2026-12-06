@@ -144,6 +144,7 @@ struct FeedbackChatView: View {
                 }
                 if chat?.builderOnline == false || (isNew && model.hasReadList && !model.list.builderOnline) {
                     BuilderNote()
+                        .padding(.horizontal, ChatSpace.lg)
                 }
             },
             footer: {
@@ -336,6 +337,10 @@ struct FeedbackReadOnlyNote: View {
         Label("This chat was tidied away, so it's read-only. Start new feedback to ask for more.", systemImage: "lock")
             .font(theme.font(.footnote))
             .foregroundStyle(theme.inkQuiet)
+            .padding(.horizontal, ChatSpace.md)
+            .padding(.vertical, ChatSpace.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .feedbackInlineCard(.inline)
             .chatBarWidth()
             .accessibilityIdentifier("feedback-read-only")
             .composerBar()

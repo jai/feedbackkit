@@ -42,41 +42,61 @@ struct FeedbackListStabilityTests {
     }
 
     @Test func backgroundStatusChangeUpdatesInPlaceWithoutRearrangingOrPendingPillWhenOrderMatches() async {
+        let asking = FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true)
+        let onMain = FeedbackShipped(commits: [commit()], prs: [])
+        let released = FeedbackShipped(commits: [commit(released: true)], prs: [])
         let initial = FeedbackList(
             threads: [
                 thread("fb_1", agent: .init(state: .working, activity: "Building"), area: "Sync"),
-                thread("fb_2", agent: .init(state: .needsYou, activity: nil, isQueued: false, asks: true), area: "Alerts"),
+                thread("fb_2", agent: asking, area: "Alerts"),
                 thread("fb_3", agent: .init(state: .idle), area: "Settings"),
             ],
             builderOnline: true
         )
-        let updated = FeedbackList(
+        let sameSectionUpdate = FeedbackList(
             threads: [
-                thread(
-                    "fb_1",
-                    agent: .init(state: .needsYou, activity: nil, isQueued: false, asks: true),
-                    shipped: .init(commits: [commit()], prs: []),
-                    area: "Sync"
-                ),
-                thread("fb_2", agent: .init(state: .idle), shipped: .init(commits: [commit()], prs: []), area: "Alerts"),
+                thread("fb_1", agent: .init(state: .idle), shipped: onMain, area: "Sync"),
+                thread("fb_2", agent: asking, area: "Alerts"),
+                thread("fb_3", agent: .init(state: .idle), shipped: released, area: "Settings"),
+            ],
+            builderOnline: true
+        )
+        let crossesNeedsYouBoundary = FeedbackList(
+            threads: [
+                thread("fb_1", agent: asking, shipped: onMain, area: "Sync"),
+                thread("fb_2", agent: .init(state: .idle), shipped: onMain, area: "Alerts"),
                 thread("fb_3", agent: .init(state: .idle), area: "Settings"),
             ],
             builderOnline: true
         )
 
-        let worker = ScriptedListConnection(lists: [initial, updated])
+        let worker = ScriptedListConnection(lists: [initial, sameSectionUpdate, crossesNeedsYouBoundary])
         let model = FeedbackRequestsModel(client: FeedbackClient(connection: worker), defaults: nil)
         await model.refresh()
 
         #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_1", "fb_2", "fb_3"])
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
         #expect(!model.hasPendingListOrderChanges)
 
         await model.refresh()
 
-        // Same order, live status badges and shipped chips updated immediately in place, no noisy reorder pill.
-        #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_1", "fb_2", "fb_3"])
+        // Same section membership & order: live status badges and shipped chips update in place with no noisy pill.
+        let rows = model.displayedFeedbackThreads
+        #expect(rows.map(\.id) == ["fb_1", "fb_2", "fb_3"])
+        #expect(FeedbackStatus(agent: rows[0].agent, shipped: rows[0].shipped) == .onMain)
+        #expect(FeedbackStatus(agent: rows[2].agent, shipped: rows[2].shipped) == .released(commit(released: true).release!))
+        #expect(!model.hasPendingListOrderChanges)
+
+        // Crossing into/out of "Needs you" keeps current sections pinned until user applies, while badges update live.
+        await model.refresh()
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
         #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[0].agent, shipped: model.displayedFeedbackThreads[0].shipped) == .needsYou)
         #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[1].agent, shipped: model.displayedFeedbackThreads[1].shipped) == .onMain)
+        #expect(model.hasPendingListOrderChanges)
+
+        model.applyPendingListOrder()
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_1"])
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_2", "fb_3"])
         #expect(!model.hasPendingListOrderChanges)
     }
 

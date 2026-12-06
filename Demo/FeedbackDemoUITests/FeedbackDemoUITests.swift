@@ -75,6 +75,9 @@ final class FeedbackDemoUITests: XCTestCase {
     func testRowsAndChatsSayWhatTheFeedbackShipped() throws {
         // A row is one button: its accessories are in its label.
         let released = text("In Build 41")
+        if !released.waitForExistence(timeout: 3) {
+            app.swipeUp()
+        }
         XCTAssertTrue(released.waitForExistence(timeout: 10), "the owner's shipped chat: its release")
         // A release ran its own tests, so its chip carries no checks mark (docs/api.md#shipped).
         XCTAssertFalse(released.label.contains("Checks"), released.label)
@@ -147,14 +150,20 @@ final class FeedbackDemoUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["demo-badge"].label, "Demo")
         // Owner: the agent working, a message that failed, and new feedback answered.
         XCTAssertTrue(text("An agent makes the change, tests it and ships a build.").waitForExistence(timeout: 10))
-        // Each request's row says where it stands: queued, building, merged, and released.
+        // Each request's row says where it stands: needs you at the top, then queued, building, merged, and released.
+        XCTAssertTrue(app.descendants(matching: .any)["feedback-status-needs_you"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["feedback-status-queued"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["feedback-status-building"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["feedback-status-on_main"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["feedback-status-released"].exists)
         // Building (with a prior main commit) and Merged rows must not render a contradictory or duplicate "On main" chip.
         XCTAssertFalse(text("On main").exists)
         screenshot("owner-list")
+        let releasedStatus = app.descendants(matching: .any)["feedback-status-released"].firstMatch
+        if !releasedStatus.waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(releasedStatus.waitForExistence(timeout: 5))
+        app.swipeDown()
         open("Increase sync button tap target")
         XCTAssertTrue(app.descendants(matching: .any)["feedback-working"].waitForExistence(timeout: 5))
         back()
@@ -196,7 +205,7 @@ final class FeedbackDemoUITests: XCTestCase {
             app.launch()
 
             let longTitle = "Increase sync button tap target"
-            let shortPreview = app.staticTexts["Settings still shows a bright white background even when the system is in dark mode."].firstMatch
+            let shortPreview = app.staticTexts["Swiping a note to archive drops frames on older phones."].firstMatch
             XCTAssertTrue(shortPreview.waitForExistence(timeout: 10), "\(appearance): short distinct initial message shows below title")
 
             // Only the overflowing initial message row renders an expand toggle; short and duplicate rows do not.

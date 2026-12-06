@@ -26,6 +26,23 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertEqual(working.label, "Working, 2")
         XCTAssertEqual(shipped.label, "Shipped, 2")
 
+        // Highlighted "Needs you" top section surfaces asks==true items above regular feedback without duplication.
+        let needsYouHeader = app.descendants(matching: .any)["feedback-needs-you-section-header"].firstMatch
+        let feedbackHeader = app.descendants(matching: .any)["feedback-threads-section-label"].firstMatch
+        let digestRow = row("Group daily digest notes cleanly")
+        let queuedRow = row("Fix swipe-to-archive animation stutter")
+        XCTAssertTrue(needsYouHeader.waitForExistence(timeout: 5), "Needs you top section renders above Feedback")
+        XCTAssertTrue(feedbackHeader.waitForExistence(timeout: 5))
+        XCTAssertTrue(digestRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(queuedRow.waitForExistence(timeout: 5))
+        XCTAssertLessThan(needsYouHeader.frame.minY, feedbackHeader.frame.minY)
+        XCTAssertLessThan(digestRow.frame.minY, queuedRow.frame.minY)
+        XCTAssertEqual(
+            app.buttons.containing(NSPredicate(format: "label == %@", "Group daily digest notes cleanly")).count,
+            1,
+            "Needs you item must not duplicate in the lower section"
+        )
+
         needsYou.tap()
         XCTAssertTrue(row("Group daily digest notes cleanly").waitForExistence(timeout: 5))
         XCTAssertFalse(row("Increase sync button tap target").exists)
@@ -92,7 +109,12 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertFalse(row("Settings should follow dark mode").exists)
         screenshot("area-filter-stability")
         allArea.tap()
-        XCTAssertTrue(row("Settings should follow dark mode").waitForExistence(timeout: 5))
+        let settingsRow = row("Settings should follow dark mode")
+        if !settingsRow.waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(settingsRow.waitForExistence(timeout: 5))
+        app.swipeDown()
 
         verifyCollapsibleAlphabeticalAreaSections()
     }
@@ -102,27 +124,33 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertTrue(groupToggle.waitForExistence(timeout: 5))
         groupToggle.tap()
 
-        let alertsSection = app.buttons["feedback-area-section-alerts"].firstMatch
+        // Highlighted "Needs you" top section sits above all collapsible alphabetical Area sections (Other last),
+        // and Alerts (whose sole item is asking) does not duplicate as a lower Area section.
+        let needsYouHeader = app.descendants(matching: .any)["feedback-needs-you-section-header"].firstMatch
         let settingsSection = app.buttons["feedback-area-section-settings"].firstMatch
         let stabilitySection = app.buttons["feedback-area-section-stability"].firstMatch
         let threadsSection = app.buttons["feedback-area-section-threads"].firstMatch
         let otherSection = app.buttons["feedback-area-section-other"].firstMatch
-        XCTAssertTrue(alertsSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(needsYouHeader.waitForExistence(timeout: 5), "Needs you top section stays above Area sections")
+        XCTAssertFalse(
+            app.buttons["feedback-area-section-alerts"].firstMatch.exists,
+            "Alerts held only the Needs you item, so it must not duplicate as a lower Area section"
+        )
         XCTAssertTrue(settingsSection.waitForExistence(timeout: 5))
         XCTAssertTrue(stabilitySection.waitForExistence(timeout: 5))
-        XCTAssertLessThan(alertsSection.frame.minY, settingsSection.frame.minY)
+        XCTAssertLessThan(needsYouHeader.frame.minY, settingsSection.frame.minY)
         XCTAssertLessThan(settingsSection.frame.minY, stabilitySection.frame.minY)
         screenshot("group-by-area-expanded")
 
-        // Collapse Alerts and Settings so collapsed headers sit alongside expanded Stability & Threads.
-        XCTAssertEqual(alertsSection.value as? String, "Expanded")
-        alertsSection.tap()
-        XCTAssertEqual(alertsSection.value as? String, "Collapsed")
-        XCTAssertTrue(row("Group daily digest notes cleanly").waitForNonExistence(timeout: 5))
-
+        // Collapse Settings and Stability so collapsed headers sit cleanly alongside expanded Threads while Needs you stays pinned above.
+        XCTAssertEqual(settingsSection.value as? String, "Expanded")
         settingsSection.tap()
         XCTAssertEqual(settingsSection.value as? String, "Collapsed")
         XCTAssertTrue(row("Settings should follow dark mode").waitForNonExistence(timeout: 5))
+
+        stabilitySection.tap()
+        XCTAssertEqual(stabilitySection.value as? String, "Collapsed")
+        XCTAssertTrue(row("Increase sync button tap target").waitForNonExistence(timeout: 5))
 
         XCTAssertTrue(threadsSection.waitForExistence(timeout: 5))
         XCTAssertLessThan(stabilitySection.frame.minY, threadsSection.frame.minY)
@@ -139,12 +167,12 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         if didScrollForOther {
             app.swipeDown()
         }
-        XCTAssertTrue(alertsSection.waitForExistence(timeout: 5))
-        alertsSection.tap()
-        XCTAssertEqual(alertsSection.value as? String, "Expanded")
-        XCTAssertTrue(row("Group daily digest notes cleanly").waitForExistence(timeout: 5))
+        XCTAssertTrue(settingsSection.waitForExistence(timeout: 5))
         settingsSection.tap()
         XCTAssertEqual(settingsSection.value as? String, "Expanded")
+        XCTAssertTrue(row("Settings should follow dark mode").waitForExistence(timeout: 5))
+        stabilitySection.tap()
+        XCTAssertEqual(stabilitySection.value as? String, "Expanded")
 
         groupToggle.tap()
     }

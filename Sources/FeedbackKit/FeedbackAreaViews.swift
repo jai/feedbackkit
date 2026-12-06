@@ -44,6 +44,7 @@ struct FeedbackAreaFilterBar: View {
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.feedbackCardHorizontalInset) private var horizontalInset
     let areas: [FeedbackAreaSummary]
     @Binding var selectedArea: String?
     @Binding var groupByArea: Bool
@@ -54,14 +55,14 @@ struct FeedbackAreaFilterBar: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: theme.spacing.xs) {
+            HStack(spacing: 6) {
                 groupToggle
                 allAreaPill
                 ForEach(areas) { summary in
                     areaPill(for: summary)
                 }
             }
-            .padding(.horizontal, theme.spacing.rowInsets.leading)
+            .padding(.horizontal, barHorizontalPadding)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -70,14 +71,25 @@ struct FeedbackAreaFilterBar: View {
         .padding(.bottom, verticalPadding)
         .background(theme.groundPage)
         .overlay(alignment: .bottom) {
-            Divider()
+            theme.line
+                .opacity(colorScheme == .dark ? 0.30 : 0.22)
+                .frame(height: FeedbackCardMetrics.hairline)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedback-area-filter-bar")
     }
 
+    private var barHorizontalPadding: CGFloat {
+        #if os(macOS)
+        ChatSpace.md
+        #else
+        horizontalInset
+        #endif
+    }
+
     private var groupToggle: some View {
-        Button {
+        let isDark = colorScheme == .dark
+        return Button {
             withAnimation(ChatMotion.fold) {
                 groupByArea.toggle()
             }
@@ -90,14 +102,16 @@ struct FeedbackAreaFilterBar: View {
                     .font(theme.font(.caption).weight(groupByArea ? .semibold : .medium))
             }
             .foregroundStyle(groupByArea ? Color.accentColor : theme.ink)
-            .padding(.horizontal, ChatSpace.sm)
+            .padding(.horizontal, 10)
             .padding(.vertical, pillVerticalPadding)
             .frame(minHeight: pillMinHeight)
-            .background(groupByArea ? Color.accentColor.opacity(0.16) : theme.groundCard, in: .capsule)
+            .background(groupByArea ? Color.accentColor.opacity(isDark ? 0.22 : 0.14) : theme.groundCard, in: .capsule)
             .overlay {
                 Capsule()
                     .strokeBorder(
-                        groupByArea ? Color.accentColor.opacity(0.55) : theme.line.opacity(0.6),
+                        groupByArea
+                            ? Color.accentColor.opacity(isDark ? 0.62 : 0.48)
+                            : theme.line.opacity(isDark ? 0.34 : 0.22),
                         lineWidth: 1
                     )
             }
@@ -111,6 +125,7 @@ struct FeedbackAreaFilterBar: View {
 
     private var allAreaPill: some View {
         let isSelected = normalizedSelectedAreaID == nil
+        let isDark = colorScheme == .dark
         return Button {
             withAnimation(ChatMotion.fold) {
                 selectedArea = nil
@@ -120,14 +135,16 @@ struct FeedbackAreaFilterBar: View {
                 .font(theme.font(.caption).weight(isSelected ? .semibold : .medium))
                 .lineLimit(1)
                 .foregroundStyle(isSelected ? Color.accentColor : theme.ink)
-                .padding(.horizontal, ChatSpace.sm)
+                .padding(.horizontal, 10)
                 .padding(.vertical, pillVerticalPadding)
                 .frame(minHeight: pillMinHeight)
-                .background(isSelected ? Color.accentColor.opacity(0.16) : theme.groundCard, in: .capsule)
+                .background(isSelected ? Color.accentColor.opacity(isDark ? 0.22 : 0.14) : theme.groundCard, in: .capsule)
                 .overlay {
                     Capsule()
                         .strokeBorder(
-                            isSelected ? Color.accentColor.opacity(0.55) : theme.line.opacity(0.6),
+                            isSelected
+                                ? Color.accentColor.opacity(isDark ? 0.62 : 0.48)
+                                : theme.line.opacity(isDark ? 0.34 : 0.22),
                             lineWidth: 1
                         )
                 }
@@ -258,12 +275,13 @@ struct FeedbackAreaSectionHeader: View {
             headerContent
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(accessibilityLabel)
+                .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("feedback-area-section-\(group.accessibilityKey)")
         }
     }
 
     private var headerContent: some View {
-        HStack(spacing: ChatSpace.xs) {
+        HStack(spacing: ChatSpace.sm) {
             if toggle != nil {
                 Image(systemName: "chevron.right")
                     .font(theme.font(.caption2).weight(.semibold))
@@ -274,26 +292,24 @@ struct FeedbackAreaSectionHeader: View {
             }
             Image(systemName: group.symbolName)
                 .symbolRenderingMode(.hierarchical)
-                .imageScale(.small)
+                .font(theme.font(.caption2).weight(.semibold))
                 .foregroundStyle(iconColor)
+                .frame(width: 22, height: 22)
+                .background(badgeBackground, in: .circle)
                 .accessibilityHidden(true)
             Text(group.title)
-                .chatTextStyle(.meta)
-                .fontWeight(.semibold)
+                .font(theme.font(.subheadline).weight(.semibold))
                 .foregroundStyle(theme.ink)
             if group.activeCount > 0 {
                 Text("\(group.activeCount) active")
                     .font(theme.font(.caption2).weight(.semibold))
                     .foregroundStyle(theme.toneGood)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(theme.toneGood.opacity(0.14), in: .capsule)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(theme.toneGood.opacity(colorScheme == .dark ? 0.22 : 0.14), in: .capsule)
             }
             Spacer(minLength: ChatSpace.xs)
-            Text("\(group.threads.count)")
-                .chatTextStyle(.meta)
-                .monospacedDigit()
-                .foregroundStyle(theme.inkQuiet)
+            FeedbackCountBadge(count: group.threads.count, tone: .muted)
         }
         .textCase(nil)
         .padding(.vertical, verticalPadding)
@@ -306,6 +322,13 @@ struct FeedbackAreaSectionHeader: View {
             return theme.inkQuiet
         }
         return area.tone.foreground(for: colorScheme, contrast: contrast)
+    }
+
+    private var badgeBackground: Color {
+        guard let area = group.area, !area.isOther else {
+            return theme.groundFill
+        }
+        return area.tone.pillBackground(for: colorScheme)
     }
 
     private var accessibilityLabel: String {

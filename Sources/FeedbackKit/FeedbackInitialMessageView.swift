@@ -229,6 +229,7 @@ struct FeedbackInitialMessagePreview: View {
             Text(value)
                 .font(theme.font(.footnote))
                 .foregroundStyle(theme.inkQuiet)
+                .lineSpacing(2)
         case .primaryMessage:
             Text(value)
                 .chatTextStyle(.objectTitle)

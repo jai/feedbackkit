@@ -157,6 +157,7 @@ public struct FeedbackRequestsView: View {
                              isStacked: false, customLabel: rowLabel, actions: rowActions) { route in
                 openInSplit(route, animation: ChatMotion.swap)
             }
+            .environment(\.feedbackCardHorizontalInset, ChatSpace.md)
             // The app's readable width is the window's; this column is narrower than it.
             .contentMargins(.horizontal, 0, for: .scrollContent)
             // Match standard iPadOS/macOS conversation-list split proportions so titles and previews breathe on iPad

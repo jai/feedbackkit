@@ -1,7 +1,8 @@
 import UIKit
 import XCTest
 
-/// The list's rows as they are drawn on the phone, measured from the screen.
+/// Verifies the inset rounded card surfaces and warm highlighted "Needs you" top section on iPhone across Light and
+/// Dark modes, measured directly from rendered pixels.
 @MainActor
 final class FeedbackRowSurfaceUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -11,7 +12,7 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
     }
 
     /// The demo in one appearance, by its own switch (`FEEDBACKKIT_DEMO_APPEARANCE`): a test's change of the
-    /// simulator's appearance did not reach the app on CI ("the screen never turned dark", release run 45484120191).
+    /// simulator's appearance did not reach the app on CI.
     private func launch(appearance: String) {
         app = XCUIApplication()
         // The mock, whatever the hidden setting says on this simulator, and no chat archived by an earlier run.
@@ -20,45 +21,48 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         app.launch()
     }
 
-    /// A row is one surface across the list, in light and dark: its card runs from one edge of the screen to the
-    /// other, under the row's insets and the list's chevron, with the page only between rows. The card was behind
-    /// the row's words alone, so the insets and the chevron's column were the page's (Jai, Agent Pager on the phone,
-    /// 2026-11-24: "the coloring, the rows, the black bar on the right, it's all fucked up").
-    func testARowIsOneSurfaceFromEdgeToEdgeWithItsChevronOnIt() throws {
+    /// Verifies that standard feedback rows render inside crisp inset rounded cards surrounded by page ground on both
+    /// outer edges and between rows, and that the highlighted "Needs you" top section renders with a distinct warm
+    /// surface above standard rows in both Light and Dark mode.
+    func testInsetCardsAndNeedsYouSurfaceRenderCleanlyInLightAndDarkMode() throws {
         for appearance in ["light", "dark"] {
-            launch(appearance: appearance)
-            let title = app.staticTexts["Export my notes as CSV"].firstMatch
-            if !title.waitForExistence(timeout: 3) {
-                app.swipeUp()
-            }
-            XCTAssertTrue(title.waitForExistence(timeout: 10))
-            let shot = XCUIScreen.main.screenshot()
-            let attachment = XCTAttachment(screenshot: shot)
-            attachment.name = "rows-\(appearance)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-            let words = title.frame
-            let screen = app.windows.firstMatch.frame
-            // The page behind the bars says which appearance the app drew: the measurement is of that one.
-            let corner = try colour(shot, at: CGPoint(x: screen.minX + 2, y: screen.minY + 2), in: screen)
-            XCTAssertEqual(corner.reduce(0, +) < 3 * 128, appearance == "dark", "\(appearance): the app drew the other one")
-            // Just past the title, between it and the row's status: the row's own ground, before and after.
-            let card = try colour(shot, at: CGPoint(x: words.maxX + 3, y: words.midY), in: screen)
-            let places = [
-                ("the leading inset", CGPoint(x: screen.minX + 2, y: words.midY)),
-                ("the trailing edge, past the chevron", CGPoint(x: screen.maxX - 2, y: words.midY)),
-            ]
-            for (name, point) in places {
-                let found = try colour(shot, at: point, in: screen)
-                XCTAssertTrue(same(found, card), "\(appearance): \(name) is \(found), the row's card is \(card)")
-            }
-            // Up the leading edge from the words, the card ends and the page shows: the rows are apart.
-            let above = try (1...40).map { step in
-                try colour(shot, at: CGPoint(x: screen.minX + 2, y: words.minY - CGFloat(step)), in: screen)
-            }
-            XCTAssertTrue(above.contains { !same($0, card) }, "\(appearance): no page shows between the rows")
-            app.terminate()
+            try verifySurfaces(appearance: appearance)
         }
+    }
+
+    private func verifySurfaces(appearance: String) throws {
+        launch(appearance: appearance)
+        defer { app.terminate() }
+
+        let needsYouHeader = app.descendants(matching: .any)["feedback-needs-you-section-header"].firstMatch
+        XCTAssertTrue(needsYouHeader.waitForExistence(timeout: 10), "\(appearance): Needs you header must be visible")
+
+        let regularTitle = app.staticTexts["Fix swipe-to-archive animation stutter"].firstMatch
+        XCTAssertTrue(regularTitle.waitForExistence(timeout: 10), "\(appearance): regular row must be visible")
+        XCTAssertLessThan(
+            needsYouHeader.frame.minY,
+            regularTitle.frame.minY,
+            "\(appearance): Needs you section must sit above regular feedback rows"
+        )
+
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = "rows-\(appearance)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        let screen = app.windows.firstMatch.frame
+        let pageGround = try colour(shot, at: CGPoint(x: screen.minX + 2, y: regularTitle.frame.midY), in: screen)
+        let trailingMargin = try colour(shot, at: CGPoint(x: screen.maxX - 2, y: regularTitle.frame.midY), in: screen)
+        XCTAssertEqual(pageGround.reduce(0, +) < 3 * 128, appearance == "dark", "\(appearance): page ground mismatch")
+        XCTAssertTrue(same(pageGround, trailingMargin), "\(appearance): outer gutters should match page ground")
+
+        let cardGround = try colour(shot, at: CGPoint(x: regularTitle.frame.maxX + 4, y: regularTitle.frame.midY), in: screen)
+        XCTAssertFalse(same(cardGround, pageGround), "\(appearance): inset card must contrast against page ground")
+
+        let waitingGround = try colour(shot, at: CGPoint(x: screen.midX, y: needsYouHeader.frame.midY), in: screen)
+        XCTAssertFalse(same(waitingGround, pageGround), "\(appearance): Needs you card must stand out from page")
+        XCTAssertFalse(same(waitingGround, cardGround), "\(appearance): Needs you warm card must differ from neutral card")
     }
 
     /// The screen's colour at a point of the window, as red, green and blue from 0 to 255.

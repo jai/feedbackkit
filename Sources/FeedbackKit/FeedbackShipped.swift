@@ -205,6 +205,7 @@ private struct FeedbackShippedPRChip: View {
 /// and the checks' words: a label on the whole capsule would also replace the mark's own.
 private struct FeedbackShippedChip: View {
     @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     let text: String
     let symbol: String
     let tint: Color
@@ -222,7 +223,11 @@ private struct FeedbackShippedChip: View {
         .fontWeight(.medium)
         .padding(.horizontal, ChatSpace.sm)
         .padding(.vertical, 3)
-        .background(tint.opacity(0.18), in: .capsule)
+        .background(tint.opacity(colorScheme == .dark ? 0.22 : 0.14), in: .capsule)
+        .overlay {
+            Capsule()
+                .strokeBorder(tint.opacity(colorScheme == .dark ? 0.36 : 0.26), lineWidth: 1)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([label, checks.map(FeedbackChecksMark.words)].compactMap(\.self).joined(separator: ", "))
     }
@@ -263,38 +268,59 @@ struct FeedbackChecksMark: View {
 /// The chat's header: each commit and pull request with its link and checks, and where the feedback stands.
 struct FeedbackShippedSection: View {
     @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     let shipped: FeedbackShipped
 
     var body: some View {
-        VStack(alignment: .leading, spacing: ChatSpace.xs) {
+        VStack(alignment: .leading, spacing: ChatSpace.sm) {
             HStack(spacing: ChatSpace.sm) {
-                Text("Shipped").font(theme.font(.footnote).weight(.semibold))
+                Text("Shipped")
+                    .font(theme.font(.footnote).weight(.semibold))
+                    .foregroundStyle(theme.ink)
                 if let stage = shipped.stage {
-                    Text(stage.label).foregroundStyle(theme.inkQuiet)
+                    Text(stage.label)
+                        .font(theme.font(.caption2).weight(.semibold))
+                        .foregroundStyle(stageTone(for: stage))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(stageTone(for: stage).opacity(colorScheme == .dark ? 0.20 : 0.13), in: .capsule)
                         .accessibilityIdentifier("feedback-shipped-header-stage")
                 }
+                Spacer(minLength: 0)
             }
-            ForEach(shipped.prs) { pr in
-                Link(destination: pr.url) {
-                    line("#\(pr.number) \(pr.title)", detail: pr.state.rawValue.capitalized, checks: pr.checks)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(shipped.prs) { pr in
+                    Link(destination: pr.url) {
+                        line("#\(pr.number) \(pr.title)", detail: pr.state.rawValue.capitalized, checks: pr.checks)
+                    }
+                    .accessibilityIdentifier("feedback-shipped-header-pr-\(pr.number)")
                 }
-                .accessibilityIdentifier("feedback-shipped-header-pr-\(pr.number)")
-            }
-            ForEach(shipped.commits) { commit in
-                Link(destination: commit.url) {
-                    line("\(commit.sha.prefix(7)) \(commit.title)", detail: commit.release?.name ?? "On main",
-                         checks: commit.checks)
+                ForEach(shipped.commits) { commit in
+                    Link(destination: commit.url) {
+                        line("\(commit.sha.prefix(7)) \(commit.title)", detail: commit.release?.name ?? "On main",
+                             checks: commit.checks)
+                    }
+                    .accessibilityIdentifier("feedback-shipped-header-commit-\(commit.sha.prefix(7))")
                 }
-                .accessibilityIdentifier("feedback-shipped-header-commit-\(commit.sha.prefix(7))")
             }
         }
         .font(theme.font(.footnote))
-        .padding(ChatSpace.md)
+        .padding(FeedbackCardMetrics.inlineInsets)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.groundCard, in: .rect(cornerRadius: ChatRadius.md))
+        .feedbackInlineCard(.inline)
         .padding(.horizontal, ChatSpace.lg)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedback-shipped-header")
+    }
+
+    private func stageTone(for stage: FeedbackShipped.Stage) -> Color {
+        if shipped.checks == .failure {
+            return theme.toneBad
+        }
+        switch stage {
+        case .pullRequestOpen: return theme.toneWaiting
+        case .onMain, .released: return theme.toneGood
+        }
     }
 
     private func line(_ text: String, detail: String, checks: FeedbackShipped.Checks?) -> some View {
@@ -303,6 +329,10 @@ struct FeedbackShippedSection: View {
             Text(text).lineLimit(1).truncationMode(.tail).foregroundStyle(theme.ink)
             Spacer(minLength: ChatSpace.sm)
             Text(detail).foregroundStyle(theme.inkQuiet).lineLimit(1)
+            Image(systemName: "arrow.up.right")
+                .font(theme.font(.caption2).weight(.semibold))
+                .foregroundStyle(theme.inkQuiet.opacity(0.7))
+                .accessibilityHidden(true)
         }
     }
 }

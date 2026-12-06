@@ -3,7 +3,14 @@ import SwiftUI
 
 /// The conversations, newest first; on a wide screen the open one is marked, and a new one not sent yet sits on top.
 struct FeedbackListView: View {
+    struct ActionFailure: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
+
     @Environment(\.chatTheme) var theme
+    @Environment(\.feedbackCardHorizontalInset) var cardHorizontalInset
     @Bindable var model: FeedbackRequestsModel
     let selected: FeedbackRoute?
     var routeSelection: Binding<FeedbackRoute?>? = nil
@@ -17,6 +24,9 @@ struct FeedbackListView: View {
     let open: (FeedbackRoute) -> Void
     @State var showsArchived = false
     @State var isScrolling = false
+    @State var pendingDeleteThread: FeedbackThread?
+    @State var actionFailure: ActionFailure?
+    @State var pendingActionIDs: Set<String> = []
 
     var unsent: FeedbackRoute? {
         guard let selected, case .new = selected, model.thread(for: selected) == nil else {
@@ -92,6 +102,28 @@ struct FeedbackListView: View {
                 threads
             }
         }
+        .confirmationDialog(
+            pendingDeleteThread.map { "Delete \($0.title)?" } ?? "",
+            isPresented: Binding(
+                get: { pendingDeleteThread != nil },
+                set: { if !$0 { pendingDeleteThread = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            deleteConfirmationButtons
+        }
+        .alert(
+            actionFailure.map { "Couldn’t update \($0.title)" } ?? "",
+            isPresented: Binding(
+                get: { actionFailure != nil },
+                set: { if !$0 { actionFailure = nil } }
+            )
+        ) {
+            Button("OK") { actionFailure = nil }
+                .chatTextStyle(.control)
+        } message: {
+            Text(actionFailure?.message ?? "")
+        }
         .refreshable { await model.refresh(applyingOrder: true) }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top > 12
@@ -104,6 +136,25 @@ struct FeedbackListView: View {
             if isScrolling != active {
                 isScrolling = active
             }
+        }
+    }
+
+    @ViewBuilder private var deleteConfirmationButtons: some View {
+        if let target = pendingDeleteThread {
+            let hooks = rowActions(target)
+            Button("Delete", role: .destructive) {
+                pendingDeleteThread = nil
+                if let delete = hooks.delete {
+                    performAction(delete, on: target)
+                }
+            }
+            .chatTextStyle(.control)
+            .accessibilityIdentifier(hooks.identifiers.confirmDelete ?? "")
+            Button("Cancel", role: .cancel) {
+                pendingDeleteThread = nil
+            }
+            .chatTextStyle(.control)
+            .accessibilityIdentifier(hooks.identifiers.cancelDelete ?? "")
         }
     }
 
@@ -138,34 +189,47 @@ struct FeedbackListView: View {
         }
     }
 
-    /// The rows, each on its card across the list's width on the phone and the iPad; the Mac's list draws its own.
+    /// Flat/status feedback list: pinned Coordinator card, highlighted "Needs you" top section, and inset feedback cards.
     private var threads: some View {
-        let list = ChatThreadList(items: model.displayedFeedbackThreads, title: \.title, actions: rowActions,
-                                  selection: threadSelection, open: { open(.thread($0.id)) }) { thread in
-            row(
-                route: .thread(thread.id), title: thread.title,
-                date: try? Date(thread.createdAt, strategy: .iso8601), isSelected: selectedThread == thread.id,
-                thread: thread, custom: customLabel?(thread)
-            )
-        } header: {
-            listHeader
-        } footer: {
-            archivedSection.onPage()
-            if let error = model.listError {
-                Text(error)
-                    .accessibilityIdentifier("feedback-list-error")
-                    .font(theme.font(.footnote))
-                    .foregroundStyle(theme.toneBad)
-                    .padding(.horizontal, ChatSpace.lg)
-                    .onPage()
+        styledList {
+            Section {
+                topListHeader(isEmpty: model.displayedFeedbackThreads.isEmpty)
+            }
+            needsYouSection
+            if !model.displayedRemainingFeedbackThreads.isEmpty {
+                Section {
+                    if !model.isIssueMode {
+                        remainingSectionHeader(count: model.displayedRemainingFeedbackThreads.count)
+                    }
+                    ForEach(model.displayedRemainingFeedbackThreads) { thread in
+                        feedbackListRow(for: thread, hideAreaChip: false, waitingPosition: nil)
+                    }
+                }
+            }
+            listFooterSection
+        }
+    }
+}
+
+extension FeedbackListView {
+    /// Native `List` wrapper preserving macOS keyboard navigation, sidebar selection, and iOS scroll stability.
+    @ViewBuilder
+    func styledList<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let base = Group {
+            if let threadSelection {
+                List(selection: threadSelection) {
+                    content()
+                }
+                .feedbackListStyle(theme: theme)
+            } else {
+                List {
+                    content()
+                }
+                .feedbackListStyle(theme: theme)
             }
         }
         #if os(iOS)
-        return list.rowBackground { thread in
-            FeedbackRowCard(isSelected: !isStacked && selectedThread == thread.id)
-        }
-        .environment(\.defaultMinListRowHeight, 24)
-        .background(
+        base.background(
             FeedbackListScrollStabilizer(
                 contentRevision: model.listContentRevision,
                 resetRevision: model.listOrderResetRevision,
@@ -174,14 +238,44 @@ struct FeedbackListView: View {
             )
         )
         #else
-        return list
+        base
+            .onKeyPress(.return) {
+                guard let id = selectedThread,
+                      let thread = model.displayedFeedbackThreads.first(where: { $0.id == id }),
+                      !pendingActionIDs.contains(thread.id)
+                else {
+                    return .ignored
+                }
+                open(.thread(thread.id))
+                return .handled
+            }
+            .onDeleteCommand(perform: macDeleteSelected)
         #endif
     }
 
-    @ViewBuilder private var listHeader: some View {
+    #if os(macOS)
+    private var macDeleteSelected: (() -> Void)? {
+        guard let id = selectedThread,
+              let thread = model.displayedFeedbackThreads.first(where: { $0.id == id }),
+              !pendingActionIDs.contains(thread.id),
+              rowActions(thread).delete != nil
+        else {
+            return nil
+        }
+        return { pendingDeleteThread = thread }
+    }
+    #endif
+
+    @ViewBuilder
+    func topListHeader(isEmpty: Bool) -> some View {
         // Only once this launch has read it: a kept list, or none yet, does not know.
         if model.hasReadList, !model.list.builderOnline {
-            BuilderNote().padding(.bottom, ChatSpace.xs).onPage()
+            BuilderNote()
+                .padding(.horizontal, cardHorizontalInset)
+                .padding(.top, ChatSpace.sm)
+                .padding(.bottom, ChatSpace.xs)
+                .listRowInsets(EdgeInsets())
+                .onPage()
         }
         if !model.isIssueMode {
             FeedbackCoordinatorRow(
@@ -191,128 +285,45 @@ struct FeedbackListView: View {
                 open: { open(.coordinator) }
             )
         }
-        if !model.isIssueMode, !model.displayedFeedbackThreads.isEmpty || unsent != nil {
-            Text("Feedback")
-                .chatTextStyle(.meta)
-                .fontWeight(.semibold)
-                .foregroundStyle(theme.inkQuiet)
-                .listRowInsets(EdgeInsets(
-                    top: 6, leading: theme.spacing.rowInsets.leading,
-                    bottom: 2, trailing: theme.spacing.rowInsets.trailing
-                ))
-                .onPage()
-                .accessibilityIdentifier("feedback-threads-section-label")
-        }
         if let unsent {
-            row(route: unsent, title: "New feedback", date: nil, isSelected: true)
-                .unsentRow()
-                .transition(.opacity)
+            FeedbackThreadRow(
+                route: unsent, title: "New feedback", date: nil, isStacked: isStacked, isSelected: true,
+                thread: nil, custom: nil, isExpanded: false, showsAreaChip: false,
+                open: { open(unsent) }, toggleExpanded: {}
+            )
+            .feedbackListCard(
+                .item,
+                insets: FeedbackCardMetrics.rowInsets,
+                isSelected: true,
+                topSpacing: model.isIssueMode ? ChatSpace.sm : 0,
+                bottomSpacing: FeedbackCardMetrics.cardSpacing
+            )
+            .transition(.opacity)
         }
-        if model.displayedFeedbackThreads.isEmpty, unsent == nil {
+        if isEmpty, unsent == nil {
             emptyState
         }
     }
 
+    /// Prominent warm-amber "Needs you" top section placed above all remaining sections in both flat and area modes.
     @ViewBuilder
-    private func row(
-        route: FeedbackRoute, title: String, date: Date?, isSelected: Bool, thread: FeedbackThread? = nil,
-        custom: AnyView? = nil
-    ) -> some View {
-        FeedbackThreadRow(
-            route: route, title: title, date: date, isStacked: isStacked, isSelected: isSelected,
-            thread: thread, custom: custom,
-            isExpanded: thread.map { model.isExpanded($0.id) } ?? false,
-            open: { open(route) },
-            toggleExpanded: {
-                guard let id = thread?.id else { return }
-                withAnimation(ChatMotion.fold) { model.toggleExpanded(id) }
-            }
-        )
-    }
-}
-
-extension FeedbackListView {
-    @ViewBuilder var emptyState: some View {
-        if !model.feedbackThreads.isEmpty, model.statusFilter != .all || model.areaFilter != nil {
-            VStack(alignment: .leading, spacing: ChatSpace.xs) {
-                Text(emptyFilterMessage)
-                    .font(theme.font(.footnote))
-                    .foregroundStyle(theme.inkQuiet)
-                Button("Show all") {
-                    withAnimation(ChatMotion.fold) {
-                        model.statusFilter = .all
-                        model.areaFilter = nil
-                    }
-                }
-                .chatTextStyle(.control)
-                .accessibilityIdentifier("feedback-filter-reset")
-            }
-            .padding(.horizontal, ChatSpace.lg)
-            .padding(.vertical, ChatSpace.sm)
-            .accessibilityIdentifier("feedback-filter-empty")
-            .onPage()
-        } else {
-            Text(model.list.notice ?? FeedbackList.agentNotice)
-                .font(theme.font(.footnote))
-                .foregroundStyle(theme.inkQuiet)
-                .padding(.horizontal, ChatSpace.lg)
-                .accessibilityIdentifier("feedback-empty")
-                .onPage()
-        }
-    }
-
-    private var emptyFilterMessage: String {
-        if let area = FeedbackArea.normalized(model.areaFilter) {
-            return model.statusFilter == .all
-                ? "No feedback in \(area) right now."
-                : "No \(model.statusFilter.label.lowercased()) feedback in \(area)."
-        }
-        return model.statusFilter.emptyMessage
-    }
-
-    /// The host's actions, with Archive on this device when the host brings none.
-    func rowActions(_ thread: FeedbackThread) -> ChatThreadActions {
-        var actions = actions(thread)
-        if actions.archive == nil {
-            actions.archive = { [model] in
-                model.archive(thread.id)
-                return .success(())
-            }
-        }
-        return actions
-    }
-
-    /// "Show archived (N)", and when open each archived chat with Unarchive.
-    @ViewBuilder var archivedSection: some View {
-        let archived = model.archivedThreads
-        if !archived.isEmpty {
-            VStack(alignment: .leading, spacing: ChatSpace.xs) {
-                Button(showsArchived ? "Hide archived" : "Show archived (\(archived.count))") {
-                    withAnimation(ChatMotion.fold) { showsArchived.toggle() }
-                }
-                .chatTextStyle(.control)
-                .accessibilityIdentifier("feedback-show-archived")
-                if showsArchived {
-                    ForEach(archived) { thread in
-                        HStack(spacing: ChatSpace.sm) {
-                            Text(thread.title)
-                                .font(theme.font(.subheadline))
-                                .foregroundStyle(theme.inkQuiet)
-                                .lineLimit(1)
-                            Spacer(minLength: ChatSpace.sm)
-                            Button("Unarchive") {
-                                withAnimation(ChatMotion.fold) { model.unarchive(thread.id) }
-                            }
-                            .chatTextStyle(.control)
-                            .accessibilityIdentifier("feedback-unarchive")
-                        }
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("feedback-archived-thread")
-                    }
+    var needsYouSection: some View {
+        if model.showsNeedsYouSection {
+            let items = model.displayedNeedsYouThreads
+            Section {
+                FeedbackNeedsYouSectionHeader(count: items.count)
+                    .feedbackListCardSegment(
+                        .top,
+                        tone: .waiting,
+                        insets: FeedbackCardMetrics.headerInsets,
+                        topSpacing: ChatSpace.xs,
+                        bottomSpacing: 0
+                    )
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, thread in
+                    let position: FeedbackCardPosition = index == items.count - 1 ? .bottom : .middle
+                    feedbackListRow(for: thread, hideAreaChip: false, waitingPosition: position)
                 }
             }
-            .padding(.horizontal, ChatSpace.lg)
-            .padding(.vertical, ChatSpace.sm)
         }
     }
 }

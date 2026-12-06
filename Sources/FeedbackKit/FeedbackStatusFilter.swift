@@ -56,6 +56,8 @@ public enum FeedbackStatusFilter: String, CaseIterable, Identifiable, Hashable, 
 /// Native horizontal status filter bar pinned above the feedback list with live counts per status.
 struct FeedbackStatusFilterBar: View {
     @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.feedbackCardHorizontalInset) private var horizontalInset
     @Binding var selection: FeedbackStatusFilter
     let count: (FeedbackStatusFilter) -> Int
     var showsBottomDivider = true
@@ -65,31 +67,41 @@ struct FeedbackStatusFilterBar: View {
         // Vertical padding stays outside the horizontal ScrollView and its height is fixed to the pills so UIKit never
         // extends this scroll view into the top navigation safe area or offsets the pills vertically on pop.
         ScrollView(.horizontal) {
-            HStack(spacing: theme.spacing.xs) {
+            HStack(spacing: 6) {
                 ForEach(FeedbackStatusFilter.allCases) { filter in
                     pill(for: filter)
                 }
             }
-            .padding(.horizontal, theme.spacing.rowInsets.leading)
+            .padding(.horizontal, barHorizontalPadding)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, verticalPadding)
-        .padding(.bottom, showsBottomDivider ? verticalPadding : 3)
+        .padding(.bottom, showsBottomDivider ? verticalPadding : 4)
         .background(theme.groundPage)
         .overlay(alignment: .bottom) {
             if showsBottomDivider {
-                Divider()
+                theme.line
+                    .opacity(colorScheme == .dark ? 0.30 : 0.22)
+                    .frame(height: FeedbackCardMetrics.hairline)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedback-status-filter-bar")
     }
 
+    private var barHorizontalPadding: CGFloat {
+        #if os(macOS)
+        ChatSpace.md
+        #else
+        horizontalInset
+        #endif
+    }
+
     private var verticalPadding: CGFloat {
         #if os(macOS)
-        ChatSpace.xs
+        6
         #else
         ChatSpace.sm
         #endif
@@ -99,6 +111,7 @@ struct FeedbackStatusFilterBar: View {
         let isSelected = selection == filter
         let value = count(filter)
         let accent = accentColor(for: filter)
+        let isDark = colorScheme == .dark
         return Button {
             withAnimation(ChatMotion.fold) {
                 if isSelected {
@@ -108,11 +121,11 @@ struct FeedbackStatusFilterBar: View {
                 }
             }
         } label: {
-            HStack(spacing: ChatSpace.xs) {
+            HStack(spacing: 5) {
                 Text(filter.label)
                     .font(theme.font(.footnote).weight(isSelected ? .semibold : .medium))
                 Text("\(value)")
-                    .font(theme.font(.caption).weight(.semibold))
+                    .font(theme.font(.caption2).weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(countColor(for: filter, count: value, isSelected: isSelected, accent: accent))
             }
@@ -121,12 +134,17 @@ struct FeedbackStatusFilterBar: View {
             .padding(.vertical, pillVerticalPadding)
             .frame(minHeight: pillMinHeight)
             .background(
-                isSelected ? accent.opacity(0.16) : theme.groundCard,
+                isSelected ? accent.opacity(isDark ? 0.22 : 0.14) : theme.groundCard,
                 in: .capsule
             )
             .overlay {
                 Capsule()
-                    .strokeBorder(isSelected ? accent.opacity(0.55) : theme.line.opacity(0.6), lineWidth: 1)
+                    .strokeBorder(
+                        isSelected
+                            ? accent.opacity(isDark ? 0.62 : 0.48)
+                            : theme.line.opacity(isDark ? 0.34 : 0.22),
+                        lineWidth: 1
+                    )
             }
             .contentShape(.capsule)
         }

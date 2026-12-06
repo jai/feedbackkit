@@ -34,29 +34,34 @@ struct FeedbackCoordinatorRow: View {
         typeSize.isAccessibilitySize
     }
 
+    private var showsStackedChevron: Bool {
+        #if os(iOS)
+        isStacked
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
-        Group {
-            if isStacked {
-                NavigationLink(value: FeedbackRoute.coordinator) {
-                    rowContent
-                }
-                .buttonStyle(.plain)
-            } else {
-                Button(action: open) {
-                    rowContent
-                }
-                .buttonStyle(.plain)
-            }
+        Button(action: open) {
+            rowContent
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("feedback-coordinator-row")
-        .rowGround(isSelected: isSelected && !isStacked)
-        .pinnedRow(isSelected: isSelected && !isStacked)
+        .accessibilityAddTraits(isSelected && !isStacked ? .isSelected : [])
+        .feedbackListCard(
+            .coordinator,
+            insets: FeedbackCardMetrics.rowInsets,
+            isSelected: isSelected && !isStacked,
+            topSpacing: ChatSpace.sm,
+            bottomSpacing: FeedbackCardMetrics.sectionGap
+        )
     }
 
     private var rowContent: some View {
         HStack(alignment: .center, spacing: theme.spacing.sm) {
             iconBadge
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: theme.spacing.xs) {
                     HStack(spacing: ChatSpace.xs) {
                         Text("Coordinator")
@@ -64,8 +69,8 @@ struct FeedbackCoordinatorRow: View {
                             .foregroundStyle(theme.ink)
                             .lineLimit(1)
                         Image(systemName: "pin.fill")
-                            .imageScale(.small)
-                            .foregroundStyle(theme.inkQuiet)
+                            .font(theme.font(.caption2))
+                            .foregroundStyle(Color.accentColor.opacity(0.8))
                             .accessibilityHidden(true)
                     }
                     Spacer(minLength: ChatSpace.xs)
@@ -81,6 +86,9 @@ struct FeedbackCoordinatorRow: View {
                     .foregroundStyle(theme.inkQuiet)
                     .lineLimit(1)
             }
+            if showsStackedChevron {
+                FeedbackCardChevron()
+            }
         }
         .contentShape(.rect)
         .accessibilityElement(children: .contain)
@@ -88,11 +96,20 @@ struct FeedbackCoordinatorRow: View {
 
     private var iconBadge: some View {
         Image(systemName: "bubble.left.and.text.bubble.right.fill")
-            .imageScale(.medium)
+            .symbolRenderingMode(.hierarchical)
+            .font(theme.font(.subheadline).weight(.semibold))
             .foregroundStyle(.tint)
-            .frame(width: 30, height: 30)
+            .frame(width: iconSlotSize, height: iconSlotSize)
             .background(Color.accentColor.opacity(0.14), in: .circle)
             .accessibilityHidden(true)
+    }
+
+    private var iconSlotSize: CGFloat {
+        #if os(macOS)
+        28
+        #else
+        34
+        #endif
     }
 
     @ViewBuilder
