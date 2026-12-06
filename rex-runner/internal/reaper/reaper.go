@@ -210,6 +210,9 @@ func emptyRunDir(opts Options, dir string) error {
 	return nil
 }
 
+// lsofPath is absolute because launchd starts the runner with a PATH that lacks /usr/sbin.
+const lsofPath = "/usr/sbin/lsof"
+
 // processesIn returns the ids of processes whose working folder is dir or inside it.
 func processesIn(ctx context.Context, dir string) ([]int, error) {
 	abs, err := filepath.Abs(dir)
@@ -220,7 +223,7 @@ func processesIn(ctx context.Context, dir string) ([]int, error) {
 	if resolved, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
 		abs = resolved
 	}
-	out, err := exec.CommandContext(ctx, "lsof", "-w", "-d", "cwd", "-Fpn").Output()
+	out, err := exec.CommandContext(ctx, lsofPath, "-w", "-d", "cwd", "-Fpn").Output()
 	if err != nil && len(out) == 0 {
 		return nil, fmt.Errorf("lsof: %w", err)
 	}

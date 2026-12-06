@@ -1680,6 +1680,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	syncReleasesTicker := time.NewTicker(10 * time.Minute)
 	defer syncReleasesTicker.Stop()
 	var syncReleasesBusy sync.Mutex
+	var reapBusy sync.Mutex
 
 	if liveCfg.WorkerURL != "" && liveCfg.RunnerToken != "" {
 		_ = pushLiveStatus(ctx, liveCfg, rc, "idle", "idle", true)
@@ -1746,21 +1747,28 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 				}(cur)
 			}
 		case <-reapTicker.C:
-			cur := getCfg()
-			decisions, err := reaper.Sweep(ctx, reaper.Options{
-				RunsDir:     cur.RunsDir,
-				TTL:         *reapTTL,
-				CloseWindow: rc.CloseWindow,
-			})
-			if err != nil {
-				log.Printf("reap error: %v", err)
+			// A sweep fetches from origin and waits for processes to stop, which can take
+			// minutes; it runs beside the loop so inbox drains and builder checks continue.
+			if !reapBusy.TryLock() {
 				continue
 			}
-			for _, d := range decisions {
-				if d.Action != "skipped" {
-					log.Printf("reap %s: %s (%s)", d.ChatID, d.Action, d.Reason)
+			go func(c config.Config) {
+				defer reapBusy.Unlock()
+				decisions, err := reaper.Sweep(ctx, reaper.Options{
+					RunsDir:     c.RunsDir,
+					TTL:         *reapTTL,
+					CloseWindow: rc.CloseWindow,
+				})
+				if err != nil {
+					log.Printf("reap error: %v", err)
+					return
 				}
-			}
+				for _, d := range decisions {
+					if d.Action != "skipped" {
+						log.Printf("reap %s: %s (%s)", d.ChatID, d.Action, d.Reason)
+					}
+				}
+			}(getCfg())
 		}
 	}
 }
