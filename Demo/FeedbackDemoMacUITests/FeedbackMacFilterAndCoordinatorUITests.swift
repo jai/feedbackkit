@@ -57,18 +57,23 @@ final class FeedbackMacFilterAndCoordinatorUITests: XCTestCase {
         let otherSection = app.buttons["feedback-area-section-other"].firstMatch
         XCTAssertTrue(settingsSection.waitForExistence(timeout: 5))
         XCTAssertTrue(stabilitySection.waitForExistence(timeout: 5))
-        XCTAssertTrue(threadsSection.waitForExistence(timeout: 5))
-        XCTAssertTrue(otherSection.waitForExistence(timeout: 5))
         XCTAssertLessThan(needsYouHeader.frame.minY, settingsSection.frame.minY)
         XCTAssertLessThan(settingsSection.frame.minY, stabilitySection.frame.minY)
+
+        // Collapse Settings and Stability in the macOS sidebar so Threads and Other sit clearly within the window.
+        settingsSection.click()
+        XCTAssertTrue(shippedRow.waitForNonExistence(timeout: 5))
+        stabilitySection.click()
+
+        XCTAssertTrue(threadsSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(otherSection.waitForExistence(timeout: 5))
         XCTAssertLessThan(stabilitySection.frame.minY, threadsSection.frame.minY)
         XCTAssertLessThan(threadsSection.frame.minY, otherSection.frame.minY)
 
-        // Collapse and expand a grouped Area section in the macOS sidebar.
-        settingsSection.click()
-        XCTAssertTrue(shippedRow.waitForNonExistence(timeout: 5))
+        // Expand Settings back and confirm its row returns cleanly.
         settingsSection.click()
         XCTAssertTrue(shippedRow.waitForExistence(timeout: 5))
+        stabilitySection.click()
 
         groupToggle.click()
     }

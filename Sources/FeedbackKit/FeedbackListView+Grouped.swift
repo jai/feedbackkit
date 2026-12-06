@@ -61,7 +61,7 @@ extension View {
             .listRowSeparator(.hidden)
             .environment(\.defaultMinListRowHeight, 20)
         #else
-        listStyle(.sidebar)
+        listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(theme.groundPage)
         #endif

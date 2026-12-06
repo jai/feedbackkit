@@ -34,8 +34,6 @@ extension FeedbackListView {
     var listFooterSection: some View {
         Section {
             archivedSection
-                .listRowInsets(EdgeInsets())
-                .onPage()
             if let error = model.listError {
                 Text(error)
                     .accessibilityIdentifier("feedback-list-error")
@@ -192,33 +190,39 @@ extension FeedbackListView {
     @ViewBuilder var archivedSection: some View {
         let archived = model.archivedThreads
         if !archived.isEmpty {
-            VStack(alignment: .leading, spacing: ChatSpace.xs) {
-                Button(showsArchived ? "Hide archived" : "Show archived (\(archived.count))") {
-                    withAnimation(ChatMotion.fold) { showsArchived.toggle() }
-                }
-                .chatTextStyle(.control)
-                .accessibilityIdentifier("feedback-show-archived")
-                if showsArchived {
-                    ForEach(archived) { thread in
-                        HStack(spacing: ChatSpace.sm) {
-                            Text(thread.title)
-                                .font(theme.font(.subheadline))
-                                .foregroundStyle(theme.inkQuiet)
-                                .lineLimit(1)
-                            Spacer(minLength: ChatSpace.sm)
-                            Button("Unarchive") {
-                                withAnimation(ChatMotion.fold) { model.unarchive(thread.id) }
-                            }
-                            .chatTextStyle(.control)
-                            .accessibilityIdentifier("feedback-unarchive")
-                        }
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("feedback-archived-thread")
-                    }
-                }
+            Button(showsArchived ? "Hide archived" : "Show archived (\(archived.count))") {
+                withAnimation(ChatMotion.fold) { showsArchived.toggle() }
             }
+            .buttonStyle(.borderless)
+            .chatTextStyle(.control)
             .padding(.horizontal, cardHorizontalInset)
             .padding(.vertical, ChatSpace.sm)
+            .listRowInsets(EdgeInsets())
+            .onPage()
+            .accessibilityIdentifier("feedback-show-archived")
+            if showsArchived {
+                ForEach(archived) { thread in
+                    HStack(spacing: ChatSpace.sm) {
+                        Text(thread.title)
+                            .font(theme.font(.subheadline))
+                            .foregroundStyle(theme.inkQuiet)
+                            .lineLimit(1)
+                        Spacer(minLength: ChatSpace.sm)
+                        Button("Unarchive") {
+                            withAnimation(ChatMotion.fold) { model.unarchive(thread.id) }
+                        }
+                        .buttonStyle(.borderless)
+                        .chatTextStyle(.control)
+                        .accessibilityIdentifier("feedback-unarchive")
+                    }
+                    .padding(.horizontal, cardHorizontalInset)
+                    .padding(.vertical, ChatSpace.xs)
+                    .listRowInsets(EdgeInsets())
+                    .onPage()
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("feedback-archived-thread")
+                }
+            }
         }
     }
 }
