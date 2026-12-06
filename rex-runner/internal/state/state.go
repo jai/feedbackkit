@@ -27,20 +27,24 @@ const (
 // RunManifest is persisted as `<run_dir>/run.json` so a reboot or crash can
 // resume the exact builder session in its own folder.
 type RunManifest struct {
-	Version        int       `json:"version"`
-	ChatID         string    `json:"chat_id"`
-	App            string    `json:"app"`
-	Repo           string    `json:"repo"`
-	Branch         string    `json:"branch,omitempty"`
-	Dir            string    `json:"dir"`
-	Agent          string    `json:"agent"` // claude | codex | agy
-	Model          string    `json:"model,omitempty"`
-	SessionID      string    `json:"session_id,omitempty"`
-	RexSessionID   string    `json:"rex_session_id,omitempty"`
-	RexWindowID    string    `json:"rex_window_id,omitempty"`
-	RexWindowLabel string    `json:"rex_window_label,omitempty"`
-	RexBlockID     string    `json:"rex_block_id,omitempty"`
-	Status         RunStatus `json:"status"`
+	Version           int       `json:"version"`
+	ChatID            string    `json:"chat_id"`
+	App               string    `json:"app"`
+	Repo              string    `json:"repo"`
+	Branch            string    `json:"branch,omitempty"`
+	Dir               string    `json:"dir"`
+	Agent             string    `json:"agent"` // claude | codex | agy
+	Model             string    `json:"model,omitempty"`
+	RequestedAgent    string    `json:"requested_agent,omitempty"`
+	RequestedModel    string    `json:"requested_model,omitempty"`
+	OverriddenByAgent bool      `json:"overridden_by_agent,omitempty"`
+	OverrideReason    string    `json:"override_reason,omitempty"`
+	SessionID         string    `json:"session_id,omitempty"`
+	RexSessionID      string    `json:"rex_session_id,omitempty"`
+	RexWindowID       string    `json:"rex_window_id,omitempty"`
+	RexWindowLabel    string    `json:"rex_window_label,omitempty"`
+	RexBlockID        string    `json:"rex_block_id,omitempty"`
+	Status            RunStatus `json:"status"`
 	// Stage is the builder's current human-readable stage (e.g. "Builder starting", "Running tests").
 	Stage      string `json:"stage,omitempty"`
 	Summary    string `json:"summary,omitempty"`

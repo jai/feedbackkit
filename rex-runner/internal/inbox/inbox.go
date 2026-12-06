@@ -42,17 +42,21 @@ func Route(threeLayer bool, kind string) Target {
 // Builders, the orchestrator, and the wake-up loop append Events to a locked
 // JSONL file instead of writing directly to a TTY, preventing concurrent collisions.
 type Event struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"` // new_chat | user_reply | main_brief | orchestrator_report | spawned | builder_update | builder_blocked | reap_notice
-	ChatID    string    `json:"chat_id,omitempty"`
-	App       string    `json:"app,omitempty"`
-	Repo      string    `json:"repo,omitempty"`
-	Status    string    `json:"status,omitempty"`
-	Summary   string    `json:"summary"`
-	PR        string    `json:"pr,omitempty"`
-	RunDir    string    `json:"run_dir,omitempty"`
-	RexWindow string    `json:"rex_window,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                string    `json:"id"`
+	Kind              string    `json:"kind"` // new_chat | user_reply | main_brief | orchestrator_report | spawned | builder_update | builder_blocked | reap_notice
+	ChatID            string    `json:"chat_id,omitempty"`
+	App               string    `json:"app,omitempty"`
+	Repo              string    `json:"repo,omitempty"`
+	Status            string    `json:"status,omitempty"`
+	Summary           string    `json:"summary"`
+	PR                string    `json:"pr,omitempty"`
+	RunDir            string    `json:"run_dir,omitempty"`
+	RexWindow         string    `json:"rex_window,omitempty"`
+	RequestedAgent    string    `json:"requested_agent,omitempty"`
+	RequestedModel    string    `json:"requested_model,omitempty"`
+	OverriddenByAgent bool      `json:"overridden_by_agent,omitempty"`
+	OverrideReason    string    `json:"override_reason,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
 
 	// Attachments is what the sender attached, saved on this Mac: each file's path, and how to look at a video.
 	Attachments string `json:"attachments,omitempty"`
@@ -255,7 +259,19 @@ func FormatBatchFor(target Target, events []Event) string {
 		if ev.PR != "" {
 			fmt.Fprintf(&b, " pr=%s", ev.PR)
 		}
+		if ev.RequestedAgent != "" {
+			fmt.Fprintf(&b, " requested_agent=%s", ev.RequestedAgent)
+		}
+		if ev.RequestedModel != "" {
+			fmt.Fprintf(&b, " requested_model=%s", ev.RequestedModel)
+		}
+		if ev.OverriddenByAgent {
+			fmt.Fprintf(&b, " overridden_by_agent=true")
+		}
 		b.WriteString("\n")
+		if ev.OverrideReason != "" {
+			fmt.Fprintf(&b, "   override_reason: %s\n", strings.TrimSpace(ev.OverrideReason))
+		}
 		if ev.Summary != "" {
 			fmt.Fprintf(&b, "   %s\n", strings.TrimSpace(ev.Summary))
 		}

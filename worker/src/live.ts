@@ -113,6 +113,8 @@ export function liveAdapter(deps: LiveDeps): LiveAdapter<LiveWho> {
             thread: view.thread,
             shipped: view.shipped,
             ...(view.ended ? { ended: true } : {}),
+            ...(view.preferredAgent ? { preferredAgent: view.preferredAgent } : {}),
+            ...(view.preferredModel ? { preferredModel: view.preferredModel } : {}),
           },
         },
       },

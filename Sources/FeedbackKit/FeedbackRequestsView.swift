@@ -15,6 +15,8 @@ public struct FeedbackRequestsView: View {
     private var liveIdentifiers = FeedbackLiveIdentifiers()
     private var rowLabel: ((FeedbackThread) -> AnyView?)?
     private var rowActions: (FeedbackThread) -> ChatThreadActions = { _ in ChatThreadActions() }
+    var configuredModelOptions: [FeedbackModelOption]?
+    var configuredDefaultModelOption: FeedbackModelOption?
     /// The chat the host asked for (`opening`, FeedbackPush.swift).
     var openRequest: FeedbackOpenRequest?
     /// The wide layout's open conversation.
@@ -85,6 +87,12 @@ public struct FeedbackRequestsView: View {
 
     public var body: some View {
         layout
+            .onChange(of: configuredModelOptions, initial: true) { _, options in
+                if let options { model.modelOptions = options }
+            }
+            .onChange(of: configuredDefaultModelOption, initial: true) { _, option in
+                if let option { model.defaultModelOption = option }
+            }
             .task { await model.refresh() }
             .onChange(of: openRequest, initial: true) { _, request in
                 guard let request else { return }

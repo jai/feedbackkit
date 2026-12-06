@@ -53,6 +53,8 @@ func main() {
 		err = cmdReport(ctx, cfg, os.Args[2:])
 	case "reply":
 		err = cmdReply(ctx, cfg, os.Args[2:])
+	case "eval-record":
+		err = cmdEvalRecord(ctx, cfg, os.Args[2:])
 	case "sync-releases":
 		err = cmdSyncReleases(ctx, cfg, os.Args[2:])
 	case "drain":
@@ -89,6 +91,7 @@ Commands:
   spawn          Create an isolated run folder + run.json, open a Rex tab, enqueue inbox
   report         Record builder progress/completion (or orchestrator handback via --to main), upload visual proof media, and enqueue inbox
   reply          Post a user-facing reply/status/area/after-media back to the FeedbackKit Worker (phone/app)
+  eval-record    Record a strongly-typed BuilderRunEval to the FeedbackKit Worker (POST /evals)
   sync-releases  Promote on_main shipped commits to their GitHub Release tags across /board and /changelog
   drain          Deliver queued inbox events to coordinator/orchestrator Rex blocks and ack cursors
   reap           Deterministically close/prune clean, pushed runs idle past TTL
@@ -750,6 +753,8 @@ func cmdDelegate(ctx context.Context, cfg config.Config, args []string) error {
 	summaryAlias := fs.String("summary", "", "alias for --brief")
 	attachments := fs.String("attachments", "", "optional saved attachment paths forwarded to orchestrator")
 	activity := fs.String("activity", "", "optional live working status line (<=80 chars)")
+	requestedAgent := fs.String("requested-agent", "", "optional user-requested agent (auto-resolved from chat record)")
+	requestedModel := fs.String("requested-model", "", "optional user-requested model (auto-resolved from chat record)")
 	_ = fs.Parse(args)
 
 	if strings.TrimSpace(*chatID) == "" {
@@ -771,7 +776,9 @@ func cmdDelegate(ctx context.Context, cfg config.Config, args []string) error {
 
 	resolvedApp := strings.TrimSpace(*app)
 	resolvedRepo := strings.TrimSpace(*repo)
-	if resolvedApp == "" || resolvedRepo == "" {
+	resolvedReqAgent := strings.ToLower(strings.TrimSpace(*requestedAgent))
+	resolvedReqModel := strings.TrimSpace(*requestedModel)
+	if resolvedApp == "" || resolvedRepo == "" || resolvedReqAgent == "" || resolvedReqModel == "" {
 		lookupID := baseFeedbackChatID(*chatID)
 		if lookupID == "" {
 			lookupID = *chatID
@@ -783,17 +790,25 @@ func cmdDelegate(ctx context.Context, cfg config.Config, args []string) error {
 			if resolvedRepo == "" {
 				resolvedRepo = rec.Repo
 			}
+			if resolvedReqAgent == "" {
+				resolvedReqAgent = rec.PreferredAgent
+			}
+			if resolvedReqModel == "" {
+				resolvedReqModel = rec.PreferredModel
+			}
 		}
 	}
 
 	ev, err := inbox.ForTarget(cfg.StateDir, inbox.TargetOrchestrator).Append(inbox.Event{
-		Kind:        "main_brief",
-		ChatID:      strings.TrimSpace(*chatID),
-		App:         resolvedApp,
-		Repo:        resolvedRepo,
-		Status:      "delegated",
-		Summary:     text,
-		Attachments: strings.TrimSpace(*attachments),
+		Kind:           "main_brief",
+		ChatID:         strings.TrimSpace(*chatID),
+		App:            resolvedApp,
+		Repo:           resolvedRepo,
+		Status:         "delegated",
+		Summary:        text,
+		Attachments:    strings.TrimSpace(*attachments),
+		RequestedAgent: resolvedReqAgent,
+		RequestedModel: resolvedReqModel,
 	})
 	if err != nil {
 		return err
@@ -805,10 +820,59 @@ func cmdDelegate(ctx context.Context, cfg config.Config, args []string) error {
 	return nil
 }
 
+type spawnModelSelection struct {
+	RequestedAgent    string
+	RequestedModel    string
+	ActualAgent       string
+	ActualModel       string
+	OverriddenByAgent bool
+	OverrideReason    string
+}
+
+func resolveSpawnModelSelection(
+	defaultAgent, defaultModel string,
+	flagAgent, flagModel string,
+	agentExplicit, modelExplicit bool,
+	requestedAgent, requestedModel string,
+	overrideReason string,
+) spawnModelSelection {
+	reqAgent := strings.ToLower(strings.TrimSpace(requestedAgent))
+	reqModel := strings.TrimSpace(requestedModel)
+	reason := strings.TrimSpace(overrideReason)
+
+	actualAgent := strings.ToLower(strings.TrimSpace(defaultAgent))
+	actualModel := strings.TrimSpace(defaultModel)
+	if agentExplicit {
+		actualAgent = strings.ToLower(strings.TrimSpace(flagAgent))
+	} else if reqAgent != "" {
+		actualAgent = reqAgent
+	}
+	if modelExplicit {
+		actualModel = strings.TrimSpace(flagModel)
+	} else if reqModel != "" {
+		actualModel = reqModel
+	}
+
+	agentDiff := reqAgent != "" && actualAgent != reqAgent
+	modelDiff := reqModel != "" && actualModel != reqModel
+	overridden := agentDiff || modelDiff || reason != ""
+	if overridden && reason == "" {
+		reason = "Overridden by coordinator/orchestrator at spawn"
+	}
+	return spawnModelSelection{
+		RequestedAgent:    reqAgent,
+		RequestedModel:    reqModel,
+		ActualAgent:       actualAgent,
+		ActualModel:       actualModel,
+		OverriddenByAgent: overridden,
+		OverrideReason:    reason,
+	}
+}
+
 func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("spawn", flag.ExitOnError)
 	chatID := fs.String("chat", "", "feedback chat ID (e.g. fb-1a2b3c4d)")
-	app := fs.String("app", "", "app slug (e.g. agent-pager, prhub)")
+	app := fs.String("app", "", "app slug (e.g. notes, tasks)")
 	repo := fs.String("repo", "", "target repository (owner/name)")
 	branch := fs.String("branch", "", "git branch name (defaults to chat ID)")
 	defaultAgent := config.LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
@@ -818,6 +882,9 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	defaultModel := config.LoadRuntimeBuilderModel(cfg.StateDir, cfg.BuilderModel)
 	agent := fs.String("agent", defaultAgent, "builder agent: claude | codex | agy")
 	model := fs.String("model", defaultModel, "optional model override")
+	requestedAgent := fs.String("requested-agent", "", "optional user-requested agent (auto-resolved from chat record)")
+	requestedModel := fs.String("requested-model", "", "optional user-requested model (auto-resolved from chat record)")
+	overrideReason := fs.String("override-reason", "", "optional reason when overriding user-requested agent or model")
 	dir := fs.String("dir", "", "working directory (defaults to <runs-dir>/<chat>)")
 	prompt := fs.String("prompt", "", "initial task prompt for builder")
 	activity := fs.String("activity", "", "optional initial working status line (<=80 chars)")
@@ -827,29 +894,57 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if *chatID == "" || *app == "" || *repo == "" {
 		return errors.New("--chat, --app, and --repo are required")
 	}
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	reqAgent := strings.TrimSpace(*requestedAgent)
+	reqModel := strings.TrimSpace(*requestedModel)
+	if reqAgent == "" || reqModel == "" {
+		lookupID := baseFeedbackChatID(*chatID)
+		if lookupID == "" {
+			lookupID = *chatID
+		}
+		if rec, err := state.LoadChat(cfg.StateDir, lookupID); err == nil {
+			if reqAgent == "" {
+				reqAgent = rec.PreferredAgent
+			}
+			if reqModel == "" {
+				reqModel = rec.PreferredModel
+			}
+		}
+	}
+	sel := resolveSpawnModelSelection(
+		defaultAgent, defaultModel,
+		*agent, *model,
+		setFlags["agent"], setFlags["model"],
+		reqAgent, reqModel,
+		*overrideReason,
+	)
+
 	runDir := *dir
 	if runDir == "" {
 		runDir = filepath.Join(cfg.RunsDir, *chatID)
 	}
 	sessionID := ""
-	if *agent == "claude" {
+	if sel.ActualAgent == "claude" {
 		sessionID = newUUIDv4()
 	}
 	if strings.TrimSpace(*prompt) != "" {
 		*prompt += builderRules
 	}
-	cmdArgs, err := builderCommand(*agent, *model, sessionID, *prompt, config.LoadRuntimeBuilderConfigDir(cfg.StateDir, cfg.BuilderConfigDir), false)
+	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, sessionID, *prompt, config.LoadRuntimeBuilderConfigDir(cfg.StateDir, cfg.BuilderConfigDir), false)
 	if err != nil {
 		return err
 	}
 	if *dryRun {
-		fmt.Printf("[dry-run] spawn chat=%s dir=%s cmd=%q\n", *chatID, runDir, strings.Join(cmdArgs, " "))
+		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s overridden=%v cmd=%q\n",
+			*chatID, runDir, sel.ActualAgent, sel.ActualModel, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
 		return nil
 	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return err
 	}
-	if *agent == "agy" {
+	if sel.ActualAgent == "agy" {
 		if err := ensureAgyTrustedWorkspace(runDir); err != nil {
 			log.Printf("trust agy run dir %s: %v", runDir, err)
 		}
@@ -872,21 +967,25 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		initialStage = ActivityBuilderStarting
 	}
 	m := state.RunManifest{
-		Version:        1,
-		ChatID:         *chatID,
-		App:            *app,
-		Repo:           *repo,
-		Branch:         br,
-		Dir:            runDir,
-		Agent:          *agent,
-		Model:          *model,
-		SessionID:      sessionID,
-		RexSessionID:   coord.SessionID,
-		RexWindowID:    created.WindowID,
-		RexWindowLabel: *chatID,
-		RexBlockID:     created.BlockID,
-		Status:         state.StatusActive,
-		Stage:          initialStage,
+		Version:           1,
+		ChatID:            *chatID,
+		App:               *app,
+		Repo:              *repo,
+		Branch:            br,
+		Dir:               runDir,
+		Agent:             sel.ActualAgent,
+		Model:             sel.ActualModel,
+		RequestedAgent:    sel.RequestedAgent,
+		RequestedModel:    sel.RequestedModel,
+		OverriddenByAgent: sel.OverriddenByAgent,
+		OverrideReason:    sel.OverrideReason,
+		SessionID:         sessionID,
+		RexSessionID:      coord.SessionID,
+		RexWindowID:       created.WindowID,
+		RexWindowLabel:    *chatID,
+		RexBlockID:        created.BlockID,
+		Status:            state.StatusActive,
+		Stage:             initialStage,
 	}
 	if err := state.Save(m); err != nil {
 		return err
@@ -895,14 +994,18 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		log.Printf("spawn activity %s: %v", m.ChatID, err)
 	}
 	_, _, err = appendRoutedEvent(cfg, inbox.Event{
-		Kind:      "spawned",
-		ChatID:    m.ChatID,
-		App:       m.App,
-		Repo:      m.Repo,
-		Status:    string(m.Status),
-		Summary:   fmt.Sprintf("Builder tab opened (%s). Prompt: %s", m.Agent, truncate(*prompt, 160)),
-		RunDir:    m.Dir,
-		RexWindow: m.RexWindowLabel,
+		Kind:              "spawned",
+		ChatID:            m.ChatID,
+		App:               m.App,
+		Repo:              m.Repo,
+		Status:            string(m.Status),
+		Summary:           fmt.Sprintf("Builder tab opened (%s). Prompt: %s", m.Agent, truncate(*prompt, 160)),
+		RunDir:            m.Dir,
+		RexWindow:         m.RexWindowLabel,
+		RequestedAgent:    m.RequestedAgent,
+		RequestedModel:    m.RequestedModel,
+		OverriddenByAgent: m.OverriddenByAgent,
+		OverrideReason:    m.OverrideReason,
 	})
 	if err != nil {
 		return err
@@ -1277,6 +1380,14 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client, item worker.WorkItem, claimed *worker.ClaimResponse) error {
 	kind := "new_chat"
 	act := ActivityQueuedForCoordinator
+	reqAgent := strings.ToLower(strings.TrimSpace(claimed.PreferredAgent))
+	if reqAgent == "" {
+		reqAgent = strings.ToLower(strings.TrimSpace(item.PreferredAgent))
+	}
+	reqModel := strings.TrimSpace(claimed.PreferredModel)
+	if reqModel == "" {
+		reqModel = strings.TrimSpace(item.PreferredModel)
+	}
 	if err := state.WithChatLock(cfg.StateDir, claimed.Chat, func() error {
 		rec, loadErr := state.LoadChat(cfg.StateDir, claimed.Chat)
 		if loadErr == nil {
@@ -1290,6 +1401,10 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 				Role:   claimed.Role,
 				Title:  claimed.Title,
 			}
+		}
+		if reqAgent != "" || reqModel != "" {
+			rec.PreferredAgent = reqAgent
+			rec.PreferredModel = reqModel
 		}
 		// The sender wrote: a question the agent had open is answered.
 		rec.Asks = false
@@ -1316,10 +1431,12 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		return err
 	}
 	if _, _, err := appendRoutedEvent(cfg, inbox.Event{
-		Kind:   kind,
-		ChatID: claimed.Chat,
-		App:    claimed.App,
-		Repo:   claimed.Repo,
+		Kind:           kind,
+		ChatID:         claimed.Chat,
+		App:            claimed.App,
+		Repo:           claimed.Repo,
+		RequestedAgent: reqAgent,
+		RequestedModel: reqModel,
 		Summary: fmt.Sprintf(
 			"%s (%s): %s | Reply via: feedbackkit-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
 			claimed.Login, claimed.Role, truncate(claimed.Text, 240), claimed.Chat,

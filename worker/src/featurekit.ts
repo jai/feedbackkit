@@ -16,7 +16,9 @@ import {
   runnerUnreleasedChangelog,
   runnerUpsertChangelogEntry,
 } from "./changelog.ts";
+import { getEvalsResponse, postEvalResponse } from "./eval-store.ts";
 import { metricsHtmlResponse, metricsJsonResponse } from "./metrics.ts";
+import { modelsHtmlResponse } from "./models-dashboard.ts";
 import { aboutThreadsHtmlResponse, aboutThreadsJsonResponse } from "./tracker.ts";
 import { worldviewResponse } from "./worldview.ts";
 import {
@@ -524,6 +526,20 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
       };
   const url = new URL(request.url);
   const { pathname } = url;
+  if (pathname === "/models" && request.method === "GET") {
+    const auth = await hasDashboardAuth(request, env, hasBearer);
+    return modelsHtmlResponse(request, env, auth, Date.now());
+  }
+  if (pathname === "/evals" && request.method === "POST") {
+    return (await hasDashboardAuth(request, env, hasBearer))
+      ? postEvalResponse(request, env, Date.now())
+      : new Response("unauthorized\n", { status: 401 });
+  }
+  if (pathname === "/evals" && request.method === "GET") {
+    return (await hasDashboardAuth(request, env, hasBearer))
+      ? getEvalsResponse(request, env, Date.now())
+      : new Response("unauthorized\n", { status: 401 });
+  }
   if (pathname === "/metrics" && request.method === "GET") {
     return metricsHtmlResponse();
   }

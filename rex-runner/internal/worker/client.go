@@ -9,32 +9,38 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/eval"
 )
 
 // WorkItem matches one pending work item returned by `POST /runner/poll`.
 type WorkItem struct {
-	Chat    string `json:"chat"`
-	Message string `json:"message"`
-	App     string `json:"app"`
-	Login   string `json:"login"`
-	Repo    string `json:"repo"`
-	Role    string `json:"role"`
-	Name    string `json:"name,omitempty"`
-	Echo    bool   `json:"echo,omitempty"`
+	Chat           string `json:"chat"`
+	Message        string `json:"message"`
+	App            string `json:"app"`
+	Login          string `json:"login"`
+	Repo           string `json:"repo"`
+	Role           string `json:"role"`
+	Name           string `json:"name,omitempty"`
+	Echo           bool   `json:"echo,omitempty"`
+	PreferredAgent string `json:"preferred_agent,omitempty"`
+	PreferredModel string `json:"preferred_model,omitempty"`
 	// First is the chat's first message (a new chat); later ones go to whichever runner started it.
 	First bool `json:"first"`
 }
 
 // ClaimResponse holds the payload returned by `POST /runner/claim`.
 type ClaimResponse struct {
-	Chat  string `json:"chat"`
-	App   string `json:"app"`
-	Login string `json:"login"`
-	Repo  string `json:"repo"`
-	Role  string `json:"role"`
-	Text  string `json:"text"`
-	Build string `json:"build,omitempty"`
-	Title string `json:"title,omitempty"`
+	Chat           string `json:"chat"`
+	App            string `json:"app"`
+	Login          string `json:"login"`
+	Repo           string `json:"repo"`
+	Role           string `json:"role"`
+	Text           string `json:"text"`
+	Build          string `json:"build,omitempty"`
+	Title          string `json:"title,omitempty"`
+	PreferredAgent string `json:"preferred_agent,omitempty"`
+	PreferredModel string `json:"preferred_model,omitempty"`
 	// Images are the message's screenshots, inline; Videos are only named, and Media fetches each one's bytes
 	// (docs/worker.md). Dropped here, a builder was told of neither.
 	Images []ClaimImage `json:"images,omitempty"`
@@ -79,11 +85,15 @@ func NewClient(baseURL, token string) *Client {
 }
 
 func (c *Client) postJSON(ctx context.Context, route string, body any, out any) (int, error) {
+	return c.postPathJSON(ctx, "/runner/"+route, body, out)
+}
+
+func (c *Client) postPathJSON(ctx context.Context, path string, body any, out any) (int, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/runner/"+route, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(raw))
 	if err != nil {
 		return 0, err
 	}
@@ -101,14 +111,20 @@ func (c *Client) postJSON(ctx context.Context, route string, body any, out any) 
 		return resp.StatusCode, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, fmt.Errorf("worker /runner/%s status %d: %s", route, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return resp.StatusCode, fmt.Errorf("worker %s status %d: %s", path, resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	if out != nil && len(respBody) > 0 {
 		if err := json.Unmarshal(respBody, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("decode /runner/%s: %w", route, err)
+			return resp.StatusCode, fmt.Errorf("decode %s: %w", path, err)
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+// PostEval records one strongly-typed BuilderRunEval via `POST /evals`.
+func (c *Client) PostEval(ctx context.Context, payload eval.BuilderRunEval) error {
+	_, err := c.postPathJSON(ctx, "/evals", payload, nil)
+	return err
 }
 
 // Wait long-polls `POST /runner/wait` until a new message arrives or timeout expires.
@@ -166,6 +182,12 @@ func (c *Client) Claim(ctx context.Context, item WorkItem) (*ClaimResponse, erro
 	}
 	if resp.Role == "" {
 		resp.Role = item.Role
+	}
+	if resp.PreferredAgent == "" {
+		resp.PreferredAgent = item.PreferredAgent
+	}
+	if resp.PreferredModel == "" {
+		resp.PreferredModel = item.PreferredModel
 	}
 	return &resp, nil
 }

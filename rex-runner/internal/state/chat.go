@@ -19,14 +19,16 @@ type ChatReply struct {
 // ChatRecord persists sender routing metadata and agent reply history for one FeedbackKit chat
 // so `rex-runner reply` can post incremental replies back to the user's phone/app.
 type ChatRecord struct {
-	ChatID   string      `json:"chat_id"`
-	App      string      `json:"app"`
-	Login    string      `json:"login"`
-	Repo     string      `json:"repo,omitempty"`
-	Role     string      `json:"role,omitempty"`
-	Title    string      `json:"title,omitempty"`
-	Area     string      `json:"area,omitempty"`
-	Messages []ChatReply `json:"messages"`
+	ChatID         string      `json:"chat_id"`
+	App            string      `json:"app"`
+	Login          string      `json:"login"`
+	Repo           string      `json:"repo,omitempty"`
+	Role           string      `json:"role,omitempty"`
+	Title          string      `json:"title,omitempty"`
+	Area           string      `json:"area,omitempty"`
+	PreferredAgent string      `json:"preferred_agent,omitempty"`
+	PreferredModel string      `json:"preferred_model,omitempty"`
+	Messages       []ChatReply `json:"messages"`
 	// Shipped is the last `shipped` object sent for this chat; every reply resends it, as the Worker replaces the side.
 	Shipped json.RawMessage `json:"shipped,omitempty"`
 	// Asks is whether the last reply asked the sender a question (`reply --ask`); each reply sets it anew, and a message

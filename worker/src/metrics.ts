@@ -1808,6 +1808,7 @@ const METRICS_HTML = `<!doctype html>
     <nav class="nav" aria-label="Dashboard navigation">
       <a class="btn" href="/board">Kanban Board</a>
       <a class="btn" href="/changelog">Changelog</a>
+      <a class="btn" href="/models">Models</a>
       <a class="btn" href="/about">System Tree</a>
       <a class="btn" href="/about/threads">Live Threads</a>
       <a class="btn" href="/about/worldview">Mental Model</a>

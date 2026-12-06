@@ -49,9 +49,22 @@ actor DemoWorker: FeedbackConnection {
             if message.images > 0 {
                 chat.screenshots[sent] = message.images
             }
+            if message.hasPreferenceUpdate {
+                chat.preferredAgent = message.preferredAgent
+                chat.preferredModel = message.preferredModel
+            }
             // An issue Worker posts it at once; the agent's queue waits for the builder Mac to claim it.
             chat.delivery[sent] = script.isIssue ? .delivered : .pending
             chat.activity = script.isIssue ? script.steps.first : "Waiting for the builder Mac"
+        }
+        if message.hasPreferenceUpdate, let idx = list.threads.firstIndex(where: { $0.id == id }) {
+            let old = list.threads[idx]
+            list.threads[idx] = FeedbackThread(
+                id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
+                agent: old.agent, shipped: old.shipped, ended: old.ended,
+                initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area,
+                preferredAgent: message.preferredAgent, preferredModel: message.preferredModel
+            )
         }
         let answered = chats[id]
         Task { await work(on: id, message: sent, isFirst: isFirst) }
@@ -124,7 +137,8 @@ actor DemoWorker: FeedbackConnection {
             list.threads[idx] = FeedbackThread(
                 id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
                 agent: FeedbackThreadAgent(state: .needsYou), shipped: old.shipped, ended: old.ended,
-                initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area
+                initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area,
+                preferredAgent: old.preferredAgent, preferredModel: old.preferredModel
             )
         }
     }
@@ -167,13 +181,18 @@ actor DemoWorker: FeedbackConnection {
         }
     }
 
-    /// What FeedbackKit posts: the words and how many screenshots (`api.md`).
+    /// What FeedbackKit posts: the words, screenshot count, and optional model preferences (`api.md`).
     private struct Sent: Decodable {
         var text: String
         var images: Int
         var coordinator: Bool?
+        var preferredAgent: String?
+        var preferredModel: String?
+        var hasPreferenceUpdate: Bool
 
-        private enum CodingKeys: String, CodingKey { case text, images, coordinator }
+        private enum CodingKeys: String, CodingKey {
+            case text, images, coordinator, preferredAgent, preferredModel
+        }
 
         private struct Image: Decodable {}
 
@@ -182,6 +201,9 @@ actor DemoWorker: FeedbackConnection {
             text = try container.decode(String.self, forKey: .text)
             images = try container.decodeIfPresent([Image].self, forKey: .images)?.count ?? 0
             coordinator = try container.decodeIfPresent(Bool.self, forKey: .coordinator)
+            hasPreferenceUpdate = container.contains(.preferredAgent) || container.contains(.preferredModel)
+            preferredAgent = try container.decodeIfPresent(String.self, forKey: .preferredAgent)
+            preferredModel = try container.decodeIfPresent(String.self, forKey: .preferredModel)
         }
     }
 }

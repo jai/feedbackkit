@@ -1,5 +1,6 @@
 import { buildAutoChangelogUpsert, normalizeArea, normalizeBuilderAgent, normalizeBuilderModel } from "./changelog.ts";
 import type { Chat, ChatMessage } from "./chat.ts";
+import { parsePreferredAgent, parsePreferredModel } from "./eval-parser.ts";
 import { parseShipped, type Shipped } from "./shipped.ts";
 
 /**
@@ -66,6 +67,10 @@ export interface FeedbackThread {
   coordinator?: true;
   /** Optional Feature Area tag (e.g. "Alerts", "Workspaces", "PR Diff") for chip display and grouping. */
   area?: string;
+  /** Optional user-selected preferred builder agent for this thread. */
+  preferredAgent?: string;
+  /** Optional user-selected preferred builder model for this thread. */
+  preferredModel?: string;
 }
 
 /**
@@ -128,6 +133,10 @@ export interface FeedbackInput {
   videos?: FeedbackVideo[];
   /** True when starting or messaging the app's persistent coordinator conversation. */
   coordinator?: true;
+  /** Optional preferred builder agent: omitted leaves existing chat setting, null resets to Auto. */
+  preferredAgent?: string | null;
+  /** Optional preferred builder model: omitted leaves existing chat setting, null resets to Auto. */
+  preferredModel?: string | null;
 }
 
 export type MessageStatus = "pending" | "delivering" | "delivered" | "failed" | "removed";
@@ -150,6 +159,8 @@ export interface StoredMessage {
   claimedAt: number | null;
   /** Why it was not delivered. */
   detail: string | null;
+  preferredAgent?: string | null;
+  preferredModel?: string | null;
 }
 
 /** The agent's side of a chat, written only by the runner. */
@@ -189,6 +200,8 @@ export interface FeedbackChat extends Chat {
   shipped: Shipped | null;
   /** The agent's chat was tidied away: a reply can't reach it, so the chat is read-only. */
   ended: boolean;
+  preferredAgent?: string;
+  preferredModel?: string;
 }
 
 /** What a runner poll answers: Jai's messages it has not taken, oldest first. */
@@ -201,6 +214,8 @@ export interface RunnerWork {
   name: string | null;
   /** True when this message belongs to the app's persistent coordinator conversation. */
   coordinator?: true;
+  preferred_agent?: string;
+  preferred_model?: string;
 }
 
 /** R2, as this needs it for screenshots and videos. */
@@ -249,6 +264,8 @@ interface ChatRow {
   sender_name: string | null;
   is_coordinator?: number;
   area?: string | null;
+  preferred_agent?: string | null;
+  preferred_model?: string | null;
 }
 
 interface MessageRow {
@@ -262,6 +279,8 @@ interface MessageRow {
   status: MessageStatus | null;
   claimed_at: number | null;
   detail: string | null;
+  preferred_agent?: string | null;
+  preferred_model?: string | null;
 }
 
 function stored(row: MessageRow): StoredMessage {
@@ -276,6 +295,8 @@ function stored(row: MessageRow): StoredMessage {
     status: row.status ?? "delivered",
     claimedAt: row.claimed_at,
     detail: row.detail,
+    preferredAgent: row.preferred_agent ?? null,
+    preferredModel: row.preferred_model ?? null,
   };
 }
 
@@ -286,7 +307,8 @@ async function chatRow(store: FeedbackStore, chat: string, kind: "agent" | "issu
   }
   return store.db
     .prepare(
-      "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name, is_coordinator, area FROM chats" +
+      "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name, is_coordinator, area," +
+        " preferred_agent, preferred_model FROM chats" +
         " WHERE id = ? AND app = ? AND login = ? AND kind = ?",
     )
     .bind(chat, store.app, store.login, kind)
@@ -319,20 +341,26 @@ export function newId(prefix: string): string {
 
 /** Words, screenshots, videos or any of them; `null` for anything the agent should not get. */
 export function parseFeedbackInput(body: unknown): FeedbackInput | null {
-  const { text, build, images, videos, coordinator } = (body ?? {}) as {
+  const { text, build, images, videos, coordinator, preferredAgent, preferredModel } = (body ?? {}) as {
     text?: unknown;
     build?: unknown;
     images?: unknown;
     videos?: unknown;
     coordinator?: unknown;
+    preferredAgent?: unknown;
+    preferredModel?: unknown;
   };
   const pictures = parseImages(images);
   const films = parseVideos(videos);
+  const parsedAgent = parsePreferredAgent(preferredAgent);
+  const parsedModel = parsePreferredModel(preferredModel);
   if (
     typeof text !== "string" ||
     text.length > MAX_TEXT ||
     pictures === null ||
     films === null ||
+    parsedAgent === null ||
+    parsedModel === null ||
     pictures.length + films.length > MAX_ATTACHMENTS ||
     (!text.trim() && !pictures.length && !films.length) ||
     (coordinator !== undefined && typeof coordinator !== "boolean")
@@ -345,6 +373,8 @@ export function parseFeedbackInput(body: unknown): FeedbackInput | null {
     images: pictures,
     videos: films,
     ...(coordinator === true ? { coordinator: true as const } : {}),
+    ...(preferredAgent !== undefined ? { preferredAgent: parsedAgent ?? null } : {}),
+    ...(preferredModel !== undefined ? { preferredModel: parsedModel ?? null } : {}),
   };
 }
 
@@ -412,6 +442,7 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
   const { results } = await store.db
     .prepare(
       "SELECT id, title, created_at, thread_host, thread_id, agent, is_coordinator, area," +
+        " preferred_agent, preferred_model," +
         " (SELECT text FROM messages WHERE chat = chats.id AND (status IS NULL OR status != 'removed')" +
         " ORDER BY first DESC, at ASC, id ASC LIMIT 1) AS initial_message," +
         // A message that failed waits for nothing: it never makes the row Queued.
@@ -441,6 +472,8 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
       ...(kind === "agent" ? agentRow(row) : {}),
       ...(row.is_coordinator === 1 ? { coordinator: true as const } : {}),
       ...(area ? { area } : {}),
+      ...(row.preferred_agent ? { preferredAgent: row.preferred_agent } : {}),
+      ...(row.preferred_model ? { preferredModel: row.preferred_model } : {}),
     };
   });
 }
@@ -555,7 +588,12 @@ export async function feedbackChat(store: FeedbackStore, chat: string, now: numb
     return null;
   }
   const [mine, online] = await Promise.all([messagesOf(store, chat), builderOnline(store, now)]);
-  return chatView(chat, mine, row.agent ? (JSON.parse(row.agent) as AgentSide) : null, online, now);
+  const view = chatView(chat, mine, row.agent ? (JSON.parse(row.agent) as AgentSide) : null, online, now);
+  return {
+    ...view,
+    ...(row.preferred_agent ? { preferredAgent: row.preferred_agent } : {}),
+    ...(row.preferred_model ? { preferredModel: row.preferred_model } : {}),
+  };
 }
 
 /**
@@ -681,20 +719,45 @@ export async function addMessage(
     writes.push(
       store.db
         .prepare(
-          "INSERT INTO chats (id, app, login, kind, title, created_at, sender_name, is_coordinator)" +
-            " VALUES (?, ?, ?, 'agent', ?, ?, ?, ?)",
+          "INSERT INTO chats (id, app, login, kind, title, created_at, sender_name, is_coordinator, preferred_agent, preferred_model)" +
+            " VALUES (?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?)",
         )
-        .bind(id, store.app, store.login, title, now, store.name ?? null, isCoordinator),
+        .bind(
+          id,
+          store.app,
+          store.login,
+          title,
+          now,
+          store.name ?? null,
+          isCoordinator,
+          input.preferredAgent ?? null,
+          input.preferredModel ?? null,
+        ),
     );
-  } else if (store.name) {
-    writes.push(store.db.prepare("UPDATE chats SET sender_name = ? WHERE id = ?").bind(store.name, id));
+  } else {
+    const hasPreferenceUpdate = input.preferredAgent !== undefined || input.preferredModel !== undefined;
+    if (store.name && hasPreferenceUpdate) {
+      writes.push(
+        store.db
+          .prepare("UPDATE chats SET sender_name = ?, preferred_agent = ?, preferred_model = ? WHERE id = ?")
+          .bind(store.name, input.preferredAgent ?? null, input.preferredModel ?? null, id),
+      );
+    } else if (hasPreferenceUpdate) {
+      writes.push(
+        store.db
+          .prepare("UPDATE chats SET preferred_agent = ?, preferred_model = ? WHERE id = ?")
+          .bind(input.preferredAgent ?? null, input.preferredModel ?? null, id),
+      );
+    } else if (store.name) {
+      writes.push(store.db.prepare("UPDATE chats SET sender_name = ? WHERE id = ?").bind(store.name, id));
+    }
   }
   writes.push(bump(store.db, id));
   writes.push(
     store.db
       .prepare(
-        "INSERT INTO messages (id, chat, at, text, build, images, first, status, seq, client_ref)" +
-          " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', (SELECT seq FROM chats WHERE id = ?), ?)",
+        "INSERT INTO messages (id, chat, at, text, build, images, first, status, seq, client_ref, preferred_agent, preferred_model)" +
+          " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', (SELECT seq FROM chats WHERE id = ?), ?, ?, ?)",
       )
       .bind(
         message,
@@ -706,6 +769,8 @@ export async function addMessage(
         target === null ? 1 : 0,
         id,
         clientRef,
+        input.preferredAgent ?? null,
+        input.preferredModel ?? null,
       ),
   );
   input.images.forEach((image, index) =>
@@ -933,7 +998,9 @@ export async function pendingWork(store: FeedbackStore): Promise<RunnerWork[]> {
   const { results } = await store.db
     .prepare(
       "SELECT m.chat AS chat, m.id AS message, m.first AS first, m.at AS at, c.sender_name AS name," +
-        " c.is_coordinator AS is_coordinator" +
+        " c.is_coordinator AS is_coordinator," +
+        " coalesce(m.preferred_agent, c.preferred_agent) AS preferred_agent," +
+        " coalesce(m.preferred_model, c.preferred_model) AS preferred_model" +
         " FROM messages m JOIN chats c ON c.id = m.chat" +
         " WHERE m.status = 'pending' AND c.app = ? AND c.login = ? AND c.kind = 'agent' ORDER BY m.at, m.id",
     )
@@ -945,6 +1012,8 @@ export async function pendingWork(store: FeedbackStore): Promise<RunnerWork[]> {
       at: number;
       name: string | null;
       is_coordinator: number;
+      preferred_agent: string | null;
+      preferred_model: string | null;
     }>();
   return results.map((row) => ({
     chat: row.chat,
@@ -953,6 +1022,8 @@ export async function pendingWork(store: FeedbackStore): Promise<RunnerWork[]> {
     at: row.at,
     name: row.name,
     ...(row.is_coordinator === 1 ? { coordinator: true as const } : {}),
+    ...(row.preferred_agent ? { preferred_agent: row.preferred_agent } : {}),
+    ...(row.preferred_model ? { preferred_model: row.preferred_model } : {}),
   }));
 }
 
@@ -962,7 +1033,8 @@ async function findMessage(store: FeedbackStore, chat: string, id: string): Prom
   }
   const row = await store.db
     .prepare(
-      "SELECT id, at, text, build, images, first, status, claimed_at, detail FROM messages WHERE id = ? AND chat = ?",
+      "SELECT id, at, text, build, images, first, status, claimed_at, detail, preferred_agent, preferred_model" +
+        " FROM messages WHERE id = ? AND chat = ?",
     )
     .bind(id, chat)
     .first<MessageRow>();
@@ -987,6 +1059,8 @@ export type ClaimAnswer =
       videos: ClaimedVideo[];
       title: string;
       coordinator?: true;
+      preferred_agent?: string;
+      preferred_model?: string;
     }
   | { ok: false; status: 404 | 409 };
 
@@ -1019,6 +1093,8 @@ export async function runnerClaim(store: FeedbackStore, chat: string, id: string
   );
   const info = await chatRow(store, chat);
   const title = info?.title ?? titleOf(found.text);
+  const preferredAgent = found.preferredAgent ?? info?.preferred_agent ?? null;
+  const preferredModel = found.preferredModel ?? info?.preferred_model ?? null;
   return {
     ok: true,
     text: found.text,
@@ -1030,6 +1106,8 @@ export async function runnerClaim(store: FeedbackStore, chat: string, id: string
       .map((row) => ({ index: row.idx, media_type: row.media_type, size: row.size, duration_ms: row.duration_ms })),
     title,
     ...(info?.is_coordinator === 1 ? { coordinator: true as const } : {}),
+    ...(preferredAgent ? { preferred_agent: preferredAgent } : {}),
+    ...(preferredModel ? { preferred_model: preferredModel } : {}),
   };
 }
 
@@ -1233,6 +1311,7 @@ export async function deleteChat(store: FeedbackStore, chat: string): Promise<st
     store.db.prepare("SELECT r2_key FROM changelog_media WHERE chat_id = ?").bind(chat).all<{ r2_key: string }>(),
   ]);
   await store.db.batch([
+    store.db.prepare("DELETE FROM builder_run_evals WHERE chat_id = ?").bind(chat),
     store.db.prepare("DELETE FROM changelog_media WHERE chat_id = ?").bind(chat),
     store.db.prepare("DELETE FROM changelog_entries WHERE chat_id = ?").bind(chat),
     store.db.prepare("DELETE FROM uploads WHERE message IN (SELECT id FROM messages WHERE chat = ?)").bind(chat),

@@ -32,19 +32,6 @@ enum FeedbackRoute: Hashable, Sendable {
     }
 }
 
-/// A standalone chat stops when the agent is idle; a host keeps discovering its thread until the view hands off.
-enum FeedbackFollowMode {
-    case whileWorking
-    case untilHandoff
-
-    func keepsReading(_ chat: FeedbackChat?) -> Bool {
-        switch self {
-        case .whileWorking: chat?.isWorking == true
-        case .untilHandoff: true
-        }
-    }
-}
-
 /// Requests for changes to the app, each a conversation with an agent that makes the change, tests it and ships a
 /// build. Keep one for the app's life, so drafts and open chats outlive the screen.
 @MainActor
@@ -96,6 +83,7 @@ public final class FeedbackRequestsModel {
     }
     /// Collapsed Feature Area section identifiers (lowercase `FeedbackAreaGroup.id`) in `By area` mode.
     public var collapsedAreas: Set<String> = []
+    var modelChooserState = FeedbackModelChooserState()
     /// Keeps displayed row/section order steady across background refreshes while status badges update live.
     var listPresentation = FeedbackListPresentation()
     /// Incremented on background content updates so the iOS scroll stabilizer verifies anchor stability after layout.
@@ -218,12 +206,13 @@ public final class FeedbackRequestsModel {
             let images = outgoing.images.map { MessageImage(jpeg: $0) }
             let videos = try await upload(outgoing.videos.map(\.clip), for: box)
             let previous = attempted[box]
-            let isStartingCoordinator = route == .coordinator && thread == nil
+            let pref = preferenceUpdates(for: route, existingThread: thread)
+            let isRepeat = previous?.repeats(text, images, videos, preferredAgent: pref.agent, preferredModel: pref.model) == true
             let message = FeedbackMessage(
                 text: text, build: previous?.build ?? build, images: images, videos: videos.isEmpty ? nil : videos,
-                client_ref: previous.flatMap { $0.repeats(text, images, videos) ? $0.client_ref : nil }
-                    ?? UUID().uuidString,
-                coordinator: isStartingCoordinator ? true : nil
+                client_ref: (isRepeat ? previous?.client_ref : nil) ?? UUID().uuidString,
+                coordinator: route == .coordinator && thread == nil ? true : nil,
+                preferredAgent: pref.agent, preferredModel: pref.model
             )
             attempted[box] = message
             pending[box]?.clientRef = message.client_ref
@@ -253,9 +242,11 @@ public final class FeedbackRequestsModel {
         videosSent(route.box, taken, in: chat, message)
         if case .new(let id) = route, existingThread == nil {
             started[id] = chat.id
+            carryModelSelection(from: route, to: chat.id)
             await refresh(applyingOrder: true)
         } else if case .coordinator = route, existingThread == nil {
             startedCoordinatorID = chat.id
+            carryModelSelection(from: route, to: chat.id)
             await refresh(applyingOrder: false)
         } else {
             answered(chat.id)
@@ -369,10 +360,12 @@ extension FeedbackRequestsModel {
         chats[id] = chat
         if case .new(let started) = route, thread == nil {
             self.started[started] = id
+            carryModelSelection(from: route, to: id)
             list.threads.insert(FeedbackInitialMessage.sampleThread(id: id, text: message.text, createdAt: now().ISO8601Format()), at: 0)
             applyPendingListOrder()
         } else if case .coordinator = route, thread == nil {
             startedCoordinatorID = id
+            carryModelSelection(from: route, to: id)
             list.threads.insert(
                 FeedbackThread(
                     id: id, title: "Coordinator", createdAt: now().ISO8601Format(),

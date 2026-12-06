@@ -21,8 +21,13 @@ extension PendingMessage {
 
 extension FeedbackMessage {
     /// The same message sent again keeps its `client_ref`, so it lands once.
-    func repeats(_ text: String, _ images: [MessageImage], _ videos: [MessageVideo]) -> Bool {
+    func repeats(
+        _ text: String, _ images: [MessageImage], _ videos: [MessageVideo],
+        preferredAgent: FeedbackPreferenceUpdate = .unchanged,
+        preferredModel: FeedbackPreferenceUpdate = .unchanged
+    ) -> Bool {
         self.text == text && self.images == images && self.videos ?? [] == videos
+            && self.preferredAgent == preferredAgent && self.preferredModel == preferredModel
     }
 }
 

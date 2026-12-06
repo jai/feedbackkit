@@ -8,8 +8,10 @@ struct FeedbackLiveMetadata: Decodable {
     var costCents: Int?
     var shipped: FeedbackShipped?
     var ended: Bool?
+    var preferredAgent: String?
+    var preferredModel: String?
 
-    private enum CodingKeys: CodingKey { case builderOnline, thread, costCents, shipped, ended }
+    private enum CodingKeys: CodingKey { case builderOnline, thread, costCents, shipped, ended, preferredAgent, preferredModel }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -18,6 +20,8 @@ struct FeedbackLiveMetadata: Decodable {
         costCents = try fields.decodeIfPresent(Int.self, forKey: .costCents)
         shipped = FeedbackShipped.decodeLenient(fields, forKey: .shipped)
         ended = try? fields.decodeIfPresent(Bool.self, forKey: .ended)
+        preferredAgent = FeedbackModelOption.normalizedAgent(try? fields.decodeIfPresent(String.self, forKey: .preferredAgent))
+        preferredModel = FeedbackModelOption.normalizedModel(try? fields.decodeIfPresent(String.self, forKey: .preferredModel))
     }
 
     static func decode(_ extra: JSONValue?) -> Self? {
@@ -53,7 +57,9 @@ extension FeedbackChat {
                 return ($0.id, status)
             }),
             shipped: live.state == nil ? bootstrap?.shipped : metadata?.shipped,
-            ended: live.state == nil ? bootstrap?.ended ?? false : metadata?.ended ?? false
+            ended: live.state == nil ? bootstrap?.ended ?? false : metadata?.ended ?? false,
+            preferredAgent: live.state == nil ? bootstrap?.preferredAgent : (metadata?.preferredAgent ?? bootstrap?.preferredAgent),
+            preferredModel: live.state == nil ? bootstrap?.preferredModel : (metadata?.preferredModel ?? bootstrap?.preferredModel)
         )
     }
 }

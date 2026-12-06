@@ -351,6 +351,7 @@ const WORLDVIEW_HTML = `<!doctype html>
       <a class="btn" href="/board">Board</a>
       <a class="btn" href="/changelog">Changelog</a>
       <a class="btn" href="/metrics">Metrics</a>
+      <a class="btn" href="/models">Models</a>
       <a class="btn" href="/about/threads">Live Threads</a>
       <a class="btn" href="/about">System Tree</a>
       <button class="btn" id="termsBtn" type="button" aria-expanded="false">Terms</button>

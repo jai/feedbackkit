@@ -265,6 +265,7 @@ struct FeedbackChatView: View {
                     .chatBarWidth()
                     .transition(.opacity)
             }
+            modelChooserRow
             SessionComposer(
                 draft: model.binding(for: box), isSending: holdsReply, send: send,
                 placeholder: route.composerPlaceholder(hasThread: thread != nil), focused: $isWriting,

@@ -20,51 +20,15 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     public let isCoordinator: Bool
     /// Optional Feature Area tag (for example "Alerts", "Workspaces", "PR Diff") for chip display and grouping.
     public let area: String?
-
-    public init(
-        id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
-        shipped: FeedbackShipped? = nil
-    ) {
-        self.init(
-            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: false, initialMessage: nil, isCoordinator: false, area: nil
-        )
-    }
-
-    public init(
-        id: String, title: String, createdAt: String, thread: FeedbackAgentThread?, agent: FeedbackThreadAgent?,
-        shipped: FeedbackShipped?, ended: Bool
-    ) {
-        self.init(
-            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: ended, initialMessage: nil, isCoordinator: false, area: nil
-        )
-    }
-
-    public init(
-        id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
-        shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String?
-    ) {
-        self.init(
-            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: ended, initialMessage: initialMessage, isCoordinator: false, area: nil
-        )
-    }
-
-    public init(
-        id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
-        shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String? = nil, isCoordinator: Bool
-    ) {
-        self.init(
-            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
-            ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: nil
-        )
-    }
+    /// Optional preferred builder agent selected for this thread.
+    public let preferredAgent: String?
+    /// Optional preferred builder model selected for this thread.
+    public let preferredModel: String?
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
         shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String? = nil,
-        isCoordinator: Bool = false, area: String?
+        isCoordinator: Bool = false, area: String? = nil, preferredAgent: String?, preferredModel: String?
     ) {
         self.id = id
         self.title = title
@@ -76,10 +40,13 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         self.initialMessage = FeedbackInitialMessage.normalized(initialMessage)
         self.isCoordinator = isCoordinator
         self.area = FeedbackArea.normalized(area)
+        self.preferredAgent = FeedbackModelOption.normalizedAgent(preferredAgent)
+        self.preferredModel = FeedbackModelOption.normalizedModel(preferredModel)
     }
 
     enum CodingKeys: String, CodingKey {
         case id, title, createdAt, thread, agent, shipped, ended, initialMessage, coordinator, area
+        case preferredAgent, preferredModel
     }
 
     public init(from decoder: any Decoder) throws {
@@ -94,6 +61,8 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         initialMessage = FeedbackInitialMessage.normalized(try? container.decodeIfPresent(String.self, forKey: .initialMessage))
         isCoordinator = (try? container.decodeIfPresent(Bool.self, forKey: .coordinator)) ?? false
         area = FeedbackArea.normalized(try? container.decodeIfPresent(String.self, forKey: .area))
+        preferredAgent = FeedbackModelOption.normalizedAgent(try? container.decodeIfPresent(String.self, forKey: .preferredAgent))
+        preferredModel = FeedbackModelOption.normalizedModel(try? container.decodeIfPresent(String.self, forKey: .preferredModel))
     }
 }
 
@@ -233,6 +202,10 @@ public struct FeedbackChat: Decodable, Equatable, Sendable {
     public var shipped: FeedbackShipped?
     /// Its agent's chat was tidied away: a reply can't reach it, so the chat is read-only.
     public var ended: Bool
+    /// Optional preferred builder agent persisted on this chat.
+    public var preferredAgent: String?
+    /// Optional preferred builder model persisted on this chat.
+    public var preferredModel: String?
 
     public var hasUndeliveredMessages: Bool { delivery.values.contains { $0 != .delivered } }
 
@@ -247,7 +220,7 @@ public struct FeedbackChat: Decodable, Equatable, Sendable {
         self.init(
             id: id, messages: messages, isWorking: isWorking, activity: activity, problem: problem, costCents: costCents,
             builderOnline: builderOnline, screenshots: screenshots, thread: thread, delivery: delivery, shipped: shipped,
-            ended: false
+            ended: false, preferredAgent: nil, preferredModel: nil
         )
     }
 
@@ -255,6 +228,19 @@ public struct FeedbackChat: Decodable, Equatable, Sendable {
         id: String, messages: [Message], isWorking: Bool, activity: String?, problem: String?,
         costCents: Int?, builderOnline: Bool, screenshots: [String: Int], thread: FeedbackAgentThread?,
         delivery: [String: FeedbackMessageDelivery], shipped: FeedbackShipped?, ended: Bool
+    ) {
+        self.init(
+            id: id, messages: messages, isWorking: isWorking, activity: activity, problem: problem, costCents: costCents,
+            builderOnline: builderOnline, screenshots: screenshots, thread: thread, delivery: delivery, shipped: shipped,
+            ended: ended, preferredAgent: nil, preferredModel: nil
+        )
+    }
+
+    public init(
+        id: String, messages: [Message], isWorking: Bool, activity: String?, problem: String?,
+        costCents: Int?, builderOnline: Bool, screenshots: [String: Int] = [:], thread: FeedbackAgentThread? = nil,
+        delivery: [String: FeedbackMessageDelivery] = [:], shipped: FeedbackShipped? = nil, ended: Bool = false,
+        preferredAgent: String?, preferredModel: String?
     ) {
         self.id = id
         self.messages = messages
@@ -268,10 +254,13 @@ public struct FeedbackChat: Decodable, Equatable, Sendable {
         self.delivery = delivery
         self.shipped = shipped
         self.ended = ended
+        self.preferredAgent = FeedbackModelOption.normalizedAgent(preferredAgent)
+        self.preferredModel = FeedbackModelOption.normalizedModel(preferredModel)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, messages, isWorking, activity, problem, costCents, builderOnline, thread, shipped, ended
+        case preferredAgent, preferredModel
     }
 
     /// The screenshot count and persisted delivery state; a Worker from before either field sends none.
@@ -293,6 +282,8 @@ public struct FeedbackChat: Decodable, Equatable, Sendable {
         thread = try FeedbackAgentThread.decodeNamed(container, forKey: .thread)
         shipped = FeedbackShipped.decodeLenient(container, forKey: .shipped)
         ended = (try? container.decodeIfPresent(Bool.self, forKey: .ended)) ?? false
+        preferredAgent = FeedbackModelOption.normalizedAgent(try? container.decodeIfPresent(String.self, forKey: .preferredAgent))
+        preferredModel = FeedbackModelOption.normalizedModel(try? container.decodeIfPresent(String.self, forKey: .preferredModel))
         let metadata = try container.decode([MessageMetadata].self, forKey: .messages)
         screenshots = Dictionary(metadata.compactMap { message in
             message.images.flatMap { $0 > 0 ? (message.id, $0) : nil }
@@ -302,19 +293,6 @@ public struct FeedbackChat: Decodable, Equatable, Sendable {
             (message.id, message.status ?? .unknown)
         }, uniquingKeysWith: { first, _ in first })
     }
-}
-
-/// What goes to the builder: the words, the screenshots, the videos already put up (`FeedbackDirect.upload`) and the
-/// build the sender is on. `client_ref` makes a retry send it once. A message with no video has no `videos` at all, as
-/// a host's own backend and an older Worker expect.
-struct FeedbackMessage: Encodable, Sendable {
-    let text: String
-    let build: String?
-    let images: [MessageImage]
-    var videos: [MessageVideo]?
-    // swiftlint:disable:next identifier_name
-    let client_ref: String
-    var coordinator: Bool? = nil
 }
 
 /// Made-up requests and no Worker, for UI tests and screenshots: a send is answered a moment later.
