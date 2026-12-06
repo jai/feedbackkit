@@ -1757,7 +1757,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 				continue
 			}
 			for _, d := range decisions {
-				if d.Action == "reaped" || d.Action == "kept" {
+				if d.Action != "skipped" {
 					log.Printf("reap %s: %s (%s)", d.ChatID, d.Action, d.Reason)
 				}
 			}
