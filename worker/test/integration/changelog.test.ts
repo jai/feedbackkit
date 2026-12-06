@@ -358,3 +358,102 @@ test("changelog auto-materializes on shipped commits, supports media uploads wit
   assert.match(boardHtml, /Changelog ↗/);
   assert.equal(putVidJson.size, MP4_BYTES.byteLength);
 });
+
+test("worker normalizes free-form area tags into coarse buckets across /feedback, /board.json, and /changelog.json", async () => {
+  const e = makeEnv();
+  const samples = [
+    { text: "Polish dark mode spacing", rawArea: "UI Polish", expected: "UI & Design" },
+    { text: "Fix pull request diff scroll", rawArea: "PR Diff", expected: "Workspaces" },
+    { text: "Add custom misc gadget", rawArea: "Experimental Widgetry", expected: "Other" },
+    { text: "Fix push reminder cadence", rawArea: "Push Notifications", expected: "Alerts" },
+  ];
+
+  const chatIds: string[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const sample = samples[i];
+    const created = await (await fromApp(e, "/feedback", "octocat", { text: sample.text }, "notes")).json();
+    chatIds.push(created.id);
+    const sha = String(i + 4).repeat(40);
+    const res = await fromRunner(e, "/runner/agent", {
+      body: JSON.stringify({
+        app: "notes",
+        login: "octocat",
+        chat: created.id,
+        title: sample.text,
+        area: sample.rawArea,
+        messages: [{ id: `a${i}`, text: "Shipped.", at: `2026-12-03T10:0${i}:00Z` }],
+        isWorking: false,
+        activity: null,
+        thread: null,
+        shipped: {
+          commits: [
+            {
+              sha,
+              title: `fix: ${sample.text.toLowerCase()}`,
+              at: `2026-12-03T10:0${i}:00Z`,
+              url: `https://github.com/acme/notes/commit/${sha}`,
+              ci: "success",
+              release: null,
+            },
+          ],
+          prs: [],
+        },
+      }),
+    });
+    assert.equal(res.status, 200);
+  }
+
+  // Upsert a curated changelog entry with a free-form area alias and verify normalization persists to both tables.
+  const upsertRes = await fromRunner(e, "/runner/changelog/entry", {
+    body: JSON.stringify({
+      chat_id: chatIds[0],
+      area: "macOS Layout",
+    }),
+  });
+  assert.equal(upsertRes.status, 200);
+  assert.equal((await upsertRes.json()).area, "UI & Design");
+
+  // /feedback returns coarse canonical areas.
+  const list = await (await fromApp(e, "/feedback", "octocat", undefined, "notes")).json();
+  const byId = new Map<string, string | undefined>(
+    list.threads.map((t: { id: string; area?: string }) => [t.id, t.area]),
+  );
+  for (let i = 0; i < samples.length; i++) {
+    assert.equal(byId.get(chatIds[i]), samples[i].expected);
+  }
+
+  // /changelog.json exposes coarse facets sorted alphabetically with Other last, and accepts aliases in ?area=.
+  const feed = await (
+    await serveFeatureKit(
+      new Request("https://kit.example/changelog.json", { headers: { Authorization: "Bearer admin" } }),
+      e,
+    )
+  ).json();
+  assert.deepEqual(
+    feed.areas.map((a: { area: string }) => a.area),
+    ["Alerts", "UI & Design", "Workspaces", "Other"],
+  );
+
+  const aliasFilter = await (
+    await serveFeatureKit(
+      new Request("https://kit.example/changelog.json?area=PR+Diff", { headers: { Authorization: "Bearer admin" } }),
+      e,
+    )
+  ).json();
+  assert.deepEqual(
+    aliasFilter.entries.map((entry: { chat_id: string }) => entry.chat_id),
+    [chatIds[1]],
+  );
+
+  // /board.json mirrors the same coarse buckets.
+  const board = await (
+    await serveFeatureKit(
+      new Request("https://kit.example/board.json", { headers: { Authorization: "Bearer admin" } }),
+      e,
+    )
+  ).json();
+  for (let i = 0; i < samples.length; i++) {
+    const card = board.cards.find((c: { id: string }) => c.id === chatIds[i]);
+    assert.equal(card.area, samples[i].expected);
+  }
+});

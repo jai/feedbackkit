@@ -167,7 +167,7 @@ struct FeedbackListStabilityTests {
         #expect(!model.hasPendingListOrderChanges)
     }
 
-    @Test func groupedByAreaKeepsSectionOrderAndAreaChipsStableDuringLiveStatusChanges() async {
+    @Test func groupedByAreaKeepsAlphabeticalSectionOrderAndAreaChipsStableDuringLiveStatusChanges() async {
         let initial = FeedbackList(
             threads: [
                 thread("fb_a", agent: .init(state: .working, activity: "Building"), area: "Sync"),
@@ -176,7 +176,7 @@ struct FeedbackListStabilityTests {
             ],
             builderOnline: true
         )
-        // Sync finishes building while Settings starts building, and a brand-new area appears.
+        // Stability finishes building while Settings starts building, and a brand-new UI & Design area appears.
         let flipped = FeedbackList(
             threads: [
                 thread("fb_a", agent: .init(state: .idle), shipped: .init(commits: [commit()], prs: []), area: "Sync"),
@@ -192,25 +192,32 @@ struct FeedbackListStabilityTests {
         await model.refresh()
         model.groupByArea = true
 
-        #expect(model.displayedGroupedFeedbackThreads.map(\.title) == ["Sync", "Alerts", "Settings"])
-        #expect(model.displayedAvailableAreas.map(\.area.name) == ["Sync", "Alerts", "Settings"])
+        // Alphabetical order stays consistent regardless of which section is actively building.
+        #expect(model.displayedGroupedFeedbackThreads.map(\.title) == ["Alerts", "Settings", "Stability"])
+        #expect(model.displayedAvailableAreas.map(\.area.name) == ["Alerts", "Settings", "Stability"])
+
+        // Collapsing a section survives live background refreshes without unpinning pending order changes.
+        model.toggleAreaCollapsed("settings")
+        #expect(model.isAreaCollapsed("settings"))
 
         await model.refresh()
 
-        // Canonical groups would jump Search and Settings above Sync, but displayed sections stay pinned!
-        #expect(model.groupedFeedbackThreads.map(\.title) == ["Search", "Settings", "Alerts", "Sync"])
-        #expect(model.displayedGroupedFeedbackThreads.map(\.title) == ["Sync", "Alerts", "Settings"])
-        #expect(model.displayedGroupedFeedbackThreads.map(\.activeCount) == [0, 0, 1])
-        #expect(FeedbackStatus(agent: model.displayedGroupedFeedbackThreads[0].threads[0].agent,
-                               shipped: model.displayedGroupedFeedbackThreads[0].threads[0].shipped) == .onMain)
+        // Canonical groups now include UI & Design, while displayed sections remain pinned until applied.
+        #expect(model.groupedFeedbackThreads.map(\.title) == ["Alerts", "Settings", "Stability", "UI & Design"])
+        #expect(model.displayedGroupedFeedbackThreads.map(\.title) == ["Alerts", "Settings", "Stability"])
+        #expect(model.displayedGroupedFeedbackThreads.map(\.activeCount) == [0, 1, 0])
+        #expect(model.isAreaCollapsed("settings"))
         #expect(FeedbackStatus(agent: model.displayedGroupedFeedbackThreads[2].threads[0].agent,
+                               shipped: model.displayedGroupedFeedbackThreads[2].threads[0].shipped) == .onMain)
+        #expect(FeedbackStatus(agent: model.displayedGroupedFeedbackThreads[1].threads[0].agent,
                                shipped: nil) == .building(activity: "Building"))
         // Existing area filter chips keep their horizontal slots; brand-new area appends at the end.
-        #expect(model.displayedAvailableAreas.map(\.area.name) == ["Sync", "Alerts", "Settings", "Search"])
+        #expect(model.displayedAvailableAreas.map(\.area.name) == ["Alerts", "Settings", "Stability", "UI & Design"])
         #expect(model.hasPendingListOrderChanges)
 
         model.applyPendingListOrder()
-        #expect(model.displayedGroupedFeedbackThreads.map(\.title) == ["Search", "Settings", "Alerts", "Sync"])
+        #expect(model.displayedGroupedFeedbackThreads.map(\.title) == ["Alerts", "Settings", "Stability", "UI & Design"])
+        #expect(model.isAreaCollapsed("settings"))
         #expect(!model.hasPendingListOrderChanges)
     }
 

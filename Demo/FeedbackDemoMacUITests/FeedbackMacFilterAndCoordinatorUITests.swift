@@ -31,10 +31,38 @@ final class FeedbackMacFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertTrue(shippedRow.waitForExistence(timeout: 5))
         XCTAssertTrue(field.exists, "changing status filters keeps the open Coordinator chat visible")
 
+        let allArea = app.buttons["feedback-area-filter-all"].firstMatch
+        let stabilityArea = app.buttons["feedback-area-filter-stability"].firstMatch
+        let otherArea = app.buttons["feedback-area-filter-other"].firstMatch
+        XCTAssertTrue(allArea.waitForExistence(timeout: 5))
+        XCTAssertTrue(stabilityArea.exists)
+        XCTAssertTrue(otherArea.exists)
+
         let groupToggle = app.buttons["feedback-group-by-area"].firstMatch
         XCTAssertTrue(groupToggle.waitForExistence(timeout: 5))
         groupToggle.click()
-        XCTAssertTrue(app.descendants(matching: .any)["feedback-area-section-threads"].firstMatch.waitForExistence(timeout: 5))
+
+        let alertsSection = app.buttons["feedback-area-section-alerts"].firstMatch
+        let settingsSection = app.buttons["feedback-area-section-settings"].firstMatch
+        let stabilitySection = app.buttons["feedback-area-section-stability"].firstMatch
+        let threadsSection = app.buttons["feedback-area-section-threads"].firstMatch
+        let otherSection = app.buttons["feedback-area-section-other"].firstMatch
+        XCTAssertTrue(alertsSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(settingsSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(stabilitySection.waitForExistence(timeout: 5))
+        XCTAssertTrue(threadsSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(otherSection.waitForExistence(timeout: 5))
+        XCTAssertLessThan(alertsSection.frame.minY, settingsSection.frame.minY)
+        XCTAssertLessThan(settingsSection.frame.minY, stabilitySection.frame.minY)
+        XCTAssertLessThan(stabilitySection.frame.minY, threadsSection.frame.minY)
+        XCTAssertLessThan(threadsSection.frame.minY, otherSection.frame.minY)
+
+        // Collapse and expand a grouped Area section in the macOS sidebar.
+        alertsSection.click()
+        XCTAssertTrue(digestRow.waitForNonExistence(timeout: 5))
+        alertsSection.click()
+        XCTAssertTrue(digestRow.waitForExistence(timeout: 5))
+
         groupToggle.click()
     }
 }

@@ -51,7 +51,7 @@ struct FeedbackAreaRenderingTests {
 
     @Test func areaChipsRenderDistinctNonGrayColorsInLightAndDarkMode() throws {
         for scheme in [ColorScheme.light, .dark] {
-            let names = ["Threads", "Workspaces", "Alerts", "Sync"]
+            let names = ["Threads", "Workspaces", "Alerts", "Stability"]
             var averages: [(red: CGFloat, green: CGFloat, blue: CGFloat)] = []
             for name in names {
                 let bitmap = try render(
@@ -73,6 +73,41 @@ struct FeedbackAreaRenderingTests {
                     #expect(distance > 0.08, "\(names[lhs]) and \(names[rhs]) in \(scheme) should look distinct (distance=\(distance))")
                 }
             }
+        }
+    }
+
+    @Test func collapsibleAreaSectionHeaderRendersInExpandedAndCollapsedStates() throws {
+        let group = FeedbackAreaGroup(
+            area: FeedbackArea(name: "Threads"),
+            threads: [
+                FeedbackThread(
+                    id: "fb_sec_1",
+                    title: "Keep section headers crisp",
+                    createdAt: "2026-12-03T00:00:00Z",
+                    agent: FeedbackThreadAgent(state: .working, activity: "Building"),
+                    shipped: nil,
+                    ended: false,
+                    initialMessage: "Check disclosure chevron rendering.",
+                    area: "Threads"
+                ),
+            ],
+            activeCount: 1
+        )
+        for scheme in [ColorScheme.light, .dark] {
+            let expanded = try render(
+                FeedbackAreaSectionHeader(group: group, isCollapsed: false, toggle: {}).padding(.horizontal, 12),
+                width: 320,
+                height: 36,
+                scheme: scheme
+            )
+            let collapsed = try render(
+                FeedbackAreaSectionHeader(group: group, isCollapsed: true, toggle: {}).padding(.horizontal, 12),
+                width: 320,
+                height: 36,
+                scheme: scheme
+            )
+            #expect(chromaticPoints(in: expanded).count > 20)
+            #expect(chromaticPoints(in: collapsed).count > 20)
         }
     }
 

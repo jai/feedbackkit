@@ -90,10 +90,12 @@ public final class FeedbackRequestsModel {
             }
         }
     }
-    /// Groups individual feedback threads under Feature Area section headers when true.
+    /// Groups individual feedback threads under collapsible Feature Area section headers when true.
     public var groupByArea = false {
         didSet { if groupByArea != oldValue { applyPendingListOrder() } }
     }
+    /// Collapsed Feature Area section identifiers (lowercase `FeedbackAreaGroup.id`) in `By area` mode.
+    public var collapsedAreas: Set<String> = []
     /// Keeps displayed row/section order steady across background refreshes while status badges update live.
     var listPresentation = FeedbackListPresentation()
     /// Incremented on background content updates so the iOS scroll stabilizer verifies anchor stability after layout.

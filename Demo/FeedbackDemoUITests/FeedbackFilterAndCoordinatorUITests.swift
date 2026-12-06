@@ -67,19 +67,85 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         XCTAssertGreaterThan(areaChip.frame.midX, screen.midX,
                              "area chip must sit on the trailing half of the row (chip=\(areaChip.frame), screen=\(screen))")
 
-        let syncArea = app.buttons["feedback-area-filter-sync"].firstMatch
-        XCTAssertTrue(syncArea.waitForExistence(timeout: 5))
-        syncArea.tap()
+        // Coarse area filter bar puts All first, then buckets alphabetically, with Other last.
+        let allArea = app.buttons["feedback-area-filter-all"].firstMatch
+        let alertsArea = app.buttons["feedback-area-filter-alerts"].firstMatch
+        let settingsArea = app.buttons["feedback-area-filter-settings"].firstMatch
+        let stabilityArea = app.buttons["feedback-area-filter-stability"].firstMatch
+        let threadsArea = app.buttons["feedback-area-filter-threads"].firstMatch
+        let otherArea = app.buttons["feedback-area-filter-other"].firstMatch
+        XCTAssertTrue(allArea.waitForExistence(timeout: 5))
+        XCTAssertTrue(alertsArea.exists)
+        XCTAssertTrue(settingsArea.exists)
+        XCTAssertTrue(stabilityArea.exists)
+        XCTAssertTrue(threadsArea.exists)
+        XCTAssertTrue(otherArea.exists)
+        XCTAssertLessThan(allArea.frame.minX, alertsArea.frame.minX)
+        XCTAssertLessThan(alertsArea.frame.minX, settingsArea.frame.minX)
+        XCTAssertLessThan(settingsArea.frame.minX, stabilityArea.frame.minX)
+        XCTAssertLessThan(stabilityArea.frame.minX, threadsArea.frame.minX)
+        XCTAssertLessThan(threadsArea.frame.minX, otherArea.frame.minX)
+        screenshot("area-filter-bar-coarse")
+
+        stabilityArea.tap()
         XCTAssertTrue(row("Increase sync button tap target").waitForExistence(timeout: 5))
         XCTAssertFalse(row("Settings should follow dark mode").exists)
-        screenshot("area-filter-sync")
-        syncArea.tap()
+        screenshot("area-filter-stability")
+        allArea.tap()
+        XCTAssertTrue(row("Settings should follow dark mode").waitForExistence(timeout: 5))
 
+        verifyCollapsibleAlphabeticalAreaSections()
+    }
+
+    private func verifyCollapsibleAlphabeticalAreaSections() {
         let groupToggle = app.buttons["feedback-group-by-area"].firstMatch
         XCTAssertTrue(groupToggle.waitForExistence(timeout: 5))
         groupToggle.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["feedback-area-section-threads"].firstMatch.waitForExistence(timeout: 5))
-        screenshot("group-by-area")
+
+        let alertsSection = app.buttons["feedback-area-section-alerts"].firstMatch
+        let settingsSection = app.buttons["feedback-area-section-settings"].firstMatch
+        let stabilitySection = app.buttons["feedback-area-section-stability"].firstMatch
+        let threadsSection = app.buttons["feedback-area-section-threads"].firstMatch
+        let otherSection = app.buttons["feedback-area-section-other"].firstMatch
+        XCTAssertTrue(alertsSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(settingsSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(stabilitySection.waitForExistence(timeout: 5))
+        XCTAssertLessThan(alertsSection.frame.minY, settingsSection.frame.minY)
+        XCTAssertLessThan(settingsSection.frame.minY, stabilitySection.frame.minY)
+        screenshot("group-by-area-expanded")
+
+        // Collapse Alerts and Settings so collapsed headers sit alongside expanded Stability & Threads.
+        XCTAssertEqual(alertsSection.value as? String, "Expanded")
+        alertsSection.tap()
+        XCTAssertEqual(alertsSection.value as? String, "Collapsed")
+        XCTAssertTrue(row("Group daily digest notes cleanly").waitForNonExistence(timeout: 5))
+
+        settingsSection.tap()
+        XCTAssertEqual(settingsSection.value as? String, "Collapsed")
+        XCTAssertTrue(row("Settings should follow dark mode").waitForNonExistence(timeout: 5))
+
+        XCTAssertTrue(threadsSection.waitForExistence(timeout: 5))
+        XCTAssertLessThan(stabilitySection.frame.minY, threadsSection.frame.minY)
+        screenshot("group-by-area-collapsed")
+
+        let didScrollForOther = !otherSection.waitForExistence(timeout: 1)
+        if didScrollForOther {
+            app.swipeUp()
+        }
+        XCTAssertTrue(otherSection.waitForExistence(timeout: 5))
+        XCTAssertLessThan(threadsSection.frame.minY, otherSection.frame.minY)
+        screenshot("group-by-area-trailing-other")
+
+        if didScrollForOther {
+            app.swipeDown()
+        }
+        XCTAssertTrue(alertsSection.waitForExistence(timeout: 5))
+        alertsSection.tap()
+        XCTAssertEqual(alertsSection.value as? String, "Expanded")
+        XCTAssertTrue(row("Group daily digest notes cleanly").waitForExistence(timeout: 5))
+        settingsSection.tap()
+        XCTAssertEqual(settingsSection.value as? String, "Expanded")
+
         groupToggle.tap()
     }
 

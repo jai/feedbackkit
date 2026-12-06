@@ -203,8 +203,7 @@ extension FeedbackRequestsModel {
         let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
         return feedbackThreads.filter { thread in
             guard statusFilter.matches(thread) else { return false }
-            guard let selectedAreaKey else { return true }
-            return FeedbackArea.normalized(thread.area)?.lowercased() == selectedAreaKey
+            return Self.matchesArea(thread.area, selectedKey: selectedAreaKey)
         }
     }
 
@@ -213,17 +212,19 @@ extension FeedbackRequestsModel {
         let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
         return feedbackThreads.count { thread in
             guard filter.matches(thread) else { return false }
-            guard let selectedAreaKey else { return true }
-            return FeedbackArea.normalized(thread.area)?.lowercased() == selectedAreaKey
+            return Self.matchesArea(thread.area, selectedKey: selectedAreaKey)
         }
     }
 
-    /// Distinct Feature Areas present across individual feedback threads, sorted with active-agent areas first.
+    /// Distinct coarse Feature Areas present across individual feedback threads, sorted alphabetically with `Other`
+    /// placed last. Returns empty when no feedback thread carries an area tag.
     public var availableAreas: [FeedbackAreaSummary] {
+        guard feedbackThreads.contains(where: { FeedbackArea.normalized($0.area) != nil }) else {
+            return []
+        }
         var counts: [String: (area: FeedbackArea, total: Int, active: Int)] = [:]
         for thread in feedbackThreads {
-            guard let normalized = FeedbackArea.normalized(thread.area) else { continue }
-            let area = FeedbackArea(name: normalized)
+            let area = FeedbackArea(name: FeedbackArea.normalized(thread.area) ?? FeedbackArea.otherName)
             let isActive = FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped)?.isActiveWork == true
             if var entry = counts[area.id] {
                 entry.total += 1
@@ -234,25 +235,24 @@ extension FeedbackRequestsModel {
             }
         }
         return counts.values
-            .sorted { lhs, rhs in
-                if lhs.active != rhs.active { return lhs.active > rhs.active }
-                if lhs.total != rhs.total { return lhs.total > rhs.total }
-                return lhs.area.name.localizedCaseInsensitiveCompare(rhs.area.name) == .orderedAscending
-            }
+            .sorted { FeedbackArea.sortsBefore($0.area, $1.area) }
             .map { FeedbackAreaSummary(area: $0.area, totalCount: $0.total, activeCount: $0.active) }
     }
 
-    /// Filtered feedback threads grouped by Feature Area, placing areas with active builders first and untagged
-    /// threads last under "General".
+    /// Filtered feedback threads grouped by coarse Feature Area, sorted alphabetically (case-insensitive) with
+    /// uncategorized and `"Other"` threads placed cleanly at the end.
     public var groupedFeedbackThreads: [FeedbackAreaGroup] {
         var buckets: [String: (area: FeedbackArea, threads: [FeedbackThread], active: Int)] = [:]
-        var untagged: [FeedbackThread] = []
-        var untaggedActive = 0
+        var otherThreads: [FeedbackThread] = []
+        var otherActive = 0
         for thread in filteredFeedbackThreads {
             let isActive = FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped)?.isActiveWork == true
             if let normalized = FeedbackArea.normalized(thread.area) {
                 let area = FeedbackArea(name: normalized)
-                if var bucket = buckets[area.id] {
+                if area.isOther {
+                    otherThreads.append(thread)
+                    if isActive { otherActive += 1 }
+                } else if var bucket = buckets[area.id] {
                     bucket.threads.append(thread)
                     if isActive { bucket.active += 1 }
                     buckets[area.id] = bucket
@@ -260,20 +260,44 @@ extension FeedbackRequestsModel {
                     buckets[area.id] = (area: area, threads: [thread], active: isActive ? 1 : 0)
                 }
             } else {
-                untagged.append(thread)
-                if isActive { untaggedActive += 1 }
+                otherThreads.append(thread)
+                if isActive { otherActive += 1 }
             }
         }
         var groups = buckets.values
-            .sorted { lhs, rhs in
-                if lhs.active != rhs.active { return lhs.active > rhs.active }
-                return lhs.area.name.localizedCaseInsensitiveCompare(rhs.area.name) == .orderedAscending
-            }
+            .sorted { FeedbackArea.sortsBefore($0.area, $1.area) }
             .map { FeedbackAreaGroup(area: $0.area, threads: $0.threads, activeCount: $0.active) }
-        if !untagged.isEmpty {
-            groups.append(FeedbackAreaGroup(area: nil, threads: untagged, activeCount: untaggedActive))
+        if !otherThreads.isEmpty {
+            groups.append(FeedbackAreaGroup(area: nil, threads: otherThreads, activeCount: otherActive))
         }
         return groups
+    }
+
+    /// Returns whether the given Feature Area section (`FeedbackAreaGroup.id` or area name) is currently collapsed.
+    public func isAreaCollapsed(_ areaID: String) -> Bool {
+        collapsedAreas.contains(Self.collapsedKey(for: areaID))
+    }
+
+    /// Collapses or expands a Feature Area section in `By area` mode while clearing any stale scroll anchor without
+    /// unpinning deferred background order changes.
+    public func toggleAreaCollapsed(_ areaID: String) {
+        let key = Self.collapsedKey(for: areaID)
+        if collapsedAreas.contains(key) {
+            collapsedAreas.remove(key)
+        } else {
+            collapsedAreas.insert(key)
+        }
+        listOrderResetRevision += 1
+    }
+
+    private static func collapsedKey(for areaID: String) -> String {
+        (FeedbackArea.normalized(areaID) ?? FeedbackArea.otherName).lowercased()
+    }
+
+    private static func matchesArea(_ threadArea: String?, selectedKey: String?) -> Bool {
+        guard let selectedKey else { return true }
+        let effectiveKey = (FeedbackArea.normalized(threadArea) ?? FeedbackArea.otherName).lowercased()
+        return effectiveKey == selectedKey
     }
 
     /// The archived chats the list still has, newest first.

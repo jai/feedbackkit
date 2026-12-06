@@ -4,10 +4,29 @@
  * `/runner/changelog/*`).
  */
 
+import {
+  AREA_NORMALIZATION_RULES,
+  CANONICAL_AREAS,
+  compareAreas,
+  normalizeArea,
+  OTHER_AREA,
+  type AreaNormalizationRule,
+  type CanonicalArea,
+} from "./area.ts";
 import type { AppConfig, FeatureKitEnv } from "./featurekit.ts";
 import { isFeedbackId, isVideo, newId, type AgentSide, type FeedbackImage } from "./feedback.ts";
 import { computeLeadTimeSummary, type MetricsSourceItem } from "./metrics.ts";
 import { parseShipped, type Shipped, type ShippedCommit, type ShippedRelease } from "./shipped.ts";
+
+export {
+  AREA_NORMALIZATION_RULES,
+  CANONICAL_AREAS,
+  compareAreas,
+  normalizeArea,
+  OTHER_AREA,
+  type AreaNormalizationRule,
+  type CanonicalArea,
+};
 
 export type ChangelogCategory = "feature" | "fix" | "design" | "perf" | "ops";
 export type ChangelogTrack = "ios" | "mac" | "worker" | "web";
@@ -137,15 +156,6 @@ export interface ChangelogCursor {
   p: number;
   s: number;
   id: string;
-}
-
-/** Normalizes a Feature Area tag to concise single-line text (1..40 chars), or null when empty/invalid. */
-export function normalizeArea(raw: unknown): string | null {
-  if (typeof raw !== "string") {
-    return null;
-  }
-  const clean = raw.replace(/\s+/g, " ").trim();
-  return clean.length > 0 && clean.length <= 40 ? clean : null;
 }
 
 /** Normalizes a builder agent identifier (e.g. `claude`, `codex`, `agy`) to concise single-line text (1..40 chars). */
@@ -795,7 +805,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
   if (areaProvided && body?.area !== null && body?.area !== "" && parsedArea === null) {
     return Response.json({ error: "Invalid area (1..40 chars)." }, { status: 400 });
   }
-  const area = areaProvided ? parsedArea : (existing?.area ?? chat.area ?? derived.area);
+  const area = areaProvided ? parsedArea : (normalizeArea(existing?.area) ?? normalizeArea(chat.area) ?? derived.area);
 
   const releaseTag =
     body?.release_tag !== undefined
@@ -1517,7 +1527,7 @@ export async function changelogJsonResponse(
     const shipped = agent?.shipped ? (parseShipped(agent.shipped) ?? null) : null;
     const commits = shipped?.commits ?? [];
     const prs = shipped?.prs ?? [];
-    const effectiveArea = row.area || row.chat_area || null;
+    const effectiveArea = normalizeArea(row.area) ?? normalizeArea(row.chat_area);
     const beforeCount = chatImgsByChat.get(row.chat_id)?.length ?? 0;
     const extraCount = clMediaByChat.get(row.chat_id)?.length ?? 0;
     const hasMedia = beforeCount + extraCount > 0;
@@ -1752,7 +1762,7 @@ export async function changelogJsonResponse(
     .map((c) => ({ category: c, count: categoryCounts.get(c) ?? 0 }));
 
   const areas = [...areaCounts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => compareAreas(a[0], b[0]))
     .map(([area, count]) => ({ area, count }));
 
   return Response.json(

@@ -3,8 +3,8 @@ import FeedbackKitTestSupport
 import Foundation
 import Testing
 
-/// Feature Area normalization, SF Symbol selection, filtering, active-agent summaries, group-by-area ordering,
-/// and backward-compatible wire encoding/decoding.
+/// Coarse Feature Area normalization, SF Symbol selection, WCAG-AA tones, alphabetical filtering/grouping with `Other`
+/// last, collapsible section state, and backward-compatible wire encoding/decoding.
 @MainActor
 struct FeedbackAreaTests {
     private let stamp = "2026-12-03T00:00:00Z"
@@ -21,39 +21,49 @@ struct FeedbackAreaTests {
         )
     }
 
-    @Test func areaNormalizationAndSymbolMappingHandleKnownAndCustomAreas() {
-        #expect(FeedbackArea.normalized("  PR   Diff \n") == "PR Diff")
+    @Test func areaNormalizationFoldsFreeFormVariantsIntoCoarseBuckets() {
+        #expect(FeedbackArea.normalized("  PR   Diff \n") == "Workspaces")
+        #expect(FeedbackArea.normalized("PR List") == "Workspaces")
+        #expect(FeedbackArea.normalized("Workspaces UI") == "Workspaces")
+        #expect(FeedbackArea.normalized("Threads UI") == "Threads")
+        #expect(FeedbackArea.normalized("Ask AI") == "Threads")
+        #expect(FeedbackArea.normalized("Questions") == "Threads")
+        #expect(FeedbackArea.normalized("Push Notifications") == "Alerts")
+        #expect(FeedbackArea.normalized("Monitors") == "Alerts")
+        #expect(FeedbackArea.normalized("CI & Releases") == "Release & CI")
+        #expect(FeedbackArea.normalized("Mac UI CI") == "Release & CI")
+        #expect(FeedbackArea.normalized("Release Ops") == "Release & CI")
+        #expect(FeedbackArea.normalized("Onboarding & Auth") == "Settings")
+        #expect(FeedbackArea.normalized("Sync") == "Stability")
+        #expect(FeedbackArea.normalized("Architecture") == "Stability")
+        #expect(FeedbackArea.normalized("UI Polish") == "UI & Design")
+        #expect(FeedbackArea.normalized("macOS Layout") == "UI & Design")
+        #expect(FeedbackArea.normalized("Navigation") == "UI & Design")
+        #expect(FeedbackArea.normalized("Changelog") == "Feedback")
+
+        // Explicit general/misc and unknown strings fold cleanly into Other; blank/nil remain nil.
+        #expect(FeedbackArea.normalized("General") == "Other")
+        #expect(FeedbackArea.normalized("Experimental Sandbox") == "Other")
+        #expect(FeedbackArea.normalized("Mail Delivery") == "Other")
+        #expect(FeedbackArea.normalized("Decision Log") == "Other")
         #expect(FeedbackArea.normalized("   ") == nil)
         #expect(FeedbackArea.normalized(nil) == nil)
-
-        #expect(FeedbackArea(name: "Alerts").symbolName == "bell.badge.fill")
-        #expect(FeedbackArea(name: "Workspaces").symbolName == "folder.fill")
-        #expect(FeedbackArea(name: "Questions").symbolName == "questionmark.bubble.fill")
-        #expect(FeedbackArea(name: "Threads").symbolName == "bubble.left.and.bubble.right.fill")
-        #expect(FeedbackArea(name: "PR Diff").symbolName == "doc.text.magnifyingglass")
-        #expect(FeedbackArea(name: "Ask AI").symbolName == "sparkles")
-        #expect(FeedbackArea(name: "Custom Area").symbolName == "tag.fill")
-        #expect(FeedbackArea(name: "PR Diff").accessibilityKey == "pr-diff")
     }
 
-    @Test func areaTonesAreDeterministicDistinctForKnownAreasAndSpreadCustomNames() {
-        let knownNames = ["Threads", "Workspaces", "Sync", "Alerts", "Ask AI", "PR Diff", "Search", "Questions", "Settings"]
-        let knownTones = knownNames.map { FeedbackArea(name: $0).tone }
-        #expect(Set(knownTones).count == knownNames.count)
+    @Test func canonicalAreasHaveDistinctSymbolsTonesAndAccessibleKeys() {
+        let areas = FeedbackArea.canonicalNames.map(FeedbackArea.init(name:))
+        #expect(areas.map(\.name) == [
+            "Alerts", "Feedback", "Release & CI", "Settings", "Stability",
+            "Threads", "UI & Design", "Workspaces", "Other",
+        ])
+        #expect(Set(areas.map(\.tone)).count == areas.count)
+        #expect(Set(areas.map(\.symbolName)).count == areas.count)
 
-        // Normalization and case folding produce identical tones.
-        #expect(FeedbackArea(name: "  PR   Diff \n").tone == FeedbackArea(name: "pr diff").tone)
-        #expect(FeedbackArea(name: "Workspaces").tone == FeedbackArea(name: "workspaces").tone)
-        #expect(FeedbackArea(name: "  Billing  ").tone == FeedbackArea(name: "billing").tone)
-        #expect(FeedbackArea(name: "Billing").tone == FeedbackArea(name: "Billing").tone)
-
-        // Custom area names spread across multiple tones deterministically.
-        let customNames = [
-            "Billing", "Onboarding", "Exports", "Widgets", "Shortcuts", "Permissions",
-            "Analytics", "Calendar", "Offline", "Imports", "Templates", "Sharing",
-        ]
-        let customTones = Set(customNames.map { FeedbackArea(name: $0).tone })
-        #expect(customTones.count >= 5)
+        #expect(FeedbackArea(name: "Release & CI").accessibilityKey == "release-ci")
+        #expect(FeedbackArea(name: "UI & Design").accessibilityKey == "ui-design")
+        #expect(FeedbackArea(name: "  PR   Diff \n").tone == FeedbackArea(name: "workspaces").tone)
+        #expect(FeedbackArea(name: "Other").isOther)
+        #expect(!FeedbackArea(name: "Alerts").isOther)
     }
 
     @Test func allAreaTonesMeetWCAGAAContrastInLightAndDarkModes() {
@@ -93,7 +103,7 @@ struct FeedbackAreaTests {
     }
 
     @Test func areaDecodesEncodesAndSurvivesAttentionUpdates() throws {
-        let withArea = #"{"id":"fb_1","title":"Fix banner","createdAt":"2026-12-03T00:00:00Z","area":"  Alerts  "}"#
+        let withArea = #"{"id":"fb_1","title":"Fix banner","createdAt":"2026-12-03T00:00:00Z","area":"  Push Notifications  "}"#
         let decoded = try JSONDecoder().decode(FeedbackThread.self, from: Data(withArea.utf8))
         #expect(decoded.area == "Alerts")
         let encoded = try String(decoding: JSONEncoder().encode(decoded), as: UTF8.self)
@@ -108,39 +118,68 @@ struct FeedbackAreaTests {
         #expect(!legacyEncoded.contains(#""area""#))
     }
 
-    @Test func availableAreasAndGroupingSurfaceActiveBuildersFirstAndFilterCleanly() {
-        let alertsWorking = thread("fb_1", agent: .init(state: .working, activity: "Testing"), area: "Alerts")
-        let alertsIdle = thread("fb_2", agent: .init(state: .idle), area: "alerts")
-        let diffQueued = thread("fb_3", agent: .init(state: .working, activity: nil, isQueued: true), area: "PR Diff")
-        let workspacesIdle = thread("fb_4", agent: .init(state: .idle), area: "Workspaces")
-        let untagged = thread("fb_5", agent: .init(state: .needsYou), area: nil)
+    @Test func availableAreasAndGroupingSortAlphabeticallyWithOtherLastAndSupportAliases() {
+        let workspacesQueued = thread("fb_1", agent: .init(state: .working, activity: nil, isQueued: true), area: "PR Diff")
+        let alertsWorking = thread("fb_2", agent: .init(state: .working, activity: "Testing"), area: "Alerts")
+        let alertsIdle = thread("fb_3", agent: .init(state: .idle), area: "notifications")
+        let uiIdle = thread("fb_4", agent: .init(state: .idle), area: "UI Polish")
+        let explicitOther = thread("fb_5", agent: .init(state: .idle), area: "General")
+        let untagged = thread("fb_6", agent: .init(state: .needsYou), area: nil)
         let coordinator = thread("fb_c", agent: .init(state: .working, activity: "Triaging"), area: "Alerts", coordinator: true)
 
         let model = FeedbackRequestsModel(client: FeedbackHTTP().client, defaults: nil)
         model.list = FeedbackList(
-            threads: [coordinator, alertsWorking, alertsIdle, diffQueued, workspacesIdle, untagged],
+            threads: [coordinator, workspacesQueued, alertsWorking, alertsIdle, uiIdle, explicitOther, untagged],
             builderOnline: true
         )
 
-        // Active-agent areas appear first (Alerts has 1 active + 2 total; PR Diff has 1 active + 1 total; Workspaces has 0 active).
-        #expect(model.availableAreas.map(\.area.name) == ["Alerts", "PR Diff", "Workspaces"])
-        #expect(model.availableAreas.map(\.activeCount) == [1, 1, 0])
-        #expect(model.availableAreas.map(\.totalCount) == [2, 1, 1])
+        // Filter chips sort alphabetically with Other cleanly at the end (combining explicit Other and untagged rows).
+        #expect(model.availableAreas.map(\.area.name) == ["Alerts", "UI & Design", "Workspaces", "Other"])
+        #expect(model.availableAreas.map(\.activeCount) == [1, 0, 1, 0])
+        #expect(model.availableAreas.map(\.totalCount) == [2, 1, 1, 2])
 
-        // Grouping places active areas ahead of idle areas and untagged threads last under "General".
+        // Grouped sections sort alphabetically (case-insensitive) with one single trailing Other bucket.
         let groups = model.groupedFeedbackThreads
-        #expect(groups.map(\.title) == ["Alerts", "PR Diff", "Workspaces", "General"])
-        #expect(groups[0].threads.map(\.id) == ["fb_1", "fb_2"])
+        #expect(groups.map(\.title) == ["Alerts", "UI & Design", "Workspaces", "Other"])
+        #expect(groups[0].threads.map(\.id) == ["fb_2", "fb_3"])
         #expect(groups[0].activeCount == 1)
         #expect(groups[3].area == nil)
-        #expect(groups[3].threads.map(\.id) == ["fb_5"])
+        #expect(groups[3].id == "other")
+        #expect(groups[3].threads.map(\.id) == ["fb_5", "fb_6"])
 
-        // Filtering by area narrows both filteredFeedbackThreads and status counts cleanly.
-        model.areaFilter = "alerts"
-        #expect(model.filteredFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
-        #expect(model.count(for: .all) == 2)
-        #expect(model.count(for: .working) == 1)
-        model.statusFilter = .working
+        // Filtering by an alias narrows both filteredFeedbackThreads and status counts cleanly.
+        model.areaFilter = "pr diff"
         #expect(model.filteredFeedbackThreads.map(\.id) == ["fb_1"])
+        #expect(model.count(for: .working) == 1)
+
+        // Filtering by Other includes both untagged and explicitly Other-bucketed threads.
+        model.areaFilter = "Other"
+        #expect(model.filteredFeedbackThreads.map(\.id) == ["fb_5", "fb_6"])
+        #expect(model.count(for: .needsYou) == 1)
+    }
+
+    @Test func untaggedOnlyListHidesAreaFilterBar() {
+        let model = FeedbackRequestsModel(client: FeedbackHTTP().client, defaults: nil)
+        model.list = FeedbackList(
+            threads: [thread("fb_1", agent: .init(state: .idle), area: nil)],
+            builderOnline: true
+        )
+        #expect(model.availableAreas.isEmpty)
+        #expect(model.groupedFeedbackThreads.map(\.title) == ["Other"])
+    }
+
+    @Test func collapsibleAreaSectionsToggleStateAndResetScrollAnchorRevision() {
+        let model = FeedbackRequestsModel(client: FeedbackHTTP().client, defaults: nil)
+        let initialResetRevision = model.listOrderResetRevision
+
+        #expect(!model.isAreaCollapsed("threads"))
+        model.toggleAreaCollapsed("Threads")
+        #expect(model.isAreaCollapsed("threads"))
+        #expect(model.isAreaCollapsed("Threads UI"))
+        #expect(model.listOrderResetRevision == initialResetRevision + 1)
+
+        model.toggleAreaCollapsed("threads")
+        #expect(!model.isAreaCollapsed("threads"))
+        #expect(model.listOrderResetRevision == initialResetRevision + 2)
     }
 }

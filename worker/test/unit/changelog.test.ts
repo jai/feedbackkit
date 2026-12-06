@@ -15,9 +15,11 @@ import { parseAgentArea } from "../../src/feedback.ts";
 
 const SHA = "a".repeat(40);
 
-test("normalizeArea and parseAgentArea trim single-line area tags and reject invalid values", () => {
-  assert.equal(normalizeArea("  PR   Diff "), "PR Diff");
+test("normalizeArea and parseAgentArea fold area tags into coarse buckets and reject invalid values", () => {
+  assert.equal(normalizeArea("  PR   Diff "), "Workspaces");
+  assert.equal(normalizeArea("UI Polish"), "UI & Design");
   assert.equal(normalizeArea("Alerts"), "Alerts");
+  assert.equal(normalizeArea("General"), "Other");
   assert.equal(normalizeArea(""), null);
   assert.equal(normalizeArea("   "), null);
   assert.equal(normalizeArea("a".repeat(41)), null);
@@ -25,7 +27,7 @@ test("normalizeArea and parseAgentArea trim single-line area tags and reject inv
 
   assert.equal(parseAgentArea({}), undefined);
   assert.equal(parseAgentArea({ area: null }), undefined);
-  assert.equal(parseAgentArea({ area: "Workspaces" }), "Workspaces");
+  assert.equal(parseAgentArea({ area: "Workspaces UI" }), "Workspaces");
   assert.equal(parseAgentArea({ area: "   " }), null);
   assert.equal(parseAgentArea({ area: 42 }), null);
 });

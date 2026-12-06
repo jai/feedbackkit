@@ -38,12 +38,23 @@ extension FeedbackListView {
             groupedTopHeader
         }
         ForEach(model.displayedGroupedFeedbackThreads) { group in
+            let isCollapsed = model.isAreaCollapsed(group.id)
             Section {
-                ForEach(group.threads) { thread in
-                    groupedRow(for: thread, hideAreaChip: group.area != nil)
+                if !isCollapsed {
+                    ForEach(group.threads) { thread in
+                        groupedRow(for: thread, hideAreaChip: true)
+                    }
                 }
             } header: {
-                FeedbackAreaSectionHeader(group: group)
+                FeedbackAreaSectionHeader(
+                    group: group,
+                    isCollapsed: isCollapsed,
+                    toggle: {
+                        withAnimation(ChatMotion.fold) {
+                            model.toggleAreaCollapsed(group.id)
+                        }
+                    }
+                )
             }
         }
         Section {
