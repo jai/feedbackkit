@@ -13,6 +13,7 @@ final class DemoState {
     private var fixtureModel: FeedbackRequestsModel?
     private var scrollStabilityWorker: DemoScrollStabilityWorker?
     private var scrollStabilityModel: FeedbackRequestsModel?
+    private var delayedFirstLoadModel: FeedbackRequestsModel?
     var directError: String?
     private var liveModel: FeedbackRequestsModel?
 
@@ -24,9 +25,20 @@ final class DemoState {
             (role, FeedbackRequestsModel(client: FeedbackClient(connection: DemoWorker(role: role))))
         })
         liveModel = Self.model(for: live)
+        let args = ProcessInfo.processInfo.arguments
         if let scenario = ProcessInfo.processInfo.environment["FEEDBACKKIT_LIVE_FIXTURE"] {
             fixtureModel = DemoLiveFixture.model(scenario: scenario)
-        } else if ProcessInfo.processInfo.arguments.contains("-DemoScrollStability") {
+        } else if args.contains("-DemoDelayedFirstLoad") {
+            let mode: DemoDelayedFirstLoadWorker.Mode = if args.contains("-DemoDelayedEmptyList") {
+                .empty
+            } else if args.contains("-DemoDelayedFailOnce") {
+                .failOnce
+            } else {
+                .loaded
+            }
+            let worker = DemoDelayedFirstLoadWorker(mode: mode)
+            delayedFirstLoadModel = FeedbackRequestsModel(client: FeedbackClient(connection: worker), keep: nil)
+        } else if args.contains("-DemoScrollStability") {
             let worker = DemoScrollStabilityWorker()
             scrollStabilityWorker = worker
             scrollStabilityModel = FeedbackRequestsModel(client: FeedbackClient(connection: worker))
@@ -35,6 +47,15 @@ final class DemoState {
 
     /// True when running the scripted scroll-stability UI test scenario (`-DemoScrollStability`).
     var isScrollStabilityMode: Bool { scrollStabilityWorker != nil }
+
+    /// True when running the delayed cold first-load scenario (`-DemoDelayedFirstLoad`).
+    var isDelayedFirstLoadMode: Bool { delayedFirstLoadModel != nil }
+
+    /// Replaces `delayedFirstLoadModel` with a fresh model (simulating async auth/connection upgrade on a host app).
+    func swapDelayedFirstLoadModel() {
+        let worker = DemoDelayedFirstLoadWorker(mode: .loaded, delay: .milliseconds(400))
+        delayedFirstLoadModel = FeedbackRequestsModel(client: FeedbackClient(connection: worker), keep: nil)
+    }
 
     /// Triggers a scripted background status/order mutation and refreshes the model, simulating a live poll.
     func triggerScrollStabilityLiveUpdate() async {
@@ -47,11 +68,14 @@ final class DemoState {
     var liveURL: URL? { live.baseURL }
 
     var needsDirectConnection: Bool {
-        fixtureModel == nil && scrollStabilityModel == nil && live.isDirect && live.baseURL != nil && liveModel == nil
+        fixtureModel == nil && delayedFirstLoadModel == nil && scrollStabilityModel == nil
+            && live.isDirect && live.baseURL != nil && liveModel == nil
     }
 
     /// What `FeedbackRequestsView` shows.
-    var model: FeedbackRequestsModel { fixtureModel ?? scrollStabilityModel ?? liveModel ?? models[role]! }
+    var model: FeedbackRequestsModel {
+        fixtureModel ?? delayedFirstLoadModel ?? scrollStabilityModel ?? liveModel ?? models[role]!
+    }
 
     /// A new key gives `FeedbackRequestsView` a fresh screen.
     var modelKey: String { live.baseURL.map { "live-\($0.absoluteString)-\(liveModel != nil)" } ?? role.rawValue }

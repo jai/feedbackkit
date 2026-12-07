@@ -50,6 +50,8 @@ public final class FeedbackRequestsModel {
     /// The list has been read since launch. Until then it is what the device kept, or nothing: whether the builder is
     /// taking work is not known yet, so the list does not say it is offline.
     var hasReadList = false
+    /// True while a list read is currently in flight.
+    var isLoadingList = false
     @ObservationIgnored let keep: FeedbackKeep?
     /// The write of the list just read, for a test to wait on.
     @ObservationIgnored var keeping: Task<Void, Never>?

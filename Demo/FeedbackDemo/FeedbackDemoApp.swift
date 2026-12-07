@@ -30,6 +30,7 @@ struct DemoRootView: View {
 
     private var showsThreadControls: Bool { ProcessInfo.processInfo.arguments.contains("-DemoThreadControls") }
     private var isMoreTab: Bool { ProcessInfo.processInfo.arguments.contains("-DemoMoreTab") }
+    private var isDelayedSwapModel: Bool { ProcessInfo.processInfo.arguments.contains("-DemoDelayedSwapModel") }
 
     private var captureScheme: ColorScheme? {
         switch ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"] {
@@ -41,7 +42,9 @@ struct DemoRootView: View {
 
     var body: some View {
         Group {
-            if isMoreTab {
+            if demo.isDelayedFirstLoadMode {
+                DemoDelayedHostShell(demo: demo, swapsModel: isDelayedSwapModel)
+            } else if isMoreTab {
                 DemoMoreTabShell(feedback: feedback)
             } else {
                 demoContent
@@ -116,6 +119,67 @@ private struct DemoMoreTabShell: View {
         #else
         feedback
         #endif
+    }
+}
+
+/// Hosts `FeedbackRequestsView` inside a native tab bar (iOS) or split-view sidebar (macOS) starting on Home so UI
+/// regression tests can open the Feedback section cold on a delayed synthetic fetch without leaving the screen.
+private struct DemoDelayedHostShell: View {
+    enum Section: Hashable {
+        case home
+        case feedback
+    }
+
+    @Bindable var demo: DemoState
+    let swapsModel: Bool
+    @State private var selected: Section = .home
+    @State private var didSwap = false
+
+    var body: some View {
+        #if os(iOS)
+        TabView(selection: $selected) {
+            Tab("Home", systemImage: "house", value: Section.home) {
+                Text("Home screen")
+                    .accessibilityIdentifier("demo-home-screen")
+            }
+            Tab("Feedback", systemImage: "bubble.left.and.bubble.right", value: Section.feedback) {
+                feedbackTab
+            }
+        }
+        #else
+        NavigationSplitView {
+            List(selection: Binding(
+                get: { Optional(selected) },
+                set: { if let next = $0 { selected = next } }
+            )) {
+                Label("Home", systemImage: "house")
+                    .tag(Section.home)
+                    .accessibilityIdentifier("demo-sidebar-home")
+                Label("Feedback", systemImage: "bubble.left.and.bubble.right")
+                    .tag(Section.feedback)
+                    .accessibilityIdentifier("demo-sidebar-feedback")
+            }
+            .navigationSplitViewColumnWidth(min: 150, ideal: 180, max: 220)
+        } detail: {
+            switch selected {
+            case .home:
+                Text("Home screen")
+                    .accessibilityIdentifier("demo-home-screen")
+            case .feedback:
+                feedbackTab
+            }
+        }
+        #endif
+    }
+
+    private var feedbackTab: some View {
+        FeedbackRequestsView(model: demo.model)
+            .task(id: selected) {
+                guard swapsModel, selected == .feedback, !didSwap else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                didSwap = true
+                demo.swapDelayedFirstLoadModel()
+            }
     }
 }
 

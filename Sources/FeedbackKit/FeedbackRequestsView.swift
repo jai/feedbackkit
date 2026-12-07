@@ -10,7 +10,8 @@ import UIKit
 /// it is wide (an iPad, the Mac) the list beside the conversation picked. A tab of its own: it brings its navigation.
 public struct FeedbackRequestsView: View {
     @Environment(\.chatTheme) private var theme
-    @State private var model: FeedbackRequestsModel
+    private let externalModel: FeedbackRequestsModel?
+    @State private var ownedModel: FeedbackRequestsModel?
     private let conversation: ((FeedbackConversation) -> AnyView?)?
     private var liveIdentifiers = FeedbackLiveIdentifiers()
     private var rowLabel: ((FeedbackThread) -> AnyView?)?
@@ -47,9 +48,14 @@ public struct FeedbackRequestsView: View {
     @State private var autoCollapsedOverlay = false
     #endif
 
+    private var model: FeedbackRequestsModel {
+        externalModel ?? ownedModel!
+    }
+
     /// A model the host keeps, so drafts and open chats outlive the screen.
     public init(model: FeedbackRequestsModel) {
-        _model = State(initialValue: model)
+        externalModel = model
+        _ownedModel = State(initialValue: nil)
         conversation = nil
     }
 
@@ -59,12 +65,15 @@ public struct FeedbackRequestsView: View {
     public init(
         model: FeedbackRequestsModel, conversation: @escaping (FeedbackConversation) -> AnyView?
     ) {
-        _model = State(initialValue: model)
+        externalModel = model
+        _ownedModel = State(initialValue: nil)
         self.conversation = conversation
     }
 
     public init(client: FeedbackClient) {
-        self.init(model: FeedbackRequestsModel(client: client))
+        externalModel = nil
+        _ownedModel = State(initialValue: FeedbackRequestsModel(client: client))
+        conversation = nil
     }
 
     /// The same shared row as the host's other agent chats. Return nil while the host has no richer row data.
@@ -93,7 +102,11 @@ public struct FeedbackRequestsView: View {
             .onChange(of: configuredDefaultModelOption, initial: true) { _, option in
                 if let option { model.defaultModelOption = option }
             }
-            .task { await model.refresh() }
+            .task(id: ObjectIdentifier(model)) {
+                if let options = configuredModelOptions { model.modelOptions = options }
+                if let option = configuredDefaultModelOption { model.defaultModelOption = option }
+                await model.refresh()
+            }
             .onChange(of: openRequest, initial: true) { _, request in
                 guard let request else { return }
                 let opened = model.open(request, stacked: path, selected: selection)
@@ -243,11 +256,13 @@ public struct FeedbackRequestsView: View {
             }
         )
     }
+}
 
+private extension FeedbackRequestsView {
     /// Selects a conversation or new draft in the split view. When the sidebar is an overlay drawer (iPad portrait /
     /// narrow split), dismisses the overlay first and focuses any new composer only after dismissal finishes so the
     /// keyboard never rises over a dimmed, half-occluded detail pane.
-    private func openInSplit(_ route: FeedbackRoute, animation: Animation) {
+    func openInSplit(_ route: FeedbackRoute, animation: Animation) {
         let shouldFocusNew = model.thread(for: route) == nil
         #if os(iOS)
         let dismissOverlay = FeedbackSplitMetrics.shouldDismissSidebarOnSelection(

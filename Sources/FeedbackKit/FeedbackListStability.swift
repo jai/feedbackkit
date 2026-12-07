@@ -20,25 +20,35 @@ struct FeedbackListPresentation: Equatable, Sendable {
     /// Pinned Feature Area pill order so filter chips stay steady during live status changes.
     var pinnedAreaIDs: [String]?
 
+    /// True when at least one non-empty thread or section snapshot is pinned.
+    var isPinned: Bool {
+        !(pinnedThreadIDs ?? []).isEmpty || !(pinnedGroups ?? []).isEmpty
+    }
+
     /// Captures the currently displayed layout before a background refresh updates `list`, unless already pinned.
+    /// An empty presentation is never pinned so the first populated fetch renders immediately with no pending pill.
     mutating func pinIfNeeded(
         flatThreads: [FeedbackThread],
         groups: [FeedbackAreaGroup],
         areas: [FeedbackAreaSummary],
         needsYouThreads: [FeedbackThread] = []
     ) {
-        if pinnedThreadIDs == nil, !flatThreads.isEmpty {
+        guard !flatThreads.isEmpty || !groups.isEmpty else {
+            return
+        }
+        let wasPinned = isPinned
+        if pinnedThreadIDs?.isEmpty != false, !flatThreads.isEmpty {
             pinnedThreadIDs = flatThreads.map(\.id)
         }
-        if pinnedNeedsYouIDs == nil, !flatThreads.isEmpty || !groups.isEmpty {
+        if pinnedNeedsYouIDs == nil || !wasPinned {
             pinnedNeedsYouIDs = needsYouThreads.map(\.id)
         }
-        if pinnedGroups == nil, !groups.isEmpty {
+        if pinnedGroups?.isEmpty != false, !groups.isEmpty {
             pinnedGroups = groups.map {
                 PinnedGroup(id: $0.id, area: $0.area, threadIDs: $0.threads.map(\.id))
             }
         }
-        if pinnedAreaIDs == nil, !areas.isEmpty {
+        if pinnedAreaIDs?.isEmpty != false, !areas.isEmpty {
             pinnedAreaIDs = areas.map(\.id)
         }
     }
@@ -49,6 +59,18 @@ struct FeedbackListPresentation: Equatable, Sendable {
         pinnedNeedsYouIDs = nil
         pinnedGroups = nil
         pinnedAreaIDs = nil
+    }
+
+    /// Resets any pinned snapshot that has zero surviving rows in `allAvailable` (for example empty or stale IDs) so
+    /// newly arrived rows populate immediately instead of leaving a stale pending state.
+    mutating func resetIfUnmatched(in allAvailable: [FeedbackThread]) {
+        guard pinnedThreadIDs != nil || pinnedNeedsYouIDs != nil || pinnedGroups != nil || pinnedAreaIDs != nil else {
+            return
+        }
+        let availableIDs = Set(allAvailable.map(\.id))
+        if !hasSurvivingPinnedRows(in: availableIDs) {
+            reset()
+        }
     }
 
     /// Removes one user-archived thread from the pinned snapshot in place without rearranging remaining rows.
@@ -79,6 +101,7 @@ struct FeedbackListPresentation: Equatable, Sendable {
     ) -> [FeedbackThread] {
         guard let pinnedNeedsYouIDs else { return canonical }
         let byID = Dictionary(uniqueKeysWithValues: allAvailable.map { ($0.id, $0) })
+        guard hasSurvivingPinnedRows(in: Set(byID.keys)) else { return canonical }
         return pinnedNeedsYouIDs.compactMap { byID[$0] }
     }
 
@@ -88,7 +111,7 @@ struct FeedbackListPresentation: Equatable, Sendable {
         canonical: [FeedbackThread],
         allAvailable: [FeedbackThread]
     ) -> [FeedbackThread] {
-        guard let pinnedThreadIDs else { return canonical }
+        guard let pinnedThreadIDs, !pinnedThreadIDs.isEmpty else { return canonical }
         let byID = Dictionary(uniqueKeysWithValues: allAvailable.map { ($0.id, $0) })
         let projected = pinnedThreadIDs.compactMap { byID[$0] }
         return projected.isEmpty ? canonical : projected
@@ -100,7 +123,7 @@ struct FeedbackListPresentation: Equatable, Sendable {
         canonical: [FeedbackAreaGroup],
         allAvailable: [FeedbackThread]
     ) -> [FeedbackAreaGroup] {
-        guard let pinnedGroups else { return canonical }
+        guard let pinnedGroups, !pinnedGroups.isEmpty else { return canonical }
         let byID = Dictionary(uniqueKeysWithValues: allAvailable.map { ($0.id, $0) })
         let projected: [FeedbackAreaGroup] = pinnedGroups.compactMap { group in
             let threads = group.threadIDs.compactMap { byID[$0] }
@@ -115,16 +138,35 @@ struct FeedbackListPresentation: Equatable, Sendable {
 
     /// Projects live counts onto pinned area chip order, appending newly discovered areas at the trailing end.
     func displayedAreas(canonical: [FeedbackAreaSummary]) -> [FeedbackAreaSummary] {
-        guard let pinnedAreaIDs else { return canonical }
+        guard let pinnedAreaIDs, !pinnedAreaIDs.isEmpty else { return canonical }
         let byID = Dictionary(uniqueKeysWithValues: canonical.map { ($0.id, $0) })
         var ordered = pinnedAreaIDs.compactMap { byID[$0] }
         let seen = Set(ordered.map(\.id))
         ordered.append(contentsOf: canonical.filter { !seen.contains($0.id) })
         return ordered
     }
+
+    private func hasSurvivingPinnedRows(in availableIDs: Set<String>) -> Bool {
+        if let pinnedThreadIDs, pinnedThreadIDs.contains(where: { availableIDs.contains($0) }) {
+            return true
+        }
+        if let pinnedGroups, pinnedGroups.contains(where: { group in
+            group.threadIDs.contains(where: { availableIDs.contains($0) })
+        }) {
+            return true
+        }
+        return false
+    }
 }
 
 extension FeedbackRequestsModel {
+    /// True when at least one feedback row is currently displayed in the active list presentation.
+    var hasDisplayedFeedbackRows: Bool {
+        if groupByArea {
+            return !displayedNeedsYouThreads.isEmpty || !displayedRemainingGroupedFeedbackThreads.isEmpty
+        }
+        return !displayedFeedbackThreads.isEmpty
+    }
     /// Flat feedback threads currently displayed, keeping pinned order and membership steady during background refreshes
     /// while projecting live status, title, shipped, and area updates in place.
     var displayedFeedbackThreads: [FeedbackThread] {

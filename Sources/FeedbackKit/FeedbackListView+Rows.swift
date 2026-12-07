@@ -34,15 +34,24 @@ extension FeedbackListView {
     var listFooterSection: some View {
         Section {
             archivedSection
-            if let error = model.listError {
-                Text(error)
-                    .accessibilityIdentifier("feedback-list-error")
-                    .font(theme.font(.footnote))
-                    .foregroundStyle(theme.toneBad)
-                    .padding(.horizontal, cardHorizontalInset)
-                    .padding(.vertical, ChatSpace.sm)
-                    .listRowInsets(EdgeInsets())
-                    .onPage()
+            if let error = model.listError, !showsInitialError {
+                VStack(alignment: .leading, spacing: ChatSpace.xs) {
+                    Text(error)
+                        .accessibilityIdentifier("feedback-list-error")
+                        .font(theme.font(.footnote))
+                        .foregroundStyle(theme.toneBad)
+                    Button("Try again") {
+                        Task { await model.refresh(applyingOrder: true) }
+                    }
+                    .buttonStyle(.borderless)
+                    .chatTextStyle(.control)
+                    .disabled(model.isLoadingList)
+                    .accessibilityIdentifier("feedback-list-retry")
+                }
+                .padding(.horizontal, cardHorizontalInset)
+                .padding(.vertical, ChatSpace.sm)
+                .listRowInsets(EdgeInsets())
+                .onPage()
             }
         }
     }
@@ -128,6 +137,50 @@ extension FeedbackListView {
                 actionFailure = ActionFailure(title: thread.title, message: error.message)
             }
         }
+    }
+
+    var loadingState: some View {
+        HStack(spacing: ChatSpace.sm) {
+            ProgressView()
+                #if os(macOS)
+                .controlSize(.small)
+                #endif
+            Text("Loading feedback…")
+                .font(theme.font(.footnote))
+                .foregroundStyle(theme.inkQuiet)
+        }
+        .padding(FeedbackCardMetrics.inlineInsets)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .feedbackInlineCard(.inline)
+        .padding(.horizontal, cardHorizontalInset)
+        .padding(.vertical, ChatSpace.sm)
+        .listRowInsets(EdgeInsets())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("feedback-list-loading")
+        .onPage()
+    }
+
+    func initialErrorState(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: ChatSpace.sm) {
+            Text(error)
+                .font(theme.font(.footnote))
+                .foregroundStyle(theme.toneBad)
+                .accessibilityIdentifier("feedback-list-error")
+            Button("Try again") {
+                Task { await model.refresh(applyingOrder: true) }
+            }
+            .buttonStyle(.borderless)
+            .chatTextStyle(.control)
+            .disabled(model.isLoadingList)
+            .accessibilityIdentifier("feedback-list-retry")
+        }
+        .padding(FeedbackCardMetrics.inlineInsets)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .feedbackInlineCard(.inline)
+        .padding(.horizontal, cardHorizontalInset)
+        .padding(.vertical, ChatSpace.sm)
+        .listRowInsets(EdgeInsets())
+        .onPage()
     }
 
     @ViewBuilder var emptyState: some View {

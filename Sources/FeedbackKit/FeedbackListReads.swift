@@ -8,6 +8,28 @@ struct ChatMark: Equatable {
     let isWorking: Bool
 }
 
+/// Tracks one in-flight `/feedback` list fetch shared by overlapping callers (for example a container `.task` and a
+/// newly appeared `FeedbackListView`). The underlying request only cancels once every waiting caller has cancelled.
+@MainActor
+final class ActiveListRefresh {
+    let id = UUID()
+    var applyingOrder: Bool
+    var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    var task: Task<Void, Never>?
+
+    init(applyingOrder: Bool) {
+        self.applyingOrder = applyingOrder
+    }
+
+    func finishAllWaiters() {
+        let pending = waiters.values
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.finish()
+        }
+    }
+}
+
 /// The reads of the list an open chat's changes ask for, one at a time.
 struct ListReads {
     /// What each open chat last showed of itself.
@@ -16,6 +38,8 @@ struct ListReads {
     var task: Task<Void, Never>?
     /// A chat changed during that read: one more follows it.
     var again = false
+    /// In-flight `/feedback` list read shared across overlapping callers.
+    var activeRefresh: ActiveListRefresh?
 }
 
 extension Error {
@@ -37,6 +61,21 @@ extension FeedbackRequestsModel {
         await refresh(applyingOrder: false)
     }
 
+    /// Ensures the list has loaded at least once for a newly mounted `FeedbackListView`, joining any in-flight refresh
+    /// without starting duplicate network requests and keeping the fetch alive if an outer container task cancels.
+    func ensureInitialLoad() async {
+        if let active = listReads.activeRefresh {
+            await waitForListRefresh(active)
+            if hasReadList || listError != nil {
+                return
+            }
+        }
+        guard !hasReadList, listError == nil else {
+            return
+        }
+        await refresh()
+    }
+
     /// Reads the list again, optionally applying any deferred row or section order changes (for pull-to-refresh or a
     /// newly created thread). Background refreshes pin the existing row and section order while projecting live status
     /// and metadata changes in place so the viewport never jumps.
@@ -45,16 +84,76 @@ extension FeedbackRequestsModel {
             if list.threads.isEmpty {
                 list = samples.list
             }
-            if applyingOrder {
-                applyPendingListOrder()
+            if applyingOrder || !hasDisplayedFeedbackRows {
+                listPresentation.reset()
+                listOrderResetRevision += 1
             }
             hasReadList = true
+            listError = nil
             return
+        }
+        guard !Task.isCancelled else {
+            return
+        }
+        let active: ActiveListRefresh
+        if let existing = listReads.activeRefresh {
+            if applyingOrder {
+                existing.applyingOrder = true
+            }
+            active = existing
+        } else {
+            let started = ActiveListRefresh(applyingOrder: applyingOrder)
+            listReads.activeRefresh = started
+            isLoadingList = true
+            started.task = Task { [weak self] in
+                await self?.executeListRefresh(started)
+            }
+            active = started
+        }
+        await waitForListRefresh(active)
+    }
+
+    private func waitForListRefresh(_ active: ActiveListRefresh) async {
+        guard listReads.activeRefresh?.id == active.id else {
+            return
+        }
+        let waiterID = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        active.waiters[waiterID] = continuation
+        await withTaskCancellationHandler {
+            for await _ in stream {}
+        } onCancel: {
+            continuation.finish()
+            Task { @MainActor [weak self] in
+                self?.cancelListRefreshWaiter(waiterID, refreshID: active.id)
+            }
+        }
+    }
+
+    private func cancelListRefreshWaiter(_ waiterID: UUID, refreshID: UUID) {
+        guard let active = listReads.activeRefresh, active.id == refreshID else {
+            return
+        }
+        active.waiters.removeValue(forKey: waiterID)?.finish()
+        if active.waiters.isEmpty {
+            active.task?.cancel()
+        }
+    }
+
+    private func executeListRefresh(_ active: ActiveListRefresh) async {
+        defer {
+            if listReads.activeRefresh?.id == active.id {
+                listReads.activeRefresh = nil
+            }
+            isLoadingList = listReads.activeRefresh != nil
+            active.finishAllWaiters()
         }
         do {
             let read = try await client.list()
+            let applyingOrder = active.applyingOrder
+            let hadDisplayedRows = hasDisplayedFeedbackRows
             let isNew = read != list || !hasReadList
-            if applyingOrder {
+            if applyingOrder || !hadDisplayedRows {
                 listPresentation.reset()
                 listOrderResetRevision += 1
             } else if !hasReadList, !isListScrolledDown, !isListScrolling, !isConversationPushed {
@@ -63,10 +162,11 @@ extension FeedbackRequestsModel {
                 pinCurrentPresentation()
             }
             list = read
+            listPresentation.resetIfUnmatched(in: feedbackThreads)
             hasReadList = true
             listError = nil
             if isNew {
-                if !applyingOrder {
+                if !applyingOrder, hadDisplayedRows {
                     listContentRevision += 1
                 }
                 keepList()

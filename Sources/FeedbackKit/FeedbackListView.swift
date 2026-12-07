@@ -84,6 +84,13 @@ struct FeedbackListView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 filterHeader
             }
+            .task(id: ObjectIdentifier(model)) {
+                await model.ensureInitialLoad()
+            }
+            .onDisappear {
+                model.isListScrolledDown = false
+                model.isListScrolling = false
+            }
             .onChange(of: isConversationPushed, initial: true) { _, pushed in
                 model.isConversationPushed = pushed
             }
@@ -301,8 +308,25 @@ extension FeedbackListView {
             .transition(.opacity)
         }
         if isEmpty, unsent == nil {
-            emptyState
+            if showsInitialLoading {
+                loadingState
+            } else if showsInitialError, let error = model.listError {
+                initialErrorState(error)
+            } else {
+                emptyState
+            }
         }
+    }
+
+    /// True during a cold first entry before the initial list read has completed (or while retrying after an initial
+    /// failure) with no cached rows to display yet.
+    var showsInitialLoading: Bool {
+        !model.hasReadList && model.displayedFeedbackThreads.isEmpty && (model.isLoadingList || model.listError == nil)
+    }
+
+    /// True when the first fetch failed with no rows loaded yet and no retry is currently in flight.
+    var showsInitialError: Bool {
+        !model.hasReadList && model.displayedFeedbackThreads.isEmpty && !model.isLoadingList && model.listError != nil
     }
 
     /// Prominent warm-amber "Needs you" top section placed above all remaining sections in both flat and area modes.
