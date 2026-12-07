@@ -403,3 +403,272 @@ func TestDefaultStopProcessesEndsAProcessWorkingInTheFolder(t *testing.T) {
 		t.Fatal("process still running")
 	}
 }
+
+func noActiveProcesses(context.Context, string) ([]int, error) { return nil, nil }
+
+func TestSweepNeverTouchesKeptOrActiveRuns(t *testing.T) {
+	runsDir := t.TempDir()
+	now := time.Now().UTC()
+	old := now.Add(-72 * time.Hour)
+
+	keptDir := filepath.Join(runsDir, "fb-kept")
+	activeDir := filepath.Join(runsDir, "fb-active")
+	writeRun(t, state.RunManifest{
+		ChatID: "fb-kept", Dir: keptDir, Status: state.StatusKept, KeptReason: "pinned by operator",
+	}, old, "repo/main.go")
+	writeRun(t, state.RunManifest{
+		ChatID: "fb-active", Dir: activeDir, Status: state.StatusActive,
+	}, old, "repo/main.go")
+
+	gitChecked := 0
+	decisions, err := Sweep(context.Background(), Options{
+		RunsDir: runsDir,
+		TTL:     24 * time.Hour,
+		Now:     now,
+		CheckGit: func(context.Context, string) (bool, string) {
+			gitChecked++
+			return true, "clean"
+		},
+		StopProcesses:  noProcesses,
+		CheckProcesses: noActiveProcesses,
+	})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if gitChecked != 0 {
+		t.Fatalf("expected kept/active runs to skip git check, ran %d times", gitChecked)
+	}
+	got := map[string]string{}
+	for _, d := range decisions {
+		got[d.ChatID] = d.Action
+	}
+	if got["fb-kept"] != "skipped" || got["fb-active"] != "skipped" {
+		t.Fatalf("unexpected decisions: %+v", got)
+	}
+	if len(entryNames(t, keptDir)) != 2 || len(entryNames(t, activeDir)) != 2 {
+		t.Fatalf("kept or active folder was modified")
+	}
+	m, err := state.Load(keptDir)
+	if err != nil || m.Status != state.StatusKept || !m.UpdatedAt.Equal(old) {
+		t.Fatalf("kept manifest mutated: %+v, err=%v", m, err)
+	}
+}
+
+func TestSweepPreservesProofMediaWhileDeletingCheckoutsAndBuildDirs(t *testing.T) {
+	runsDir := t.TempDir()
+	now := time.Now().UTC()
+	dir := filepath.Join(runsDir, "fb-proofs")
+	writeRun(t, state.RunManifest{
+		ChatID: "fb-proofs", Dir: dir, Status: state.StatusDone,
+	}, now.Add(-48*time.Hour),
+		"repo/main.go",
+		"repo/.build/cache.bin",
+		"worktree/README.md",
+		"DerivedData/app.bin",
+		"after-shot.png",
+		"proofs/after.png",
+		"proofs/demo.mp4",
+		"proofs/run.xcresult/data.bin",
+		"proofs/build.log",
+		"shots/empty.log",
+	)
+
+	decisions, err := Sweep(context.Background(), Options{
+		RunsDir:        runsDir,
+		TTL:            24 * time.Hour,
+		Now:            now,
+		CheckGit:       func(context.Context, string) (bool, string) { return true, "clean" },
+		StopProcesses:  noProcesses,
+		CheckProcesses: noActiveProcesses,
+	})
+	if err != nil || len(decisions) != 1 || decisions[0].Action != "reaped" {
+		t.Fatalf("decisions %+v, err=%v", decisions, err)
+	}
+	if decisions[0].BytesFreed <= 0 {
+		t.Fatalf("expected BytesFreed > 0, got %d", decisions[0].BytesFreed)
+	}
+	// Heavy checkouts, build dirs, .xcresult bundles, and non-media folders are removed.
+	for _, gone := range []string{"repo", "worktree", "DerivedData", "shots", "proofs/run.xcresult", "proofs/build.log"} {
+		if _, statErr := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(statErr) {
+			t.Fatalf("expected %s to be deleted, statErr=%v", gone, statErr)
+		}
+	}
+	// run.json and proof media are preserved.
+	for _, kept := range []string{"run.json", "after-shot.png", "proofs/after.png", "proofs/demo.mp4"} {
+		if _, statErr := os.Stat(filepath.Join(dir, kept)); statErr != nil {
+			t.Fatalf("expected %s to be preserved: %v", kept, statErr)
+		}
+	}
+	// A follow-up sweep recognizes the run as already clean (no repeat wipe).
+	again, err := Sweep(context.Background(), Options{
+		RunsDir: runsDir,
+		TTL:     24 * time.Hour,
+		Now:     now,
+		CheckGit: func(context.Context, string) (bool, string) {
+			t.Fatal("already-clean reaped run checked git again")
+			return true, "clean"
+		},
+		StopProcesses:  noProcesses,
+		CheckProcesses: noActiveProcesses,
+	})
+	if err != nil || len(again) != 0 {
+		t.Fatalf("expected no actions on follow-up sweep, got %+v, err=%v", again, err)
+	}
+}
+
+func TestSweepRecordsReasonInRunJSONForDirtyReapedRun(t *testing.T) {
+	runsDir := t.TempDir()
+	now := time.Now().UTC()
+	dir := filepath.Join(runsDir, "fb-reaped-dirty")
+	writeRun(t, state.RunManifest{
+		ChatID: "fb-reaped-dirty", Dir: dir, Status: state.StatusReaped,
+	}, now.Add(-48*time.Hour), "repo/a.go")
+
+	decisions, err := Sweep(context.Background(), Options{
+		RunsDir:        runsDir,
+		Now:            now,
+		CheckGit:       func(context.Context, string) (bool, string) { return false, "repo: 2 unpushed commit(s)" },
+		StopProcesses:  noProcesses,
+		CheckProcesses: noActiveProcesses,
+	})
+	if err != nil || len(decisions) != 1 || decisions[0].Action != "skipped" {
+		t.Fatalf("decisions %+v, err=%v", decisions, err)
+	}
+	m, err := state.Load(dir)
+	if err != nil || m.KeptReason != "repo: 2 unpushed commit(s)" {
+		t.Fatalf("expected skip reason recorded in run.json, got %+v, err=%v", m, err)
+	}
+	if len(entryNames(t, dir)) != 2 {
+		t.Fatal("dirty reaped folder should remain untouched")
+	}
+}
+
+func TestSweepRefusesSymlinksEscapingRunsDir(t *testing.T) {
+	runsDir := t.TempDir()
+	outside := t.TempDir()
+	now := time.Now().UTC()
+	old := now.Add(-48 * time.Hour)
+
+	// Case 1: A symlinked run folder pointing outside RunsDir is refused.
+	outsideRun := filepath.Join(outside, "real-outside")
+	writeRun(t, state.RunManifest{
+		ChatID: "fb-symlink-run", Dir: outsideRun, Status: state.StatusDone,
+	}, old, "secret.txt")
+	symlinkRun := filepath.Join(runsDir, "fb-symlink-run")
+	if err := os.Symlink(outsideRun, symlinkRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := emptyRunDir(Options{RunsDir: runsDir}, symlinkRun); err == nil {
+		t.Fatal("expected symlinked run folder to be refused")
+	}
+	if _, err := os.Stat(filepath.Join(outsideRun, "secret.txt")); err != nil {
+		t.Fatalf("outside folder was damaged: %v", err)
+	}
+
+	// Case 2: A symlink inside a legitimate run folder removes only the symlink, never the target outside RunsDir.
+	outsideTarget := filepath.Join(outside, "target-dir")
+	if err := os.MkdirAll(outsideTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideTarget, "keep.txt"), []byte("safe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validRun := filepath.Join(runsDir, "fb-valid-with-link")
+	writeRun(t, state.RunManifest{
+		ChatID: "fb-valid-with-link", Dir: validRun, Status: state.StatusDone,
+	}, old, "repo/a.go")
+	if err := os.Symlink(outsideTarget, filepath.Join(validRun, "escape-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := emptyRunDir(Options{RunsDir: runsDir}, validRun); err != nil {
+		t.Fatalf("emptyRunDir valid run with child symlink: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(validRun, "escape-link")); !os.IsNotExist(err) {
+		t.Fatal("expected child symlink to be unlinked")
+	}
+	if _, err := os.Stat(filepath.Join(outsideTarget, "keep.txt")); err != nil {
+		t.Fatalf("outside symlink target was modified: %v", err)
+	}
+}
+
+func TestSweepDryRunReportsRemovedPathsBytesAndProcessHold(t *testing.T) {
+	runsDir := t.TempDir()
+	now := time.Now().UTC()
+	old := now.Add(-48 * time.Hour)
+
+	cleanDir := filepath.Join(runsDir, "fb-dry-clean")
+	heldDir := filepath.Join(runsDir, "fb-dry-held")
+	writeRun(t, state.RunManifest{ChatID: "fb-dry-clean", Dir: cleanDir, Status: state.StatusDone}, old,
+		"repo/big.bin", "proofs/after.png")
+	if err := os.WriteFile(filepath.Join(cleanDir, "repo", "big.bin"), make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRun(t, state.RunManifest{ChatID: "fb-dry-held", Dir: heldDir, Status: state.StatusDone}, old, "repo/a.go")
+
+	decisions, err := Sweep(context.Background(), Options{
+		RunsDir:  runsDir,
+		TTL:      24 * time.Hour,
+		Now:      now,
+		DryRun:   true,
+		CheckGit: func(context.Context, string) (bool, string) { return true, "clean" },
+		CheckProcesses: func(_ context.Context, dir string) ([]int, error) {
+			if dir == heldDir {
+				return []int{4242}, nil
+			}
+			return nil, nil
+		},
+		StopProcesses: func(context.Context, string) error { t.Fatal("dry-run must not stop processes"); return nil },
+	})
+	if err != nil {
+		t.Fatalf("dry-run sweep: %v", err)
+	}
+	byID := map[string]Decision{}
+	for _, d := range decisions {
+		byID[d.ChatID] = d
+	}
+	clean := byID["fb-dry-clean"]
+	if clean.Action != "reaped" || clean.BytesFreed != 4096 || len(clean.RemovedPaths) != 1 || clean.RemovedPaths[0] != "repo" {
+		t.Fatalf("unexpected dry-run clean decision: %+v", clean)
+	}
+	held := byID["fb-dry-held"]
+	if held.Action != "skipped" || held.BytesFreed != 0 || !strings.Contains(held.Reason, "4242") {
+		t.Fatalf("unexpected dry-run held decision: %+v", held)
+	}
+	// Nothing deleted during dry-run.
+	if _, err := os.Stat(filepath.Join(cleanDir, "repo", "big.bin")); err != nil {
+		t.Fatalf("dry-run deleted file: %v", err)
+	}
+}
+
+func TestSweepBoundsProcessedRunsPerTick(t *testing.T) {
+	runsDir := t.TempDir()
+	now := time.Now().UTC()
+	old := now.Add(-48 * time.Hour)
+	for _, id := range []string{"fb-1", "fb-2", "fb-3", "fb-4", "fb-5"} {
+		writeRun(t, state.RunManifest{
+			ChatID: id, Dir: filepath.Join(runsDir, id), Status: state.StatusDone,
+		}, old, "repo/a.go")
+	}
+
+	opts := Options{
+		RunsDir:        runsDir,
+		TTL:            24 * time.Hour,
+		Now:            now,
+		MaxRuns:        2,
+		CheckGit:       func(context.Context, string) (bool, string) { return true, "clean" },
+		StopProcesses:  noProcesses,
+		CheckProcesses: noActiveProcesses,
+	}
+	first, err := Sweep(context.Background(), opts)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("first bounded sweep: got %d decisions (%+v), err=%v", len(first), first, err)
+	}
+	second, err := Sweep(context.Background(), opts)
+	if err != nil || len(second) != 2 {
+		t.Fatalf("second bounded sweep: got %d decisions (%+v), err=%v", len(second), second, err)
+	}
+	third, err := Sweep(context.Background(), opts)
+	if err != nil || len(third) != 1 {
+		t.Fatalf("third bounded sweep: got %d decisions (%+v), err=%v", len(third), third, err)
+	}
+}

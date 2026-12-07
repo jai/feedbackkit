@@ -1344,7 +1344,8 @@ func cmdDrain(ctx context.Context, cfg config.Config, args []string) error {
 func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("reap", flag.ExitOnError)
 	ttl := fs.Duration("ttl", 24*time.Hour, "idle duration before reaping finished runs")
-	dryRun := fs.Bool("dry-run", false, "report decisions without closing windows or modifying run.json")
+	dryRun := fs.Bool("dry-run", false, "report decisions, paths to remove, and bytes freed without modifying anything")
+	limit := fs.Int("limit", 0, "maximum eligible runs to evaluate in this sweep (0 = unlimited)")
 	_ = fs.Parse(args)
 
 	rc := rex.NewClient(cfg.RexBinary)
@@ -1352,13 +1353,20 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 		RunsDir:     cfg.RunsDir,
 		TTL:         *ttl,
 		DryRun:      *dryRun,
+		MaxRuns:     *limit,
 		CloseWindow: rc.CloseWindow,
 	})
 	if err != nil {
 		return err
 	}
+	var totalBytes int64
+	reapedRuns := 0
 	for _, d := range decisions {
 		fmt.Printf("%-14s %-8s %s\n", d.ChatID, d.Action, d.Reason)
+		if d.Action == "reaped" || d.Action == "wiped" {
+			totalBytes += d.BytesFreed
+			reapedRuns++
+		}
 		if !*dryRun && d.Action == "kept" {
 			_, _, _ = appendRoutedEvent(cfg, inbox.Event{
 				Kind:    "reap_notice",
@@ -1370,6 +1378,12 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	}
 	if len(decisions) == 0 {
 		fmt.Println("reap: no runs to evaluate")
+		return nil
+	}
+	if *dryRun {
+		fmt.Printf("dry-run total: would free %s (%d bytes) across %d run(s)\n", reaper.FormatBytes(totalBytes), totalBytes, reapedRuns)
+	} else {
+		fmt.Printf("reap total: freed %s (%d bytes) across %d run(s)\n", reaper.FormatBytes(totalBytes), totalBytes, reapedRuns)
 	}
 	return nil
 }
@@ -1455,6 +1469,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	claimApps := fs.String("claim-apps", "", "comma-separated apps opted into Rex claiming (empty = observe only, Orca untouched)")
 	reapEvery := fs.Duration("reap-every", 10*time.Minute, "periodic deterministic reaper interval")
 	reapTTL := fs.Duration("reap-ttl", 24*time.Hour, "idle TTL before reaping")
+	reapMaxPerTick := fs.Int("reap-max-per-tick", 8, "maximum eligible runs reaped per serve tick")
 	_ = fs.Parse(args)
 
 	baseCfg := cfg
@@ -1757,16 +1772,26 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 				decisions, err := reaper.Sweep(ctx, reaper.Options{
 					RunsDir:     c.RunsDir,
 					TTL:         *reapTTL,
+					MaxRuns:     *reapMaxPerTick,
 					CloseWindow: rc.CloseWindow,
 				})
 				if err != nil {
 					log.Printf("reap error: %v", err)
 					return
 				}
+				var freed int64
+				cleaned := 0
 				for _, d := range decisions {
 					if d.Action != "skipped" {
 						log.Printf("reap %s: %s (%s)", d.ChatID, d.Action, d.Reason)
 					}
+					if d.Action == "reaped" || d.Action == "wiped" {
+						freed += d.BytesFreed
+						cleaned++
+					}
+				}
+				if cleaned > 0 {
+					log.Printf("reap summary: cleaned %d run(s), freed %s (%d bytes)", cleaned, reaper.FormatBytes(freed), freed)
 				}
 			}(getCfg())
 		}

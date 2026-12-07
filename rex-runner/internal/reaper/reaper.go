@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,9 +19,11 @@ import (
 
 // Decision records what the reaper did (or would do under dry-run) for one run.
 type Decision struct {
-	ChatID string
-	Action string // skipped | kept | reaped | wiped
-	Reason string
+	ChatID       string
+	Action       string // skipped | kept | reaped | wiped
+	Reason       string
+	RemovedPaths []string // relative paths removed (or that would be removed under dry-run)
+	BytesFreed   int64    // bytes freed (or that would be freed under dry-run)
 }
 
 // GitCheck inspects a run folder for uncommitted changes, stashes or unpushed commits
@@ -34,23 +37,32 @@ type WindowCloser func(ctx context.Context, sessionID, windowID string) error
 // and reports an error when one survives.
 type ProcessStopper func(ctx context.Context, dir string) error
 
+// ProcessChecker reports PIDs currently working inside a run folder without killing them.
+type ProcessChecker func(ctx context.Context, dir string) ([]int, error)
+
 // Options controls a reaper sweep.
 type Options struct {
-	RunsDir     string
-	TTL         time.Duration
-	DryRun      bool
-	Now         time.Time
+	RunsDir string
+	TTL     time.Duration
+	DryRun  bool
+	Now     time.Time
+	// MaxRuns caps how many eligible runs are evaluated per sweep (0 means unlimited).
+	MaxRuns     int
 	CheckGit    GitCheck
 	CloseWindow WindowCloser
 	// StopProcesses defaults to DefaultStopProcesses.
 	StopProcesses ProcessStopper
+	// CheckProcesses defaults to DefaultCheckProcesses (used during dry-run).
+	CheckProcesses ProcessChecker
 }
 
-// Sweep inspects every run.json in RunsDir. A run idle past TTL is finished when it is
-// done, failed or blocked, or active but marked stuck by the builder watch. Finished runs
-// whose checkouts are clean and pushed get their Rex window closed and their folder emptied
-// (run.json stays as the record); runs with uncommitted, stashed or unpushed work are kept.
-// Reaped runs from before folders were emptied are emptied once their checkouts are clean.
+// Sweep inspects every run.json in RunsDir. Active runs (not marked stuck) and kept runs
+// are never touched. A run idle past TTL is finished when it is done, failed or blocked, or
+// active and marked stuck by the builder watch. Clean, pushed runs have their Rex window
+// closed and their checkouts/worktrees/build products removed while preserving run.json and
+// proof media; runs with uncommitted, stashed or unpushed work are kept with the reason
+// recorded in run.json. Reaped runs with leftover checkouts are cleaned once clean and free
+// of active processes.
 func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now().UTC()
@@ -65,17 +77,53 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 	if opts.StopProcesses == nil {
 		opts.StopProcesses = DefaultStopProcesses
 	}
+	if opts.CheckProcesses == nil {
+		opts.CheckProcesses = DefaultCheckProcesses
+	}
 
 	runs, err := state.ListAll(opts.RunsDir)
 	if err != nil {
 		return nil, err
 	}
 	var decisions []Decision
+	processed := 0
 	for _, m := range runs {
+		if m.Status == state.StatusKept {
+			decisions = append(decisions, Decision{
+				ChatID: m.ChatID,
+				Action: "skipped",
+				Reason: "status is kept",
+			})
+			continue
+		}
 		if m.Status == state.StatusReaped {
-			if d, ok := wipeReaped(ctx, opts, checkGit, m); ok {
+			plan, planErr := planRunCleanup(opts.RunsDir, m.Dir)
+			if planErr != nil {
+				decisions = append(decisions, Decision{
+					ChatID: m.ChatID,
+					Action: "skipped",
+					Reason: "reaped, folder refused: " + planErr.Error(),
+				})
+				continue
+			}
+			if len(plan.targets) == 0 {
+				continue
+			}
+			if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
+				break
+			}
+			processed++
+			if d, ok := wipeReaped(ctx, opts, checkGit, m, plan); ok {
 				decisions = append(decisions, d)
 			}
+			continue
+		}
+		if m.Status == state.StatusActive && m.StuckReason == "" {
+			decisions = append(decisions, Decision{
+				ChatID: m.ChatID,
+				Action: "skipped",
+				Reason: "status is active and the builder watch has not marked it stuck",
+			})
 			continue
 		}
 		age := opts.Now.Sub(m.UpdatedAt)
@@ -87,14 +135,10 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			})
 			continue
 		}
-		if m.Status == state.StatusActive && m.StuckReason == "" {
-			decisions = append(decisions, Decision{
-				ChatID: m.ChatID,
-				Action: "skipped",
-				Reason: "status is active and the builder watch has not marked it stuck",
-			})
-			continue
+		if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
+			break
 		}
+		processed++
 
 		clean, reason := checkGit(ctx, m.Dir)
 		if !clean {
@@ -111,103 +155,366 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			continue
 		}
 
-		was := m.Status
-		if !opts.DryRun {
-			if opts.CloseWindow != nil && m.RexSessionID != "" && m.RexWindowID != "" {
-				_ = opts.CloseWindow(ctx, m.RexSessionID, m.RexWindowID)
-			}
-			m.Status = state.StatusReaped
-			m.KeptReason = ""
-			m.StuckReason = ""
-			_ = state.Save(m)
+		plan, planErr := planRunCleanup(opts.RunsDir, m.Dir)
+		if planErr != nil {
+			decisions = append(decisions, Decision{
+				ChatID: m.ChatID,
+				Action: "skipped",
+				Reason: "folder refused: " + planErr.Error(),
+			})
+			continue
 		}
+
+		was := m.Status
 		why := fmt.Sprintf("%s, idle past TTL, git clean/pushed", was)
-		if !opts.DryRun {
-			if err := opts.StopProcesses(ctx, m.Dir); err != nil {
-				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "reaped",
-					Reason: why + "; folder kept: " + err.Error()})
+		if opts.DryRun {
+			if pids, procErr := opts.CheckProcesses(ctx, m.Dir); procErr != nil {
+				decisions = append(decisions, Decision{
+					ChatID: m.ChatID,
+					Action: "skipped",
+					Reason: why + "; process check failed: " + procErr.Error(),
+				})
+				continue
+			} else if len(pids) > 0 {
+				decisions = append(decisions, Decision{
+					ChatID: m.ChatID,
+					Action: "skipped",
+					Reason: fmt.Sprintf("%s; folder held by processes %v", why, pids),
+				})
 				continue
 			}
+			if len(plan.relPaths) > 0 {
+				why += fmt.Sprintf("; would remove %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes))
+			} else {
+				why += "; already clean"
+			}
+			decisions = append(decisions, Decision{
+				ChatID:       m.ChatID,
+				Action:       "reaped",
+				Reason:       why,
+				RemovedPaths: plan.relPaths,
+				BytesFreed:   plan.bytes,
+			})
+			continue
 		}
-		if err := emptyRunDir(opts, m.Dir); err != nil {
+
+		if opts.CloseWindow != nil && m.RexSessionID != "" && m.RexWindowID != "" {
+			_ = opts.CloseWindow(ctx, m.RexSessionID, m.RexWindowID)
+		}
+		m.Status = state.StatusReaped
+		m.KeptReason = ""
+		m.StuckReason = ""
+		_ = state.Save(m)
+
+		if err := opts.StopProcesses(ctx, m.Dir); err != nil {
+			decisions = append(decisions, Decision{
+				ChatID: m.ChatID,
+				Action: "reaped",
+				Reason: why + "; folder kept: " + err.Error(),
+			})
+			continue
+		}
+		if err := applyCleanupPlan(opts, plan); err != nil {
 			why += "; folder not emptied: " + err.Error()
-		} else if opts.DryRun {
-			why += "; would empty folder"
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "reaped", Reason: why})
+			continue
+		}
+		if len(plan.relPaths) > 0 {
+			why += fmt.Sprintf("; removed %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes))
 		} else {
 			why += "; folder emptied"
 		}
-		decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "reaped", Reason: why})
+		decisions = append(decisions, Decision{
+			ChatID:       m.ChatID,
+			Action:       "reaped",
+			Reason:       why,
+			RemovedPaths: plan.relPaths,
+			BytesFreed:   plan.bytes,
+		})
 	}
 	return decisions, nil
 }
 
-// wipeReaped empties the folder of a run reaped before folders were emptied, once its
-// checkouts are clean and pushed. It reports nothing for an already empty folder.
-func wipeReaped(ctx context.Context, opts Options, checkGit GitCheck, m state.RunManifest) (Decision, bool) {
-	if !hasContent(m.Dir) {
+// wipeReaped cleans heavy checkouts/build dirs from a run reaped earlier once its checkouts
+// are clean and pushed, while preserving run.json and proof media.
+func wipeReaped(ctx context.Context, opts Options, checkGit GitCheck, m state.RunManifest, plan cleanupPlan) (Decision, bool) {
+	if len(plan.targets) == 0 {
 		return Decision{}, false
 	}
 	if clean, reason := checkGit(ctx, m.Dir); !clean {
+		if !opts.DryRun && m.KeptReason != reason {
+			m.KeptReason = reason
+			_ = state.WriteAtomic(state.ManifestPath(m.Dir), m)
+		}
 		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder kept: " + reason}, true
 	}
-	if !opts.DryRun {
-		if err := opts.StopProcesses(ctx, m.Dir); err != nil {
-			return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder kept: " + err.Error()}, true
+	if opts.DryRun {
+		if pids, procErr := opts.CheckProcesses(ctx, m.Dir); procErr != nil {
+			return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, process check failed: " + procErr.Error()}, true
+		} else if len(pids) > 0 {
+			return Decision{ChatID: m.ChatID, Action: "skipped", Reason: fmt.Sprintf("reaped, folder held by processes %v", pids)}, true
 		}
+		return Decision{
+			ChatID:       m.ChatID,
+			Action:       "wiped",
+			Reason:       fmt.Sprintf("reaped earlier, git clean/pushed; would remove %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes)),
+			RemovedPaths: plan.relPaths,
+			BytesFreed:   plan.bytes,
+		}, true
 	}
-	if err := emptyRunDir(opts, m.Dir); err != nil {
+	if err := opts.StopProcesses(ctx, m.Dir); err != nil {
+		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder kept: " + err.Error()}, true
+	}
+	if err := applyCleanupPlan(opts, plan); err != nil {
 		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder not emptied: " + err.Error()}, true
 	}
-	return Decision{ChatID: m.ChatID, Action: "wiped", Reason: "reaped earlier, git clean/pushed; folder emptied"}, true
+	if m.KeptReason != "" {
+		m.KeptReason = ""
+		_ = state.WriteAtomic(state.ManifestPath(m.Dir), m)
+	}
+	return Decision{
+		ChatID:       m.ChatID,
+		Action:       "wiped",
+		Reason:       fmt.Sprintf("reaped earlier, git clean/pushed; removed %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes)),
+		RemovedPaths: plan.relPaths,
+		BytesFreed:   plan.bytes,
+	}, true
 }
 
-// hasContent reports whether dir holds anything besides run.json.
-func hasContent(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.Name() != state.ManifestName {
-			return true
-		}
-	}
-	return false
+// proofMediaExts are media file extensions preserved during checkout reaping.
+var proofMediaExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".heic": true,
+	".mp4": true, ".mov": true, ".webm": true, ".m4v": true,
 }
 
-// emptyRunDir removes everything in a run folder except run.json. It refuses any folder
-// that is not a direct child of RunsDir. Dry-run changes nothing.
-func emptyRunDir(opts Options, dir string) error {
-	runsDir, err := filepath.Abs(opts.RunsDir)
+// proofDirNames are top-level folder names scanned for proof media files to preserve.
+var proofDirNames = map[string]bool{
+	"proofs": true, "shots": true, "screenshots": true, "captures": true, "pictures": true, "media": true,
+}
+
+func isProofMediaFile(name string) bool {
+	return proofMediaExts[strings.ToLower(filepath.Ext(name))]
+}
+
+func isProofDirName(name string) bool {
+	return proofDirNames[strings.ToLower(name)]
+}
+
+type cleanupPlan struct {
+	resolvedRunDir string
+	targets        []string
+	relPaths       []string
+	bytes          int64
+}
+
+// resolveRunDir verifies that dir is a real (non-symlink) direct child of RunsDir after
+// resolving symlinks on both paths, refusing anything that escapes RunsDir.
+func resolveRunDir(runsDir, dir string) (string, error) {
+	if strings.TrimSpace(runsDir) == "" {
+		return "", fmt.Errorf("runs dir is empty")
+	}
+	absRuns, err := filepath.Abs(runsDir)
 	if err != nil {
-		return err
+		return "", err
 	}
-	abs, err := filepath.Abs(dir)
+	resolvedRuns, err := filepath.EvalSymlinks(absRuns)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if filepath.Dir(abs) != runsDir {
-		return fmt.Errorf("%s is not a run folder in %s", abs, runsDir)
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
 	}
-	entries, err := os.ReadDir(abs)
+	info, err := os.Lstat(absDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			parentResolved, pErr := filepath.EvalSymlinks(filepath.Dir(absDir))
+			if pErr != nil || parentResolved != resolvedRuns {
+				return "", fmt.Errorf("%s is not a run folder in %s", absDir, resolvedRuns)
+			}
+			return filepath.Join(resolvedRuns, filepath.Base(absDir)), nil
 		}
-		return err
+		return "", err
 	}
-	if opts.DryRun {
-		return nil
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("refusing symlink run folder %s", absDir)
 	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", absDir)
+	}
+	resolvedDir, err := filepath.EvalSymlinks(absDir)
+	if err != nil {
+		return "", err
+	}
+	if resolvedDir == resolvedRuns || filepath.Dir(resolvedDir) != resolvedRuns {
+		return "", fmt.Errorf("%s escapes runs dir %s", resolvedDir, resolvedRuns)
+	}
+	return resolvedDir, nil
+}
+
+// planRunCleanup builds the deterministic list of paths to remove inside dir while preserving
+// run.json and proof media (images/videos at root or inside proof folders).
+func planRunCleanup(runsDir, dir string) (cleanupPlan, error) {
+	resolvedDir, err := resolveRunDir(runsDir, dir)
+	if err != nil {
+		return cleanupPlan{}, err
+	}
+	entries, err := os.ReadDir(resolvedDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cleanupPlan{resolvedRunDir: resolvedDir}, nil
+		}
+		return cleanupPlan{}, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	plan := cleanupPlan{resolvedRunDir: resolvedDir}
 	for _, e := range entries {
-		if e.Name() == state.ManifestName {
+		name := e.Name()
+		if name == state.ManifestName {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(abs, e.Name())); err != nil {
+		full := filepath.Join(resolvedDir, name)
+		isSymlink := e.Type()&os.ModeSymlink != 0
+		if !isSymlink && !e.IsDir() && isProofMediaFile(name) {
+			continue
+		}
+		if !isSymlink && e.IsDir() && isProofDirName(name) {
+			subTargets, hasMedia := planProofSubtree(full)
+			if !hasMedia {
+				plan.targets = append(plan.targets, full)
+				plan.relPaths = append(plan.relPaths, name)
+				plan.bytes += entryDiskBytes(full)
+				continue
+			}
+			for _, sub := range subTargets {
+				rel, relErr := filepath.Rel(resolvedDir, sub)
+				if relErr != nil {
+					rel = filepath.Base(sub)
+				}
+				plan.targets = append(plan.targets, sub)
+				plan.relPaths = append(plan.relPaths, rel)
+				plan.bytes += entryDiskBytes(sub)
+			}
+			continue
+		}
+		plan.targets = append(plan.targets, full)
+		plan.relPaths = append(plan.relPaths, name)
+		plan.bytes += entryDiskBytes(full)
+	}
+	return plan, nil
+}
+
+// planProofSubtree inspects a proof directory without following symlinks. It keeps every
+// proof media file and marks non-media entries (such as .xcresult bundles or build logs)
+// for removal. It returns the targets to delete and whether any proof media exists inside.
+func planProofSubtree(dir string) ([]string, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	var targets []string
+	hasMedia := false
+	for _, e := range entries {
+		full := filepath.Join(dir, e.Name())
+		isSymlink := e.Type()&os.ModeSymlink != 0
+		if !isSymlink && !e.IsDir() && isProofMediaFile(e.Name()) {
+			hasMedia = true
+			continue
+		}
+		if !isSymlink && e.IsDir() && !strings.HasSuffix(strings.ToLower(e.Name()), ".xcresult") {
+			subTargets, subHasMedia := planProofSubtree(full)
+			if subHasMedia {
+				hasMedia = true
+				targets = append(targets, subTargets...)
+				continue
+			}
+		}
+		targets = append(targets, full)
+	}
+	return targets, hasMedia
+}
+
+// entryDiskBytes sums regular file sizes under path without following symlinks.
+func entryDiskBytes(path string) int64 {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return info.Size()
+	}
+	var total int64
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if fi, statErr := d.Info(); statErr == nil {
+				total += fi.Size()
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if fi, statErr := d.Info(); statErr == nil {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// emptyRunDir removes removable entries inside dir while keeping run.json and proof media.
+// It resolves symlinks and refuses any folder outside RunsDir. Dry-run changes nothing.
+func emptyRunDir(opts Options, dir string) error {
+	plan, err := planRunCleanup(opts.RunsDir, dir)
+	if err != nil {
+		return err
+	}
+	return applyCleanupPlan(opts, plan)
+}
+
+func applyCleanupPlan(opts Options, plan cleanupPlan) error {
+	if opts.DryRun || len(plan.targets) == 0 {
+		return nil
+	}
+	prefix := plan.resolvedRunDir + string(filepath.Separator)
+	for _, target := range plan.targets {
+		cleanTarget := filepath.Clean(target)
+		if !strings.HasPrefix(cleanTarget, prefix) {
+			return fmt.Errorf("refusing path %s outside %s", cleanTarget, plan.resolvedRunDir)
+		}
+		if err := os.RemoveAll(cleanTarget); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// FormatBytes formats a byte count in concise human-readable IEC units.
+func FormatBytes(n int64) string {
+	const (
+		kib = 1024
+		mib = 1024 * kib
+		gib = 1024 * mib
+	)
+	switch {
+	case n >= gib:
+		return fmt.Sprintf("%.2f GiB", float64(n)/float64(gib))
+	case n >= mib:
+		return fmt.Sprintf("%.1f MiB", float64(n)/float64(mib))
+	case n >= kib:
+		return fmt.Sprintf("%.1f KiB", float64(n)/float64(kib))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// DefaultCheckProcesses returns PIDs currently holding dir without sending any signal.
+func DefaultCheckProcesses(ctx context.Context, dir string) ([]int, error) {
+	return processesIn(ctx, dir)
 }
 
 // lsofPath is absolute because launchd starts the runner with a PATH that lacks /usr/sbin.
