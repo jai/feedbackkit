@@ -183,6 +183,58 @@ extension FeedbackListView {
         .onPage()
     }
 
+    var searchEmptyState: some View {
+        VStack(alignment: .leading, spacing: ChatSpace.sm) {
+            Label {
+                Text(searchEmptyMessage)
+                    .font(theme.font(.footnote))
+                    .foregroundStyle(theme.inkQuiet)
+            } icon: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(theme.inkQuiet)
+            }
+            HStack(spacing: ChatSpace.md) {
+                Button("Clear search") {
+                    withAnimation(ChatMotion.fold) {
+                        clearSearch()
+                    }
+                }
+                .buttonStyle(.borderless)
+                .chatTextStyle(.control)
+                .accessibilityIdentifier("feedback-search-clear")
+                if model.statusFilter != .all || model.areaFilter != nil {
+                    Button("Show all") {
+                        withAnimation(ChatMotion.fold) {
+                            clearSearch()
+                            model.statusFilter = .all
+                            model.areaFilter = nil
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .chatTextStyle(.control)
+                    .accessibilityIdentifier("feedback-search-reset-all")
+                }
+            }
+        }
+        .padding(FeedbackCardMetrics.inlineInsets)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .feedbackInlineCard(.inline)
+        .padding(.horizontal, cardHorizontalInset)
+        .padding(.vertical, ChatSpace.sm)
+        .listRowInsets(EdgeInsets())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("feedback-search-empty")
+        .onPage()
+    }
+
+    private var searchEmptyMessage: String {
+        let query = FeedbackSearch.normalizedQuery(model.searchQuery)
+        if model.statusFilter != .all || model.areaFilter != nil {
+            return "No matching feedback for “\(query)” with the current filters."
+        }
+        return "No feedback matching “\(query)”."
+    }
+
     @ViewBuilder var emptyState: some View {
         if !model.feedbackThreads.isEmpty, model.statusFilter != .all || model.areaFilter != nil {
             VStack(alignment: .leading, spacing: ChatSpace.sm) {
@@ -242,7 +294,7 @@ extension FeedbackListView {
     /// "Show archived (N)", and when open each archived chat with Unarchive.
     @ViewBuilder var archivedSection: some View {
         let archived = model.archivedThreads
-        if !archived.isEmpty {
+        if !archived.isEmpty, !model.hasActiveSearchQuery {
             Button(showsArchived ? "Hide archived" : "Show archived (\(archived.count))") {
                 withAnimation(ChatMotion.fold) { showsArchived.toggle() }
             }

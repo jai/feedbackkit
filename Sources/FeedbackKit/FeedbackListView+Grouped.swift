@@ -14,7 +14,7 @@ extension FeedbackListView {
             }
             needsYouSection
             ForEach(model.displayedRemainingGroupedFeedbackThreads) { group in
-                let isCollapsed = model.isAreaCollapsed(group.id)
+                let isCollapsed = model.isAreaEffectivelyCollapsed(group.id)
                 Section {
                     FeedbackAreaSectionHeader(
                         group: group,

@@ -71,6 +71,11 @@ FeedbackRequestsView(model: feedback)   // the list and New; a chat pushed on iP
   `ChatTheme`.
 - Custom thread rows and actions, and the direct `/v2` path with live chats, are in
   [SDK host integration](docs/architecture/sdk-integration.md).
+- List search is built in by default (`.automatic`), client-side across title, Feature Area, and message preview, and
+  clears when leaving the Feedback screen. Hosts with their own search field can disable it or drive filtering directly
+  so two search fields never appear:
+  - `FeedbackRequestsView(model: feedback).search(.disabled)`
+  - `FeedbackRequestsView(model: feedback).search(.external($hostQuery))`
 
 ### 🔔 A badge for chats that need you
 

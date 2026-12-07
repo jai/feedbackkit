@@ -18,8 +18,15 @@ public struct FeedbackRequestsView: View {
     private var rowActions: (FeedbackThread) -> ChatThreadActions = { _ in ChatThreadActions() }
     var configuredModelOptions: [FeedbackModelOption]?
     var configuredDefaultModelOption: FeedbackModelOption?
+    /// Controls built-in vs disabled vs host-driven list search (`search(_:)`).
+    var searchMode: FeedbackSearchMode = .automatic
     /// The chat the host asked for (`opening`, FeedbackPush.swift).
     var openRequest: FeedbackOpenRequest?
+    /// Built-in search text scoped strictly to this Feedback screen (cleared on disappear).
+    @State var localSearchQuery = ""
+    #if os(iOS)
+    @State var isSearchPresented = false
+    #endif
     /// The wide layout's open conversation.
     @State private var selection: FeedbackRoute?
     /// Keeps the sidebar visible on initial entry when nothing is open (including overlay split mode on iPad portrait),
@@ -48,9 +55,7 @@ public struct FeedbackRequestsView: View {
     @State private var autoCollapsedOverlay = false
     #endif
 
-    private var model: FeedbackRequestsModel {
-        externalModel ?? ownedModel!
-    }
+    var model: FeedbackRequestsModel { externalModel ?? ownedModel! }
 
     /// A model the host keeps, so drafts and open chats outlive the screen.
     public init(model: FeedbackRequestsModel) {
@@ -102,11 +107,16 @@ public struct FeedbackRequestsView: View {
             .onChange(of: configuredDefaultModelOption, initial: true) { _, option in
                 if let option { model.defaultModelOption = option }
             }
+            .onChange(of: activeDrivenSearchQuery, initial: true) { _, next in
+                if let next { model.searchQuery = next }
+            }
             .task(id: ObjectIdentifier(model)) {
                 if let options = configuredModelOptions { model.modelOptions = options }
                 if let option = configuredDefaultModelOption { model.defaultModelOption = option }
+                if let next = activeDrivenSearchQuery { model.searchQuery = next }
                 await model.refresh()
             }
+            .onDisappear { clearScopedSearch() }
             .onChange(of: openRequest, initial: true) { _, request in
                 guard let request else { return }
                 let opened = model.open(request, stacked: path, selected: selection)
@@ -140,7 +150,8 @@ public struct FeedbackRequestsView: View {
         NavigationStack(path: $path) {
             FeedbackListView(
                 model: model, selected: nil, isStacked: true, isConversationPushed: !path.isEmpty,
-                customLabel: rowLabel, actions: rowActions
+                searchText: builtInSearchBinding, searchPresented: builtInSearchPresented,
+                clearSearch: clearSearchFromUserAction, customLabel: rowLabel, actions: rowActions
             ) { route in
                 path.append(route)
             }
@@ -174,8 +185,11 @@ public struct FeedbackRequestsView: View {
 
     private var split: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            FeedbackListView(model: model, selected: selection, routeSelection: splitSelection,
-                             isStacked: false, customLabel: rowLabel, actions: rowActions) { route in
+            FeedbackListView(
+                model: model, selected: selection, routeSelection: splitSelection, isStacked: false,
+                searchText: builtInSearchBinding, searchPresented: builtInSearchPresented,
+                clearSearch: clearSearchFromUserAction, customLabel: rowLabel, actions: rowActions
+            ) { route in
                 openInSplit(route, animation: ChatMotion.swap)
             }
             .environment(\.feedbackCardHorizontalInset, ChatSpace.md)

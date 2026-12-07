@@ -31,6 +31,9 @@ struct DemoRootView: View {
     private var showsThreadControls: Bool { ProcessInfo.processInfo.arguments.contains("-DemoThreadControls") }
     private var isMoreTab: Bool { ProcessInfo.processInfo.arguments.contains("-DemoMoreTab") }
     private var isDelayedSwapModel: Bool { ProcessInfo.processInfo.arguments.contains("-DemoDelayedSwapModel") }
+    private var isSearchHostShell: Bool { ProcessInfo.processInfo.arguments.contains("-DemoSearchHostShell") }
+    private var isSearchDisabled: Bool { ProcessInfo.processInfo.arguments.contains("-DemoSearchDisabled") }
+    private var isSearchExternal: Bool { ProcessInfo.processInfo.arguments.contains("-DemoSearchExternal") }
 
     private var captureScheme: ColorScheme? {
         switch ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"] {
@@ -44,6 +47,12 @@ struct DemoRootView: View {
         Group {
             if demo.isDelayedFirstLoadMode {
                 DemoDelayedHostShell(demo: demo, swapsModel: isDelayedSwapModel)
+            } else if isSearchHostShell {
+                DemoSearchHostShell(
+                    demo: demo,
+                    disablesSearch: isSearchDisabled,
+                    usesExternalSearch: isSearchExternal
+                )
             } else if isMoreTab {
                 DemoMoreTabShell(feedback: feedback)
             } else {
@@ -119,6 +128,84 @@ private struct DemoMoreTabShell: View {
         #else
         feedback
         #endif
+    }
+}
+
+/// Hosts `FeedbackRequestsView` inside a native tab bar (iOS) or split-view sidebar (macOS) starting on Feedback so UI
+/// tests can verify leaving/returning clears search state, plus `.search(.disabled)` and `.search(.external($query))`.
+private struct DemoSearchHostShell: View {
+    enum Section: Hashable {
+        case home
+        case feedback
+    }
+
+    @Bindable var demo: DemoState
+    let disablesSearch: Bool
+    let usesExternalSearch: Bool
+    @State private var selected: Section = .feedback
+    @State private var hostQuery = ""
+
+    var body: some View {
+        #if os(iOS)
+        TabView(selection: $selected) {
+            Tab("Home", systemImage: "house", value: Section.home) {
+                Text("Home screen")
+                    .accessibilityIdentifier("demo-home-screen")
+            }
+            Tab("Feedback", systemImage: "bubble.left.and.bubble.right", value: Section.feedback) {
+                feedbackContent
+            }
+        }
+        #else
+        NavigationSplitView {
+            List(selection: Binding(
+                get: { Optional(selected) },
+                set: { if let next = $0 { selected = next } }
+            )) {
+                Label("Home", systemImage: "house")
+                    .tag(Section.home)
+                    .accessibilityIdentifier("demo-sidebar-home")
+                Label("Feedback", systemImage: "bubble.left.and.bubble.right")
+                    .tag(Section.feedback)
+                    .accessibilityIdentifier("demo-sidebar-feedback")
+            }
+            .navigationSplitViewColumnWidth(min: 150, ideal: 180, max: 220)
+        } detail: {
+            switch selected {
+            case .home:
+                Text("Home screen")
+                    .accessibilityIdentifier("demo-home-screen")
+            case .feedback:
+                feedbackContent
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder private var feedbackContent: some View {
+        if usesExternalSearch {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    TextField("Host search", text: $hostQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("demo-host-search-field")
+                    if !hostQuery.isEmpty {
+                        Button("Clear") { hostQuery = "" }
+                            .accessibilityIdentifier("demo-host-search-clear")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                Divider()
+                FeedbackRequestsView(model: demo.model)
+                    .search(.external($hostQuery))
+            }
+        } else if disablesSearch {
+            FeedbackRequestsView(model: demo.model)
+                .search(.disabled)
+        } else {
+            FeedbackRequestsView(model: demo.model)
+        }
     }
 }
 

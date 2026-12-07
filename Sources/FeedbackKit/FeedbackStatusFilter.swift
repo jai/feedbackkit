@@ -216,21 +216,26 @@ extension FeedbackRequestsModel {
         return visibleThreads.filter { !$0.isCoordinator && $0.id != coordinatorID }
     }
 
-    /// Individual feedback threads matching the currently selected `statusFilter` and optional `areaFilter`.
+    /// Individual feedback threads matching the currently selected `statusFilter`, optional `areaFilter`, and
+    /// client-side `searchQuery`.
     public var filteredFeedbackThreads: [FeedbackThread] {
         let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
+        let query = searchQuery
         return feedbackThreads.filter { thread in
             guard statusFilter.matches(thread) else { return false }
-            return Self.matchesArea(thread.area, selectedKey: selectedAreaKey)
+            guard Self.matchesArea(thread.area, selectedKey: selectedAreaKey) else { return false }
+            return FeedbackSearch.matches(thread, query: query)
         }
     }
 
-    /// Live count of individual feedback threads matching `filter` (and `areaFilter` when set).
+    /// Live count of individual feedback threads matching `filter` (scoped by `areaFilter` and `searchQuery` when set).
     public func count(for filter: FeedbackStatusFilter) -> Int {
         let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
+        let query = searchQuery
         return feedbackThreads.count { thread in
             guard filter.matches(thread) else { return false }
-            return Self.matchesArea(thread.area, selectedKey: selectedAreaKey)
+            guard Self.matchesArea(thread.area, selectedKey: selectedAreaKey) else { return false }
+            return FeedbackSearch.matches(thread, query: query)
         }
     }
 
@@ -294,6 +299,12 @@ extension FeedbackRequestsModel {
     /// Returns whether the given Feature Area section (`FeedbackAreaGroup.id` or area name) is currently collapsed.
     public func isAreaCollapsed(_ areaID: String) -> Bool {
         collapsedAreas.contains(Self.collapsedKey(for: areaID))
+    }
+
+    /// Returns whether the given Feature Area section is collapsed for display right now. Active search temporarily
+    /// reveals matches inside collapsed sections without mutating `collapsedAreas`, so clearing search restores them.
+    public func isAreaEffectivelyCollapsed(_ areaID: String) -> Bool {
+        !hasActiveSearchQuery && isAreaCollapsed(areaID)
     }
 
     /// Collapses or expands a Feature Area section in `By area` mode while clearing any stale scroll anchor without

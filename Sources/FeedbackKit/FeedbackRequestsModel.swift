@@ -85,6 +85,8 @@ public final class FeedbackRequestsModel {
     }
     /// Collapsed Feature Area section identifiers (lowercase `FeedbackAreaGroup.id`) in `By area` mode.
     public var collapsedAreas: Set<String> = []
+    /// Active client-side search query filtering threads by title, Feature Area, or initial message preview.
+    public var searchQuery = "" { didSet { handleSearchQueryChange(from: oldValue) } }
     var modelChooserState = FeedbackModelChooserState()
     /// Keeps displayed row/section order steady across background refreshes while status badges update live.
     var listPresentation = FeedbackListPresentation()

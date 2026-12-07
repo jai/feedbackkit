@@ -215,7 +215,7 @@ extension FeedbackRequestsModel {
     /// Concise label for the floating update pill when deferred order or new-thread changes are waiting.
     var pendingListUpdateLabel: String {
         let newCount = pendingNewThreadCount
-        if newCount > 0, statusFilter == .all, areaFilter == nil {
+        if newCount > 0, statusFilter == .all, areaFilter == nil, !hasActiveSearchQuery {
             return "\(newCount) new"
         }
         return "List updated"

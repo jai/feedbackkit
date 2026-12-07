@@ -19,6 +19,12 @@ struct FeedbackListView: View {
     /// True while a conversation is pushed above this list in a `NavigationStack`, so background refreshes keep row
     /// order and scroll position anchored for pop-back.
     var isConversationPushed = false
+    /// Non-nil when FeedbackKit attaches its built-in `.searchable` field.
+    var searchText: Binding<String>? = nil
+    /// Non-nil on iOS when FeedbackKit tracks search presentation so leaving the screen dismisses focus cleanly.
+    var searchPresented: Binding<Bool>? = nil
+    /// Clears the active search query (local, external host binding, and model state).
+    var clearSearch: () -> Void = {}
     let customLabel: ((FeedbackThread) -> AnyView?)?
     let actions: (FeedbackThread) -> ChatThreadActions
     let open: (FeedbackRoute) -> Void
@@ -77,6 +83,7 @@ struct FeedbackListView: View {
         // Do not animate the List container on background `model.list` mutations: implicit spring transactions over
         // UICollectionView trigger animated cell re-measurements that shift scroll position mid-read.
         listContent
+            .modifier(FeedbackSearchModifier(text: searchText, isPresented: searchPresented, isStacked: isStacked))
             .overlay(alignment: .top) {
                 pendingOrderPill
                     .animation(ChatMotion.fold, value: model.hasPendingListOrderChanges)
@@ -284,7 +291,7 @@ extension FeedbackListView {
                 .listRowInsets(EdgeInsets())
                 .onPage()
         }
-        if !model.isIssueMode {
+        if !model.isIssueMode, !model.hasActiveSearchQuery {
             FeedbackCoordinatorRow(
                 thread: model.coordinatorThread,
                 isStacked: isStacked,
@@ -312,6 +319,8 @@ extension FeedbackListView {
                 loadingState
             } else if showsInitialError, let error = model.listError {
                 initialErrorState(error)
+            } else if model.hasActiveSearchQuery {
+                searchEmptyState
             } else {
                 emptyState
             }
@@ -321,12 +330,12 @@ extension FeedbackListView {
     /// True during a cold first entry before the initial list read has completed (or while retrying after an initial
     /// failure) with no cached rows to display yet.
     var showsInitialLoading: Bool {
-        !model.hasReadList && model.displayedFeedbackThreads.isEmpty && (model.isLoadingList || model.listError == nil)
+        !model.hasReadList && model.feedbackThreads.isEmpty && (model.isLoadingList || model.listError == nil)
     }
 
     /// True when the first fetch failed with no rows loaded yet and no retry is currently in flight.
     var showsInitialError: Bool {
-        !model.hasReadList && model.displayedFeedbackThreads.isEmpty && !model.isLoadingList && model.listError != nil
+        !model.hasReadList && model.feedbackThreads.isEmpty && !model.isLoadingList && model.listError != nil
     }
 
     /// Prominent warm-amber "Needs you" top section placed above all remaining sections in both flat and area modes.
