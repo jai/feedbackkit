@@ -72,11 +72,13 @@ struct FeedbackListInitialLoadTests {
         #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_1"])
         #expect(!model.hasPendingListOrderChanges)
 
-        // Subsequent live refresh on the now-populated list still pins order and surfaces the pending pill.
+        // Subsequent live refresh pins unrelated order and new threads behind the pill, while fb_1 (now idle)
+        // leaves the "Needs you" top section immediately and moves to its sorted place in remaining rows.
         await model.refresh()
 
         #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
-        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_1"])
+        #expect(model.displayedNeedsYouThreads.isEmpty)
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
         #expect(model.hasPendingListOrderChanges)
     }
 

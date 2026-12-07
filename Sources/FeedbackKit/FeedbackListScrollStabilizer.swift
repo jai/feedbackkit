@@ -3,12 +3,14 @@ import SwiftUI
 import UIKit
 
 /// Stabilizes the backing `UICollectionView` scroll anchor for `FeedbackListView` on iOS so in-place row height
-/// changes above the viewport and background updates while a conversation is pushed never yank scroll position.
+/// changes above the viewport, sections disappearing above the viewport, and background updates while a conversation
+/// is pushed never yank scroll position.
 struct FeedbackListScrollStabilizer: UIViewRepresentable {
     let contentRevision: Int
     let resetRevision: Int
     let isCovered: Bool
     let isScrolling: Bool
+    let sectionLayout: FeedbackListSectionLayout
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -27,10 +29,13 @@ struct FeedbackListScrollStabilizer: UIViewRepresentable {
     func updateUIView(_ uiView: ProbeView, context: Context) {
         context.coordinator.update(
             from: uiView,
-            contentRevision: contentRevision,
-            resetRevision: resetRevision,
-            isCovered: isCovered,
-            isScrolling: isScrolling
+            snapshot: .init(
+                contentRevision: contentRevision,
+                resetRevision: resetRevision,
+                isCovered: isCovered,
+                isScrolling: isScrolling,
+                sectionLayout: sectionLayout
+            )
         )
     }
 
@@ -54,9 +59,18 @@ struct FeedbackListScrollStabilizer: UIViewRepresentable {
 }
 
 extension FeedbackListScrollStabilizer {
+    struct UpdateSnapshot {
+        let contentRevision: Int
+        let resetRevision: Int
+        let isCovered: Bool
+        let isScrolling: Bool
+        let sectionLayout: FeedbackListSectionLayout
+    }
+
     @MainActor
     final class Coordinator {
         struct ScrollAnchor {
+            let threadID: String?
             let indexPath: IndexPath
             let viewportOffsetY: CGFloat
             var contentOffsetY: CGFloat
@@ -66,6 +80,7 @@ extension FeedbackListScrollStabilizer {
         private var offsetObservation: NSKeyValueObservation?
         private var idleAnchor: ScrollAnchor?
         private var pushedAnchor: ScrollAnchor?
+        private var sectionLayout = FeedbackListSectionLayout(hasTopHeader: false, sections: [])
         private var lastContentRevision = 0
         private var lastResetRevision = 0
         private var wasCovered = false
@@ -89,18 +104,17 @@ extension FeedbackListScrollStabilizer {
             }
         }
 
-        func update(
-            from probe: UIView,
-            contentRevision: Int,
-            resetRevision: Int,
-            isCovered: Bool,
-            isScrolling: Bool
-        ) {
+        func update(from probe: UIView, snapshot: UpdateSnapshot) {
             attach(from: probe)
-            handleReset(resetRevision)
-            handleScrollState(isScrolling: isScrolling, isCovered: isCovered)
-            handleCoverChange(isCovered: isCovered)
-            handleContentRefresh(contentRevision: contentRevision, isCovered: isCovered, isScrolling: isScrolling)
+            sectionLayout = snapshot.sectionLayout
+            handleReset(snapshot.resetRevision)
+            handleScrollState(isScrolling: snapshot.isScrolling, isCovered: snapshot.isCovered)
+            handleCoverChange(isCovered: snapshot.isCovered)
+            handleContentRefresh(
+                contentRevision: snapshot.contentRevision,
+                isCovered: snapshot.isCovered,
+                isScrolling: snapshot.isScrolling
+            )
         }
 
         private func handleReset(_ resetRevision: Int) {
@@ -184,12 +198,13 @@ extension FeedbackListScrollStabilizer {
         private func applyStabilization(to anchor: ScrollAnchor, restoreOffsetFirst: Bool) {
             guard let list = collectionView, canStabilize(list) else { return }
             let bounds = validOffsetRange(in: list)
-            let itemValid = isValid(anchor.indexPath, in: list)
+            guard let targetPath = resolvedIndexPath(for: anchor, in: list) else { return }
+            let itemValid = isValid(targetPath, in: list)
 
-            if restoreOffsetFirst, !itemValid || list.cellForItem(at: anchor.indexPath) == nil {
+            if restoreOffsetFirst, !itemValid || list.cellForItem(at: targetPath) == nil {
                 restoreOffset(anchor.contentOffsetY, clampedTo: bounds, in: list, relayout: itemValid)
             }
-            guard itemValid, let frame = itemFrame(at: anchor.indexPath, in: list) else { return }
+            guard itemValid, let frame = itemFrame(at: targetPath, in: list) else { return }
 
             let visibleTopY = list.contentOffset.y + list.adjustedContentInset.top
             let drift = (frame.minY - visibleTopY) - anchor.viewportOffsetY
@@ -199,10 +214,26 @@ extension FeedbackListScrollStabilizer {
             guard abs(targetY - list.contentOffset.y) > 0.5 else { return }
             setOffsetY(targetY, in: list)
             idleAnchor = ScrollAnchor(
-                indexPath: anchor.indexPath,
+                threadID: anchor.threadID,
+                indexPath: targetPath,
                 viewportOffsetY: anchor.viewportOffsetY,
                 contentOffsetY: targetY
             )
+        }
+
+        private func resolvedIndexPath(for anchor: ScrollAnchor, in list: UICollectionView) -> IndexPath? {
+            if let threadID = anchor.threadID {
+                let counts = sectionItemCounts(in: list)
+                guard let location = sectionLayout.location(forThreadID: threadID, sectionItemCounts: counts) else {
+                    return nil
+                }
+                return IndexPath(item: location.item, section: location.section)
+            }
+            return anchor.indexPath
+        }
+
+        private func sectionItemCounts(in list: UICollectionView) -> [Int] {
+            (0..<list.numberOfSections).map { list.numberOfItems(inSection: $0) }
         }
 
         private func canStabilize(_ list: UICollectionView) -> Bool {
@@ -264,9 +295,20 @@ extension FeedbackListScrollStabilizer {
             }
             guard !candidates.isEmpty else { return nil }
 
-            // Prefer the first visible feedback thread row (section >= 1) over the top header section when available.
-            let chosen = candidates.first(where: { $0.0.section >= 1 }) ?? candidates[0]
+            let counts = sectionItemCounts(in: collectionView)
+            // Prefer the first visible thread row (identified by stable thread ID) so section removals above the
+            // viewport still resolve back to the exact same row.
+            let chosenWithID = candidates.first { candidate in
+                sectionLayout.threadID(atSection: candidate.0.section, item: candidate.0.item, sectionItemCounts: counts) != nil
+            }
+            let chosen = chosenWithID ?? candidates.first(where: { $0.0.section >= 1 }) ?? candidates[0]
+            let threadID = sectionLayout.threadID(
+                atSection: chosen.0.section,
+                item: chosen.0.item,
+                sectionItemCounts: counts
+            )
             return ScrollAnchor(
+                threadID: threadID,
                 indexPath: chosen.0,
                 viewportOffsetY: chosen.1.minY - visibleTopY,
                 contentOffsetY: collectionView.contentOffset.y

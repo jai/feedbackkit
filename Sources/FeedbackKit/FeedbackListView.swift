@@ -110,8 +110,11 @@ struct FeedbackListView: View {
                     onLeaveScreen()
                 }
             }
-            .onChange(of: isConversationPushed, initial: true) { _, pushed in
+            .onChange(of: isConversationPushed, initial: true) { wasPushed, pushed in
                 model.isConversationPushed = pushed
+                if wasPushed, !pushed {
+                    Task { await model.refresh() }
+                }
             }
             .animation(ChatMotion.fold, value: model.archived)
             .animation(ChatMotion.fold, value: model.statusFilter)
@@ -260,7 +263,8 @@ extension FeedbackListView {
                 contentRevision: model.listContentRevision,
                 resetRevision: model.listOrderResetRevision,
                 isCovered: isConversationPushed,
-                isScrolling: isScrolling
+                isScrolling: isScrolling,
+                sectionLayout: listSectionLayout
             )
         )
         #else

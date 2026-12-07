@@ -162,7 +162,7 @@ extension FeedbackRequestsModel {
                 pinCurrentPresentation()
             }
             list = read
-            listPresentation.resetIfUnmatched(in: feedbackThreads)
+            listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
             hasReadList = true
             listError = nil
             if isNew {
@@ -209,6 +209,7 @@ extension FeedbackRequestsModel {
             pinCurrentPresentation()
         }
         list.threads[index] = changed
+        listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
         listContentRevision += 1
         keepList()
         return true

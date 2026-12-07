@@ -23,10 +23,14 @@ extension FeedbackRequestsModel {
         Self.groupsExcluding(Set(needsYouFeedbackThreads.map(\.id)), from: groupedFeedbackThreads)
     }
 
-    /// Displayed threads inside the highlighted "Needs you" top section, pinned steady across background refreshes while
-    /// live statuses and metadata continue updating in place.
+    /// Displayed threads inside the highlighted "Needs you" top section: pinned steady while still needing the user,
+    /// and removed immediately as soon as a row stops needing the user or leaves active filters/search.
     var displayedNeedsYouThreads: [FeedbackThread] {
-        listPresentation.displayedNeedsYou(canonical: needsYouFeedbackThreads, allAvailable: feedbackThreads)
+        listPresentation.displayedNeedsYou(
+            canonical: needsYouFeedbackThreads,
+            allAvailable: feedbackThreads,
+            isEligible: pinnedThreadSurvivesInList
+        )
     }
 
     /// Displayed flat feedback threads below the "Needs you" top section, guaranteed disjoint from

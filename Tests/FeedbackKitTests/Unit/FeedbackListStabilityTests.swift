@@ -87,9 +87,12 @@ struct FeedbackListStabilityTests {
         #expect(FeedbackStatus(agent: rows[2].agent, shipped: rows[2].shipped) == .released(commit(released: true).release!))
         #expect(!model.hasPendingListOrderChanges)
 
-        // Crossing into/out of "Needs you" keeps current sections pinned until user applies, while badges update live.
+        // When fb_2 stops needing the user (Merged), it leaves "Needs you" immediately for its sorted place in the
+        // remaining list; fb_1 becoming "Needs you" stays pinned in place until the user applies pending order.
         await model.refresh()
-        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
+        #expect(model.displayedNeedsYouThreads.isEmpty)
+        #expect(!model.showsNeedsYouSection)
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1", "fb_2", "fb_3"])
         #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[0].agent, shipped: model.displayedFeedbackThreads[0].shipped) == .needsYou)
         #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[1].agent, shipped: model.displayedFeedbackThreads[1].shipped) == .onMain)
         #expect(model.hasPendingListOrderChanges)
@@ -277,18 +280,23 @@ struct FeedbackListStabilityTests {
         model.list = FeedbackList(threads: [first, second], builderOnline: true)
         model.statusFilter = .needsYou
 
-        // Answering fb_1 updates its status in place without removing it from the pinned Needs you view mid-navigation.
+        // Answering fb_1 clears asks so it leaves the Needs you section and Needs you filter immediately.
         model.change("fb_1") { $0.answered() }
-        #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
-        #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[0].agent, shipped: nil) == .queued)
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
+        #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_2"])
+        #expect(model.displayedRemainingFeedbackThreads.isEmpty)
         #expect(model.count(for: .needsYou) == 1)
+
+        // Switching to All shows fb_1 at its sorted place in the remaining list with its Queued badge.
+        model.statusFilter = .all
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1"])
+        #expect(FeedbackStatus(agent: model.displayedRemainingFeedbackThreads[0].agent, shipped: nil) == .queued)
 
         // Explicitly archiving removes that row cleanly; unarchiving restores canonical order.
         model.archive("fb_1")
         #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_2"])
         model.unarchive("fb_1")
-        #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_2"])
-        model.statusFilter = .all
         #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
     }
 }

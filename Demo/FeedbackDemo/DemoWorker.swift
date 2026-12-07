@@ -13,13 +13,39 @@ actor DemoWorker: FeedbackConnection {
     /// How long each of the agent's steps takes.
     private let step: Duration
 
-    init(role: DemoRole, step: Duration = .seconds(1.2)) {
+    init(role: DemoRole, step: Duration? = nil) {
+        let args = ProcessInfo.processInfo.arguments
         let samples = role.samples()
         script = role.script
-        list = samples.list
-        chats = Dictionary(uniqueKeysWithValues: samples.list.threads.map { ($0.id, samples.chat($0.id)) })
+        var threads = samples.list.threads
+        var seededChats = Dictionary(uniqueKeysWithValues: samples.list.threads.map { ($0.id, samples.chat($0.id)) })
+        if role == .owner, args.contains("-DemoExtraNeedsYou") {
+            let extra = FeedbackThread(
+                id: "demo-export-date-format",
+                title: "Confirm export date format",
+                createdAt: Date.now.addingTimeInterval(-60).ISO8601Format(),
+                agent: FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true),
+                initialMessage: "Should exported filenames use ISO-8601 dates or locale dates?",
+                area: "Settings"
+            )
+            threads.insert(extra, at: 0)
+            seededChats[extra.id] = FeedbackChat(
+                id: extra.id,
+                messages: [
+                    .init(id: "m1", role: "you", text: "Export notes with dates in the filename"),
+                    .init(id: "m2", role: "agent", text: "Should exported filenames use ISO-8601 dates or locale dates?"),
+                ],
+                isWorking: false,
+                activity: nil,
+                problem: nil,
+                costCents: 18,
+                builderOnline: true
+            )
+        }
+        list = FeedbackList(threads: threads, builderOnline: samples.list.builderOnline, notice: samples.list.notice)
+        chats = seededChats
         number = role == .everyone ? 213 : 58
-        self.step = step
+        self.step = step ?? (args.contains("-DemoSlowBuild") ? .seconds(5) : .seconds(1.2))
     }
 
     func read<Answer: Decodable & Sendable>(_ path: String, as type: Answer.Type) async throws -> Answer {
@@ -57,13 +83,15 @@ actor DemoWorker: FeedbackConnection {
             chat.delivery[sent] = script.isIssue ? .delivered : .pending
             chat.activity = script.isIssue ? script.steps.first : "Waiting for the builder Mac"
         }
-        if message.hasPreferenceUpdate, let idx = list.threads.firstIndex(where: { $0.id == id }) {
+        if let idx = list.threads.firstIndex(where: { $0.id == id }) {
             let old = list.threads[idx]
             list.threads[idx] = FeedbackThread(
                 id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
-                agent: old.agent, shipped: old.shipped, ended: old.ended,
+                agent: script.isIssue ? old.agent : FeedbackThreadAgent(state: .working, activity: nil, isQueued: true),
+                shipped: old.shipped, ended: old.ended,
                 initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area,
-                preferredAgent: message.preferredAgent, preferredModel: message.preferredModel
+                preferredAgent: message.hasPreferenceUpdate ? message.preferredAgent : old.preferredAgent,
+                preferredModel: message.hasPreferenceUpdate ? message.preferredModel : old.preferredModel
             )
         }
         let answered = chats[id]
@@ -107,9 +135,10 @@ actor DemoWorker: FeedbackConnection {
     /// The runner claims the message, delivers it, and the agent works through its steps, then answers.
     private func work(on id: String, message: String, isFirst: Bool) async {
         if !script.isIssue {
-            try? await Task.sleep(for: step * 0.6)
+            let handoff = min(step * 0.6, .milliseconds(500))
+            try? await Task.sleep(for: handoff)
             update(id) { $0.delivery[message] = .delivering }
-            try? await Task.sleep(for: step * 0.6)
+            try? await Task.sleep(for: handoff)
             update(id) { $0.delivery[message] = .delivered }
         }
         // `-DemoHostedChat`: a runner that takes minutes to answer, so a UI test meets the chat before it does.
@@ -118,6 +147,9 @@ actor DemoWorker: FeedbackConnection {
         }
         for activity in script.steps {
             update(id) { $0.activity = activity }
+            if !script.isIssue {
+                updateThreadAgent(id, to: FeedbackThreadAgent(state: .working, activity: activity))
+            }
             try? await Task.sleep(for: step)
         }
         let answer = (isFirst ? script.answer : script.followUp).replacing("{n}", with: "\(number)")
@@ -132,15 +164,20 @@ actor DemoWorker: FeedbackConnection {
                 chat.costCents = (chat.costCents ?? 0) + Int.random(in: 20...60)
             }
         }
-        if !script.isIssue, let idx = list.threads.firstIndex(where: { $0.id == id }) {
-            let old = list.threads[idx]
-            list.threads[idx] = FeedbackThread(
-                id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
-                agent: FeedbackThreadAgent(state: .needsYou), shipped: old.shipped, ended: old.ended,
-                initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area,
-                preferredAgent: old.preferredAgent, preferredModel: old.preferredModel
-            )
+        if !script.isIssue {
+            updateThreadAgent(id, to: FeedbackThreadAgent(state: .needsYou))
         }
+    }
+
+    private func updateThreadAgent(_ id: String, to agent: FeedbackThreadAgent) {
+        guard let idx = list.threads.firstIndex(where: { $0.id == id }) else { return }
+        let old = list.threads[idx]
+        list.threads[idx] = FeedbackThread(
+            id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
+            agent: agent, shipped: old.shipped, ended: old.ended,
+            initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area,
+            preferredAgent: old.preferredAgent, preferredModel: old.preferredModel
+        )
     }
 
     private func chat(_ id: String) throws -> FeedbackChat {
