@@ -19,6 +19,8 @@ struct FeedbackListView: View {
     /// True while a conversation is pushed above this list in a `NavigationStack`, so background refreshes keep row
     /// order and scroll position anchored for pop-back.
     var isConversationPushed = false
+    /// True when hosted inside a parent split view's content column rather than FeedbackKit's own sidebar column.
+    var isEmbeddedColumn = false
     /// Non-nil when FeedbackKit attaches its built-in `.searchable` field.
     var searchText: Binding<String>? = nil
     /// Non-nil on iOS when FeedbackKit tracks search presentation so leaving the screen dismisses focus cleanly.
@@ -83,7 +85,12 @@ struct FeedbackListView: View {
         // Do not animate the List container on background `model.list` mutations: implicit spring transactions over
         // UICollectionView trigger animated cell re-measurements that shift scroll position mid-read.
         listContent
-            .modifier(FeedbackSearchModifier(text: searchText, isPresented: searchPresented, isStacked: isStacked))
+            .modifier(FeedbackSearchModifier(
+                text: searchText,
+                isPresented: searchPresented,
+                isStacked: isStacked,
+                isEmbeddedColumn: isEmbeddedColumn
+            ))
             .overlay(alignment: .top) {
                 pendingOrderPill
                     .animation(ChatMotion.fold, value: model.hasPendingListOrderChanges)

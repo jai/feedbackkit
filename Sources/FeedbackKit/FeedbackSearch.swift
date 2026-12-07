@@ -138,6 +138,7 @@ struct FeedbackSearchModifier: ViewModifier {
     let text: Binding<String>?
     let isPresented: Binding<Bool>?
     let isStacked: Bool
+    var isEmbeddedColumn = false
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -160,7 +161,7 @@ struct FeedbackSearchModifier: ViewModifier {
             #else
             content.searchable(
                 text: text,
-                placement: .sidebar,
+                placement: isEmbeddedColumn ? .automatic : .sidebar,
                 prompt: "Search feedback"
             )
             #endif

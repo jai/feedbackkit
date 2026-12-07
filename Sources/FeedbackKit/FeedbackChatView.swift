@@ -17,6 +17,8 @@ struct FeedbackChatView: View {
     var defersInitialFocus = false
     /// Incremented by the host split view once an overlay sidebar finishes dismissing so a new composer takes focus.
     var focusTrigger = 0
+    /// Whether this conversation pane renders the builder-offline banner when the list indicates the builder is offline.
+    var showsOfflineBanner = true
     @FocusState private var isWriting: Bool
 
     private var box: String { route.box }
@@ -142,7 +144,8 @@ struct FeedbackChatView: View {
                 if let shipped = chat?.shipped {
                     FeedbackShippedSection(shipped: shipped)
                 }
-                if chat?.builderOnline == false || (isNew && model.hasReadList && !model.list.builderOnline) {
+                if showsOfflineBanner,
+                   chat?.builderOnline == false || (isNew && model.hasReadList && !model.list.builderOnline) {
                     BuilderNote()
                         .padding(.horizontal, ChatSpace.lg)
                 }

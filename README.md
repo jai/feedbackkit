@@ -76,6 +76,9 @@ FeedbackRequestsView(model: feedback)   // the list and New; a chat pushed on iP
   so two search fields never appear:
   - `FeedbackRequestsView(model: feedback).search(.disabled)`
   - `FeedbackRequestsView(model: feedback).search(.external($hostQuery))`
+- Hosts with an outer sidebar (such as a three-column macOS or iPadOS `NavigationSplitView`) can embed
+  `FeedbackListColumn(model: feedback, selection: $selection)` in their content column and
+  `FeedbackDetailColumn(model: feedback, selection: selection)` in their detail column to avoid nested sidebars.
 
 ### 🔔 A badge for chats that need you
 
