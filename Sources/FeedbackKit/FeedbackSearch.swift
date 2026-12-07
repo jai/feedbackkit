@@ -5,7 +5,8 @@ import SwiftUI
 /// inside their own navigation or split-view layouts never display duplicate search fields.
 public enum FeedbackSearchMode {
     /// Presents FeedbackKit's built-in `.searchable` field scoped to the Feedback list using platform-native placement
-    /// (`.navigationBarDrawer(displayMode: .always)` in stacked iOS navigation, `.sidebar` in split view).
+    /// (`.navigationBarDrawer(displayMode: .always)` in stacked iOS navigation, `.sidebar` in iPadOS split view, and
+    /// `.automatic` on macOS so nested host sidebars never overlap).
     case automatic
     /// Disables FeedbackKit's built-in search field while still allowing programmatic filtering via
     /// `FeedbackRequestsModel.searchQuery`.
@@ -161,7 +162,7 @@ struct FeedbackSearchModifier: ViewModifier {
             #else
             content.searchable(
                 text: text,
-                placement: isEmbeddedColumn ? .automatic : .sidebar,
+                placement: .automatic,
                 prompt: "Search feedback"
             )
             #endif

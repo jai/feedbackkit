@@ -90,7 +90,7 @@ final class FeedbackSearchUITests: XCTestCase {
         XCTAssertTrue(syncRow.waitForExistence(timeout: 5))
 
         searchField.tap()
-        searchField.typeText("dark mode")
+        searchField.typeText("dark mode\n")
         XCTAssertTrue(darkRow.waitForExistence(timeout: 5))
         XCTAssertTrue(syncRow.waitForNonExistence(timeout: 5))
 

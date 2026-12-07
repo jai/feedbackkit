@@ -151,35 +151,33 @@ public struct FeedbackRequestsView: View {
             FeedbackListView(
                 model: model, selected: nil, isStacked: true, isConversationPushed: !path.isEmpty,
                 searchText: builtInSearchBinding, searchPresented: builtInSearchPresented,
-                clearSearch: clearSearchFromUserAction, customLabel: rowLabel, actions: rowActions
-            ) { route in
-                path.append(route)
-            }
-            .inlineNavigationTitle()
-            .featureTitle("Feedback")
-            .toolbar {
-                #if os(iOS)
-                if let more {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: more.back) {
-                            Image(systemName: theme.symbols.back)
+                clearSearch: clearSearchFromUserAction, onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
+            ) { path.append($0) }
+                .inlineNavigationTitle()
+                .featureTitle("Feedback")
+                .toolbar {
+                    #if os(iOS)
+                    if let more {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(action: more.back) {
+                                Image(systemName: theme.symbols.back)
+                            }
+                            .accessibilityLabel("More")
+                            .accessibilityIdentifier("feedback-back-to-more")
                         }
-                        .accessibilityLabel("More")
-                        .accessibilityIdentifier("feedback-back-to-more")
+                    }
+                    #endif
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("New feedback", systemImage: theme.symbols.compose) {
+                            newRoute = model.compose(reusing: newRoute)
+                            path = [newRoute]
+                        }
+                        .accessibilityIdentifier("feedback-new")
                     }
                 }
-                #endif
-                ToolbarItem(placement: .primaryAction) {
-                    Button("New feedback", systemImage: theme.symbols.compose) {
-                        newRoute = model.compose(reusing: newRoute)
-                        path = [newRoute]
-                    }
-                    .accessibilityIdentifier("feedback-new")
+                .navigationDestination(for: FeedbackRoute.self) { route in
+                    FeedbackChatView(model: model, route: route, conversation: conversation, identifiers: liveIdentifiers)
                 }
-            }
-            .navigationDestination(for: FeedbackRoute.self) { route in
-                FeedbackChatView(model: model, route: route, conversation: conversation, identifiers: liveIdentifiers)
-            }
         }
     }
 
@@ -188,30 +186,28 @@ public struct FeedbackRequestsView: View {
             FeedbackListView(
                 model: model, selected: selection, routeSelection: splitSelection, isStacked: false,
                 searchText: builtInSearchBinding, searchPresented: builtInSearchPresented,
-                clearSearch: clearSearchFromUserAction, customLabel: rowLabel, actions: rowActions
-            ) { route in
-                openInSplit(route, animation: ChatMotion.swap)
-            }
-            .environment(\.feedbackCardHorizontalInset, ChatSpace.md)
-            // The app's readable width is the window's; this column is narrower than it.
-            .contentMargins(.horizontal, 0, for: .scrollContent)
-            // Match standard iPadOS/macOS conversation-list split proportions so titles and previews breathe on iPad
-            // portrait/landscape and the Mac never collapses the list or overflows its toolbar item.
-            .navigationSplitViewColumnWidth(
-                min: FeedbackSplitMetrics.currentPlatformSidebar.min,
-                ideal: FeedbackSplitMetrics.currentPlatformSidebar.ideal,
-                max: FeedbackSplitMetrics.currentPlatformSidebar.max
-            )
-            .navigationTitle("Feedback")
-            .sidebarSurface()
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("New feedback", systemImage: theme.symbols.compose) {
-                        openInSplit(model.compose(reusing: selection), animation: ChatMotion.fold)
+                clearSearch: clearSearchFromUserAction, onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
+            ) { openInSplit($0, animation: ChatMotion.swap) }
+                .environment(\.feedbackCardHorizontalInset, ChatSpace.md)
+                // The app's readable width is the window's; this column is narrower than it.
+                .contentMargins(.horizontal, 0, for: .scrollContent)
+                // Match standard iPadOS/macOS conversation-list split proportions so titles and previews breathe on iPad
+                // portrait/landscape and the Mac never collapses the list or overflows its toolbar item.
+                .navigationSplitViewColumnWidth(
+                    min: FeedbackSplitMetrics.currentPlatformSidebar.min,
+                    ideal: FeedbackSplitMetrics.currentPlatformSidebar.ideal,
+                    max: FeedbackSplitMetrics.currentPlatformSidebar.max
+                )
+                .navigationTitle("Feedback")
+                .sidebarSurface()
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("New feedback", systemImage: theme.symbols.compose) {
+                            openInSplit(model.compose(reusing: selection), animation: ChatMotion.fold)
+                        }
+                        .accessibilityIdentifier("feedback-new")
                     }
-                    .accessibilityIdentifier("feedback-new")
                 }
-            }
         } detail: {
             NavigationStack {
                 ZStack {

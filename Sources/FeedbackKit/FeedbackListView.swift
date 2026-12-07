@@ -27,6 +27,8 @@ struct FeedbackListView: View {
     var searchPresented: Binding<Bool>? = nil
     /// Clears the active search query (local, external host binding, and model state).
     var clearSearch: () -> Void = {}
+    /// Clears FeedbackKit-scoped search state when leaving the Feedback screen (without mutating host bindings).
+    var onLeaveScreen: () -> Void = {}
     let customLabel: ((FeedbackThread) -> AnyView?)?
     let actions: (FeedbackThread) -> ChatThreadActions
     let open: (FeedbackRoute) -> Void
@@ -104,6 +106,9 @@ struct FeedbackListView: View {
             .onDisappear {
                 model.isListScrolledDown = false
                 model.isListScrolling = false
+                if !isConversationPushed {
+                    onLeaveScreen()
+                }
             }
             .onChange(of: isConversationPushed, initial: true) { _, pushed in
                 model.isConversationPushed = pushed

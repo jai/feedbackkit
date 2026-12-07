@@ -49,17 +49,17 @@ jobs:
           grep -q "^ready " "$RUNNER_TEMP/feedback-host.log"
       - name: Run native UI tests
         # Screenshots stay in XCTest attachments, inside the result bundle.
+        run: make test-ui-kit PLATFORM="$PLATFORM" SIMULATOR="${SIMULATOR:-}"
+      - name: Export synthetic screenshots from xcresult
+        if: inputs.upload_screenshots == true
         run: |
-          if [ "${{ inputs.upload_screenshots }}" = "true" ]; then
-            mkdir -p "${RUNNER_TEMP}/screenshots"
-            export TEST_RUNNER_FEEDBACKDEMO_SCREENSHOTS="${RUNNER_TEMP}/screenshots"
-          fi
-          make test-ui-kit PLATFORM="$PLATFORM" SIMULATOR="${SIMULATOR:-}"
+          mkdir -p "${RUNNER_TEMP}/screenshots"
+          xcrun xcresulttool export attachments --path "tmp/ui-${PLATFORM}.xcresult" --output-path "${RUNNER_TEMP}/screenshots"
       - uses: actions/upload-artifact@v4
         if: inputs.upload_screenshots == true
         with:
           name: feedback-ui-screenshots-${{ matrix.platform }}
-          path: ${{ runner.temp }}/screenshots/*.png
+          path: ${{ runner.temp }}/screenshots
           retention-days: 1
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
