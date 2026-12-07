@@ -121,14 +121,18 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         let target = row(title)
         XCTAssertTrue(app.buttons["feedback-filter-all"].firstMatch.waitForExistence(timeout: 10))
 
+        let areaBar = app.descendants(matching: .any)["feedback-area-filter-bar"].firstMatch
+        let headerBottom = areaBar.exists ? areaBar.frame.maxY : screen.height * 0.38
+        let topClearance = max(screen.height * 0.42, headerBottom + 20)
+
         for _ in 0..<8 {
-            if target.exists, target.frame.minY > screen.height * 0.30, target.frame.maxY < screen.height * 0.78 {
+            if target.exists, target.isHittable, target.frame.minY > topClearance, target.frame.maxY < screen.height * 0.80 {
                 break
             }
-            if target.exists, target.frame.minY <= screen.height * 0.30 {
-                dragList(fromY: 0.42, toY: 0.65)
+            if target.exists, target.frame.minY <= topClearance {
+                dragList(fromY: 0.48, toY: 0.70)
             } else {
-                dragList(fromY: 0.72, toY: 0.38)
+                dragList(fromY: 0.76, toY: 0.44)
             }
         }
         XCTAssertTrue(target.waitForExistence(timeout: 5), "expected anchor row '\(title)' to be visible mid-list")
