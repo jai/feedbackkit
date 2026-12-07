@@ -78,7 +78,8 @@ final class FeedbackMacFirstLoadUITests: XCTestCase {
     }
 
     private func row(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(identifier: "feedback-thread")
+        // Working rows with an inline ProgressView surface as ActivityIndicator in macOS Accessibility.
+        app.descendants(matching: .any).matching(identifier: "feedback-thread")
             .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
     }
 }
