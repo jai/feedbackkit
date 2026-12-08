@@ -8,19 +8,32 @@ public struct FeedbackKeep: Sendable {
     let load: @Sendable () -> Data?
     let save: @Sendable (Data) -> Void
     let remove: @Sendable () -> Void
+    let scopeName: String?
 
     /// Keeps to something else than a file: a test's own memory.
     public init(
         load: @escaping @Sendable () -> Data?, save: @escaping @Sendable (Data) -> Void,
         remove: @escaping @Sendable () -> Void = {}
     ) {
+        self.init(load: load, save: save, remove: remove, scopeName: nil)
+    }
+
+    init(
+        load: @escaping @Sendable () -> Data?, save: @escaping @Sendable (Data) -> Void,
+        remove: @escaping @Sendable () -> Void = {}, scopeName: String?
+    ) {
         self.load = load
         self.save = save
         self.remove = remove
+        self.scopeName = scopeName
     }
 
     /// Keeps to one file, made with its folder at the first save.
     public init(file: URL) {
+        self.init(file: file, scopeName: nil)
+    }
+
+    init(file: URL, scopeName: String?) {
         self.init(
             load: { try? Data(contentsOf: file) },
             save: { data in
@@ -32,7 +45,8 @@ public struct FeedbackKeep: Sendable {
                 try? data.write(to: file, options: .atomic)
                 #endif
             },
-            remove: { try? FileManager.default.removeItem(at: file) }
+            remove: { try? FileManager.default.removeItem(at: file) },
+            scopeName: scopeName
         )
     }
 
@@ -49,7 +63,7 @@ public struct FeedbackKeep: Sendable {
         #endif
         folder.append(path: "FeedbackKit", directoryHint: .isDirectory)
         folder.append(path: name, directoryHint: .isDirectory)
-        return FeedbackKeep(file: folder.appending(path: "list.json"))
+        return FeedbackKeep(file: folder.appending(path: "list.json"), scopeName: name)
     }
 
     /// What is kept goes: an account signed out.

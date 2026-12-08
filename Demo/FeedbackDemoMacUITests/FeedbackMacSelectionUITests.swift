@@ -1,6 +1,73 @@
 import XCTest
 
+@MainActor
 final class FeedbackMacSelectionUITests: XCTestCase {
+    func testDefaultSidebarVisibilityAutoSelectsTopNeedsYouAndRestoresAcrossRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()", "-DemoResetSavedSelection",
+        ]
+        app.launch()
+
+        // Regular width opens with sidebar visible and top "Needs you" chat auto-selected (never blank detail).
+        let newButton = app.buttons["feedback-new"].firstMatch
+        XCTAssertTrue(newButton.waitForExistence(timeout: 10), "Sidebar New feedback button must be visible on launch")
+        XCTAssertTrue(
+            app.staticTexts.matching(
+                NSPredicate(format: "label CONTAINS %@", "Should the digest group notes by folder or by date?")
+            ).firstMatch.waitForExistence(timeout: 10),
+            "Regular width must auto-select the top Needs you conversation on fresh launch"
+        )
+        XCTAssertFalse(
+            app.staticTexts["No feedback open"].exists,
+            "Detail pane must not show the empty placeholder when conversations exist"
+        )
+
+        // Pick a different conversation so it persists, then relaunch without resetting and verify restoration.
+        let shippedRow = app.buttons.matching(identifier: "feedback-thread")
+            .matching(NSPredicate(format: "label CONTAINS %@", "Settings should follow dark mode")).firstMatch
+        XCTAssertTrue(shippedRow.waitForExistence(timeout: 5))
+        shippedRow.click()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["feedback-shipped-header"].firstMatch.waitForExistence(timeout: 5),
+            "Selecting a conversation opens it in the detail column"
+        )
+
+        app.terminate()
+        let relaunched = XCUIApplication()
+        relaunched.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
+        relaunched.launch()
+
+        XCTAssertTrue(relaunched.buttons["feedback-new"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(
+            relaunched.descendants(matching: .any)["feedback-shipped-header"].firstMatch.waitForExistence(timeout: 10),
+            "Relaunching must restore the last selected conversation"
+        )
+        XCTAssertFalse(relaunched.staticTexts["No feedback open"].exists)
+    }
+
+    func testEmptyListShowsEmptyStateWithVisibleSidebar() {
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()",
+            "-DemoResetSavedSelection", "-DemoDelayedFirstLoad", "-DemoDelayedEmptyList",
+        ]
+        app.launch()
+
+        let sidebarItem = app.descendants(matching: .any)["demo-sidebar-feedback"].firstMatch
+        XCTAssertTrue(sidebarItem.waitForExistence(timeout: 10))
+        sidebarItem.click()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any)["feedback-empty"].firstMatch.waitForExistence(timeout: 8),
+            "Sidebar must remain visible and show empty list copy"
+        )
+        XCTAssertTrue(
+            app.staticTexts["No feedback open"].firstMatch.waitForExistence(timeout: 5),
+            "Empty list must show the empty detail state"
+        )
+    }
+
     func testNativeSelectionOpensTheDirectLiveConversation() {
         let app = XCUIApplication()
         app.launchArguments += ["-liveWorkerEnabled", "NO"]

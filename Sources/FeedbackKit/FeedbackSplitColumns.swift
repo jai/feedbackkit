@@ -69,10 +69,15 @@ public struct FeedbackListColumn: View {
     private var searchMode: FeedbackSearchMode = .automatic
     private var openRequest: FeedbackOpenRequest?
     private var showsComposeButton = true
+    @State private var selectionOrigin: FeedbackSelectionPolicy.SelectionOrigin = .none
     @State private var localSearchQuery = ""
     #if os(iOS)
     @State private var isSearchPresented = false
     #endif
+
+    private var currentResolvedThreadID: String? {
+        selection.flatMap { model.thread(for: $0.route) }
+    }
 
     public init(model: FeedbackRequestsModel, selection: Binding<FeedbackSelection?>) {
         self.model = model
@@ -135,9 +140,7 @@ public struct FeedbackListColumn: View {
             customLabel: rowLabel,
             actions: rowActions
         ) { route in
-            withAnimation(ChatMotion.swap) {
-                selection = FeedbackSelection(route: route)
-            }
+            applyColumnSelection(.userSelect(route), animation: ChatMotion.swap)
         }
         .environment(\.feedbackCardHorizontalInset, ChatSpace.md)
         .contentMargins(.horizontal, 0, for: .scrollContent)
@@ -146,9 +149,8 @@ public struct FeedbackListColumn: View {
             if showsComposeButton {
                 ToolbarItem(placement: .primaryAction) {
                     Button("New feedback", systemImage: theme.symbols.compose) {
-                        withAnimation(ChatMotion.fold) {
-                            selection = model.composeFeedback(reusing: selection)
-                        }
+                        let draft = model.composeFeedback(reusing: selection)
+                        applyColumnSelection(.userCompose(draft.route), animation: ChatMotion.fold)
                     }
                     .accessibilityIdentifier("feedback-new")
                 }
@@ -172,11 +174,16 @@ public struct FeedbackListColumn: View {
         .onDisappear { clearScopedSearch() }
         .onChange(of: openRequest, initial: true) { _, request in
             guard let request else { return }
-            let resolved = model.selection(for: request, keeping: selection)
-            withAnimation(ChatMotion.swap) {
-                selection = resolved
+            if let resolved = model.selection(for: request, keeping: selection) {
+                applyColumnSelection(.openRequest(resolved.route), animation: ChatMotion.swap)
             }
             Task { await model.refresh() }
+        }
+        .onChange(of: model.selectionListSnapshot, initial: true) { _, snapshot in
+            applyColumnSelection(.reconcile, snapshot: snapshot)
+        }
+        .onChange(of: currentResolvedThreadID) { _, _ in
+            applyColumnSelection(.reconcile)
         }
     }
 
@@ -184,11 +191,53 @@ public struct FeedbackListColumn: View {
         Binding(
             get: { selection?.route },
             set: { next in
-                withAnimation(ChatMotion.swap) {
-                    selection = next.map(FeedbackSelection.init(route:))
-                }
+                guard let next else { return }
+                applyColumnSelection(.userSelect(next), animation: ChatMotion.swap)
             }
         )
+    }
+
+    private func applyColumnSelection(
+        _ action: FeedbackSelectionPolicy.Action,
+        snapshot: FeedbackSelectionPolicy.ListSnapshot? = nil,
+        animation: Animation? = nil
+    ) {
+        let currentRoute = selection?.route
+        let inferredOrigin: FeedbackSelectionPolicy.SelectionOrigin = if currentRoute == nil {
+            .none
+        } else if selectionOrigin == .none {
+            .user
+        } else {
+            selectionOrigin
+        }
+        let state = FeedbackSelectionPolicy.State(
+            selection: currentRoute,
+            origin: inferredOrigin,
+            columnVisibility: .all,
+            autoCollapsedOverlay: false
+        )
+        let context = FeedbackSelectionPolicy.Context(
+            sizeClass: .regular,
+            presentation: .beside,
+            savedID: model.savedSelectedChatID,
+            list: snapshot ?? model.selectionListSnapshot,
+            pinnedOpenChatID: openRequest?.chat,
+            resolvedCurrentThreadID: currentRoute.flatMap(model.thread(for:))
+        )
+        let output = FeedbackSelectionPolicy.reduce(state: state, context: context, action: action)
+        if let persistID = output.persistChatID {
+            model.persistSelectedChatID(persistID)
+        }
+        selectionOrigin = output.state.origin
+        let nextSelection = output.state.selection.map(FeedbackSelection.init(route:))
+        guard selection != nextSelection else { return }
+        if let animation {
+            withAnimation(animation) {
+                selection = nextSelection
+            }
+        } else {
+            selection = nextSelection
+        }
     }
 
     private var activeDrivenSearchQuery: String? {

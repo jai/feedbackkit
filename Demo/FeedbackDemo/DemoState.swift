@@ -21,8 +21,13 @@ final class DemoState {
         self.live = live
         // Each launch of the demo starts with no list kept from the one before: its UI tests count on what they see.
         FeedbackKeep.standard()?.clear()
+        let resetSavedSelection = ProcessInfo.processInfo.arguments.contains("-DemoResetSavedSelection")
         models = Dictionary(uniqueKeysWithValues: DemoRole.allCases.map { role in
-            (role, FeedbackRequestsModel(client: FeedbackClient(connection: DemoWorker(role: role))))
+            let model = FeedbackRequestsModel(client: FeedbackClient(connection: DemoWorker(role: role)))
+            if resetSavedSelection {
+                model.clearSavedSelection()
+            }
+            return (role, model)
         })
         liveModel = Self.model(for: live)
         let args = ProcessInfo.processInfo.arguments

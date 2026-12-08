@@ -93,6 +93,22 @@ final class SplitViewOverlayController {
         return split.displayMode == .oneOverSecondary || split.displayMode == .twoOverSecondary
     }
 
+    /// True when the backing split controller is currently collapsed to the detail pane only.
+    var isSidebarCollapsed: Bool {
+        guard let split = splitViewController else { return false }
+        return split.displayMode == .secondaryOnly
+    }
+
+    /// Reveals the primary sidebar column if UIKit started or settled in `.secondaryOnly` despite `.all` visibility.
+    func showSidebarIfNeeded(desired: FeedbackSelectionPolicy.ColumnVisibility) {
+        guard desired == .all, let split = splitViewController else {
+            return
+        }
+        if split.displayMode == .secondaryOnly {
+            split.show(.primary)
+        }
+    }
+
     /// Collapses an active overlay sidebar immediately and invokes `completion` once the dismissal transition ends.
     func dismissOverlayIfNeeded(completion: @escaping @MainActor () -> Void) {
         guard let split = splitViewController else {
@@ -131,20 +147,24 @@ final class SplitViewOverlayController {
 /// Zero-size background probe attached inside `NavigationSplitView`'s detail column to capture its `UISplitViewController`.
 struct SplitViewOverlayProbe: UIViewControllerRepresentable {
     let controller: SplitViewOverlayController
+    var onAttach: (@MainActor () -> Void)? = nil
 
     func makeUIViewController(context: Context) -> Probe {
-        Probe(controller: controller)
+        Probe(controller: controller, onAttach: onAttach)
     }
 
     func updateUIViewController(_ probe: Probe, context: Context) {
+        probe.onAttach = onAttach
         probe.attachIfNeeded()
     }
 
     final class Probe: UIViewController {
         private let controller: SplitViewOverlayController
+        var onAttach: (@MainActor () -> Void)?
 
-        init(controller: SplitViewOverlayController) {
+        init(controller: SplitViewOverlayController, onAttach: (@MainActor () -> Void)?) {
             self.controller = controller
+            self.onAttach = onAttach
             super.init(nibName: nil, bundle: nil)
         }
 
@@ -159,11 +179,15 @@ struct SplitViewOverlayProbe: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             attachIfNeeded()
+            let callback = onAttach
+            Task { @MainActor in callback?() }
         }
 
         func attachIfNeeded() {
             if let split = splitViewController, controller.splitViewController !== split {
                 controller.splitViewController = split
+                let callback = onAttach
+                Task { @MainActor in callback?() }
             }
         }
     }

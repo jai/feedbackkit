@@ -136,39 +136,36 @@ public final class FeedbackRequestsModel {
     var archived: Set<String>
     var expandedThreads: Set<String> = []
     @ObservationIgnored let defaults: UserDefaults?
+    @ObservationIgnored let selectionStore: FeedbackSelectionStore
     @ObservationIgnored private let build: String?
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let wait: @Sendable (Duration) async throws -> Void
     static let archivedKey = "FeedbackKit.archivedThreads"
 
-    public convenience init(client: FeedbackClient) {
-        self.init(client: client, keep: .standard())
-    }
+    public convenience init(client: FeedbackClient) { self.init(client: client, keep: .standard()) }
 
     /// `keep` is where the list waits for the next launch; nil keeps nothing. A host with more than one account gives
     /// each its own (`FeedbackKeep.standard(named:)`).
     public convenience init(client: FeedbackClient, keep: FeedbackKeep?) {
-        self.init(client: client, defaults: .standard,
-                  build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-                  keep: client.samples == nil ? keep : nil)
+        self.init(client: client, keep: keep, appKey: nil)
     }
 
     init(
         client: FeedbackClient, defaults: UserDefaults?, build: String? = nil, keep: FeedbackKeep? = nil,
+        appKey: String? = nil, keepScope: String? = nil, selectionStore: FeedbackSelectionStore? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.client = client
         self.defaults = defaults
+        self.selectionStore = selectionStore ?? .make(defaults: defaults, appKey: appKey, keepScope: keepScope ?? keep?.scopeName)
         self.build = build
         self.now = now
         self.wait = wait
         self.keep = keep
         archived = Set(defaults?.stringArray(forKey: Self.archivedKey) ?? [])
         // The requests it last had, on screen at once; `refresh` reads again behind them.
-        if let kept = keep?.list() {
-            list = kept
-        }
+        if let kept = keep?.list() { list = kept }
     }
 
     func draft(for box: String) -> String { drafts[box] ?? "" }

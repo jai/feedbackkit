@@ -12,7 +12,9 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
+        app.launchArguments += [
+            "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()", "-DemoResetSavedSelection",
+        ]
     }
 
     func testNewFeedbackDismissesOverlaySidebarOnPortraitSplit() throws {
@@ -22,11 +24,28 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         let screen = app.windows.firstMatch.frame
         let isOverlayWidth = screen.width - 375 < 440
 
-        // On initial entry with nothing selected, the Feedback list and New button are immediately available.
+        // On initial entry, the sidebar is visible and the top "Needs you" chat is auto-selected (never blank detail).
         let newButton = app.buttons["feedback-new"].firstMatch
         XCTAssertTrue(newButton.waitForExistence(timeout: 10), "New feedback button should be visible on entry")
         XCTAssertTrue(newButton.isHittable, "New feedback button should be hittable on entry")
+        XCTAssertFalse(
+            app.staticTexts["No feedback open"].exists,
+            "Detail pane should not show empty placeholder when chats exist"
+        )
         screenshot(isOverlayWidth ? "after-overlay-1-initial" : "after-beside-1-initial")
+
+        if isOverlayWidth {
+            // Tapping the already auto-selected top row in overlay mode must still dismiss the sidebar.
+            let topNeedsYou = row("Group daily digest notes cleanly")
+            XCTAssertTrue(topNeedsYou.waitForExistence(timeout: 5))
+            topNeedsYou.tap()
+            XCTAssertTrue(
+                waitForSidebarDismissed(newButton: newButton, timeout: 5),
+                "Overlay sidebar must dismiss when tapping the already-selected conversation"
+            )
+            openSidebar()
+            XCTAssertTrue(newButton.waitForExistence(timeout: 5) && newButton.isHittable)
+        }
 
         newButton.tap()
         let field = app.textViews["sessionReplyField"].firstMatch
@@ -75,6 +94,11 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         // Re-open sidebar and tap Coordinator (also an unsent chat before first message).
         openSidebar()
         let coordinatorRow = app.buttons["feedback-coordinator-row"].firstMatch
+        XCTAssertTrue(coordinatorRow.waitForExistence(timeout: 5))
+        let allChip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "All")).firstMatch
+        if allChip.exists, coordinatorRow.frame.minY < allChip.frame.maxY + 60 {
+            app.collectionViews.firstMatch.swipeDown()
+        }
         XCTAssertTrue(coordinatorRow.waitForExistence(timeout: 5) && coordinatorRow.isHittable)
         coordinatorRow.tap()
         XCTAssertTrue(waitForSidebarDismissed(newButton: newButton, timeout: 5),
