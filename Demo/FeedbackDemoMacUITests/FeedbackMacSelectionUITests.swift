@@ -12,9 +12,11 @@ final class FeedbackMacSelectionUITests: XCTestCase {
         // Regular width opens with sidebar visible and top "Needs you" chat auto-selected (never blank detail).
         let newButton = app.buttons["feedback-new"].firstMatch
         XCTAssertTrue(newButton.waitForExistence(timeout: 10), "Sidebar New feedback button must be visible on launch")
+        // On macOS, StaticText exposes its body words in `value` rather than `label`.
+        let digestPrompt = "Should the digest group notes by folder or by date?"
         XCTAssertTrue(
             app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS %@", "Should the digest group notes by folder or by date?")
+                NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", digestPrompt, digestPrompt)
             ).firstMatch.waitForExistence(timeout: 10),
             "Regular width must auto-select the top Needs you conversation on fresh launch"
         )
