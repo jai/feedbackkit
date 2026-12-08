@@ -72,14 +72,15 @@ struct FeedbackListInitialLoadTests {
         #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_1"])
         #expect(!model.hasPendingListOrderChanges)
 
-        // Subsequent live refresh pins unrelated order and new threads behind the pill, while fb_1 (now idle)
-        // leaves the "Needs you" top section immediately and moves to its sorted place in remaining rows.
+        // Subsequent live refresh pins unrelated new threads behind the pill, while fb_1 (now idle) demotes out of
+        // Needs you and fb_2 (now asking) promotes into Needs you immediately.
         await model.refresh()
 
         #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
-        #expect(model.displayedNeedsYouThreads.isEmpty)
-        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1"])
         #expect(model.hasPendingListOrderChanges)
+        #expect(model.pendingNewThreadCount == 1)
     }
 
     @Test func stalePinnedPresentationWithUnmatchedIDsSyncsImmediatelyOnRefresh() async {

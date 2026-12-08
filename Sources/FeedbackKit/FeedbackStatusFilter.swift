@@ -29,7 +29,7 @@ public enum FeedbackStatusFilter: String, CaseIterable, Identifiable, Hashable, 
         case .all:
             return true
         case .needsYou:
-            return FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped) == .needsYou
+            return FeedbackListPartition.needsYou(thread)
         case .working:
             return FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped)?.isActiveWork == true
         case .shipped:

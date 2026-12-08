@@ -163,6 +163,11 @@ extension FeedbackRequestsModel {
             }
             list = read
             listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
+            listPresentation.syncPromotedNeedsYou(
+                needsYouFeedbackThreads,
+                canonicalFlat: filteredFeedbackThreads,
+                canonicalGroups: groupedFeedbackThreads
+            )
             hasReadList = true
             listError = nil
             if isNew {
@@ -210,15 +215,21 @@ extension FeedbackRequestsModel {
         }
         list.threads[index] = changed
         listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
+        listPresentation.syncPromotedNeedsYou(
+            needsYouFeedbackThreads,
+            canonicalFlat: filteredFeedbackThreads,
+            canonicalGroups: groupedFeedbackThreads
+        )
         listContentRevision += 1
         keepList()
         return true
     }
 
-    /// The sender's message reached the chat: a question of its agent's is no longer open, before the Worker's next
-    /// list says so. That list is read too, in case one read before the message was still on its way.
+    /// The sender's message reached the chat: any "Needs you" state ends immediately ahead of the Worker's next
+    /// list, demoting the row out of the top "Needs you" section at once. That list is read too, in case one read
+    /// before the message was still on its way.
     func answered(_ thread: String) {
-        if change(thread, { $0.needsAttention ? $0.answered() : nil }) {
+        if change(thread, { FeedbackListPartition.needsYou($0) ? $0.answered() : nil }) {
             readListSoon()
         }
     }

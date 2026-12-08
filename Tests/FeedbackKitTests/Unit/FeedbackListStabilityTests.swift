@@ -88,18 +88,14 @@ struct FeedbackListStabilityTests {
         #expect(!model.hasPendingListOrderChanges)
 
         // When fb_2 stops needing the user (Merged), it leaves "Needs you" immediately for its sorted place in the
-        // remaining list; fb_1 becoming "Needs you" stays pinned in place until the user applies pending order.
+        // remaining list, and fb_1 becoming "Needs you" promotes immediately into "Needs you" with pill/badge parity.
         await model.refresh()
-        #expect(model.displayedNeedsYouThreads.isEmpty)
-        #expect(!model.showsNeedsYouSection)
-        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1", "fb_2", "fb_3"])
-        #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[0].agent, shipped: model.displayedFeedbackThreads[0].shipped) == .needsYou)
-        #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[1].agent, shipped: model.displayedFeedbackThreads[1].shipped) == .onMain)
-        #expect(model.hasPendingListOrderChanges)
-
-        model.applyPendingListOrder()
+        #expect(model.showsNeedsYouSection)
+        #expect(model.count(for: .needsYou) == 1)
         #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_1"])
         #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_2", "fb_3"])
+        #expect(FeedbackStatus(agent: model.displayedNeedsYouThreads[0].agent, shipped: model.displayedNeedsYouThreads[0].shipped) == .needsYou)
+        #expect(FeedbackStatus(agent: model.displayedRemainingFeedbackThreads[0].agent, shipped: model.displayedRemainingFeedbackThreads[0].shipped) == .onMain)
         #expect(!model.hasPendingListOrderChanges)
     }
 
@@ -249,12 +245,14 @@ struct FeedbackListStabilityTests {
             threads: [
                 thread("fb_1", agent: .init(state: .working, activity: "Building"), area: "Sync"),
                 thread("fb_2", agent: .init(state: .idle), area: "Alerts"),
+                thread("fb_3", agent: .init(state: .idle), area: "Settings"),
             ],
             builderOnline: true
         )
         let refreshed = FeedbackList(
             threads: [
                 thread("fb_2", agent: .init(state: .needsYou, activity: nil, isQueued: false, asks: true), area: "Alerts"),
+                thread("fb_3", agent: .init(state: .working, activity: "Testing"), area: "Settings"),
                 thread("fb_1", agent: .init(state: .idle), area: "Sync"),
             ],
             builderOnline: true
@@ -267,9 +265,11 @@ struct FeedbackListStabilityTests {
 
         await model.refresh()
 
-        // Returning from the pushed conversation finds the exact same row order with updated live badges.
-        #expect(model.displayedFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
-        #expect(FeedbackStatus(agent: model.displayedFeedbackThreads[1].agent, shipped: nil) == .needsYou)
+        // Returning from the pushed conversation finds remaining rows pinned in their cached order with live badges,
+        // while fb_2 promotes immediately into Needs you.
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1", "fb_3"])
+        #expect(FeedbackStatus(agent: model.displayedNeedsYouThreads[0].agent, shipped: nil) == .needsYou)
         #expect(model.hasPendingListOrderChanges)
     }
 

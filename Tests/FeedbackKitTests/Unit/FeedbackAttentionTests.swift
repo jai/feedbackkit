@@ -93,9 +93,11 @@ struct FeedbackAttentionTests {
         #expect(model.list.threads.first?.agent?.isQueued == true)
     }
 
-    /// A reply to a chat with no open question changes no row and reads no list.
+    /// A reply to a chat that does not need the user (idle) changes no row and reads no list, whereas replying to a
+    /// non-asking "Needs you" chat demotes it out of Needs you immediately while keeping `needsAttentionCount` at 0.
     @Test func aReplyToAChatWithoutAQuestionReadsNoList() async {
-        let worker = FeedbackHTTP(list: Self.list(Self.row("sesn_1", Self.spokeLast)), chats: [Self.chat])
+        let idle = #"{"state": "idle", "activity": null}"#
+        let worker = FeedbackHTTP(list: Self.list(Self.row("sesn_1", idle)), chats: [Self.chat])
         let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
         await model.refresh()
 
@@ -103,6 +105,20 @@ struct FeedbackAttentionTests {
         await model.send(.thread("sesn_1"))
 
         #expect(model.listReads.task == nil && worker.requests == ["GET /feedback", "POST /feedback/sesn_1"])
+
+        let spokeWorker = FeedbackHTTP(list: Self.list(Self.row("sesn_1", Self.spokeLast)), chats: [Self.chat])
+        let spokeModel = FeedbackRequestsModel(client: spokeWorker.client, defaults: nil)
+        await spokeModel.refresh()
+        #expect(spokeModel.needsAttentionCount == 0)
+        #expect(spokeModel.displayedNeedsYouThreads.map(\.id) == ["sesn_1"])
+
+        spokeModel.drafts["sesn_1"] = "Looks good"
+        await spokeModel.send(.thread("sesn_1"))
+
+        #expect(spokeModel.needsAttentionCount == 0)
+        #expect(spokeModel.displayedNeedsYouThreads.isEmpty)
+        #expect(spokeModel.count(for: .needsYou) == 0)
+        await spokeModel.listReads.task?.value
     }
 
     /// A question's push counts before the list answers, and with no network at all; then the list is read.

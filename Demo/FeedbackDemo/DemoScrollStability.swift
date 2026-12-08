@@ -80,11 +80,18 @@ actor DemoScrollStabilityWorker: FeedbackConnection {
             )
         case "stab-02", "stab-03":
             return replacing(thread, agent: .init(state: .idle), shipped: merged)
+        case "stab-04":
+            return replacing(
+                thread,
+                agent: .init(state: .needsYou, activity: nil, isQueued: false, asks: true),
+                shipped: thread.shipped
+            )
         case "stab-09":
             let nextAgent = step % 2 == 1
-                ? FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true)
+                ? FeedbackThreadAgent(state: .idle)
                 : FeedbackThreadAgent(state: .working, activity: "Verifying")
-            return replacing(thread, agent: nextAgent, shipped: thread.shipped)
+            let nextShipped = step % 2 == 1 ? merged : thread.shipped
+            return replacing(thread, agent: nextAgent, shipped: nextShipped)
         case "stab-14":
             return replacing(thread, agent: .init(state: .working, activity: "Building"), shipped: thread.shipped)
         default:

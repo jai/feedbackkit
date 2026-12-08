@@ -21,13 +21,13 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         XCTAssertEqual(needsYouFilter.label, "Needs you, 1")
         screenshot("scroll-stability-before-live-update")
 
-        // Trigger a live background refresh that mutates rows above the viewport (including adding shipped chips that
-        // grow row height), updates the visible anchor row's status Building -> Needs you, reorders a row upward, and
-        // prepends a brand-new feedback thread.
+        // Trigger a live background refresh that mutates rows above the viewport (promoting stab-01 and stab-04 into
+        // Needs you while stab-02 demotes to Merged and adds shipped chips), updates the visible anchor row's status
+        // Building -> Merged in place, reorders a row upward, and prepends a brand-new feedback thread.
         app.buttons["demo-trigger-live-update"].firstMatch.tap()
 
-        // Wait for the live refresh to land: Needs you count updates (stab-01 & stab-09 become Needs you, stab-02 merges)
-        // and the floating update pill appears.
+        // Wait for the live refresh to land: Needs you count updates (stab-01 & stab-04 promote to Needs you while
+        // stab-02 merges) and the floating update pill appears.
         let pill = app.buttons["feedback-list-order-update"].firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 5), "floating update pill surfaces deferred reorder and new thread")
         XCTAssertEqual(needsYouFilter.label, "Needs you, 2", "status filter counts update live immediately")
@@ -40,8 +40,8 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
             "mid-scroll live refresh must not jump the viewport (before=\(beforeFrame), after=\(afterFrame))"
         )
         XCTAssertTrue(
-            app.descendants(matching: .any)["feedback-status-needs_you"].firstMatch.exists,
-            "updated Needs you badge renders live in place on the visible row"
+            app.descendants(matching: .any)["feedback-status-on_main"].firstMatch.exists,
+            "updated Merged badge renders live in place on the visible row"
         )
         screenshot("scroll-stability-after-live-update")
 

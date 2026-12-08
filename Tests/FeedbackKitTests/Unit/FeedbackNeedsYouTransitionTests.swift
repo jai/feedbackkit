@@ -86,7 +86,7 @@ struct FeedbackNeedsYouTransitionTests {
         #expect(!model.hasPendingListOrderChanges)
     }
 
-    @Test func nonReplyTransitionsRemovePinnedRowsFromNeedsYouWhileKeepingUnrelatedChurnPinned() async {
+    @Test func nonReplyTransitionsUpdateNeedsYouImmediatelyWhileKeepingUnrelatedChurnPinned() async {
         let asking = FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true)
         let released = FeedbackShipped(commits: [commit(released: true)], prs: [])
         let initial = FeedbackList(
@@ -94,7 +94,7 @@ struct FeedbackNeedsYouTransitionTests {
                 thread("fb_keep_ask", agent: asking, area: "Alerts"),
                 thread("fb_ship", agent: asking, area: "Settings"),
                 thread("fb_end", agent: asking, area: "Sync"),
-                thread("fb_spoke", agent: asking, area: "Threads"),
+                thread("fb_idle", agent: asking, area: "Threads"),
                 thread("fb_other", agent: .init(state: .working, activity: "Testing"), area: "Settings"),
             ],
             builderOnline: true
@@ -106,7 +106,7 @@ struct FeedbackNeedsYouTransitionTests {
                 thread("fb_keep_ask", agent: asking, area: "Alerts"),
                 thread("fb_ship", agent: .init(state: .idle), shipped: released, area: "Settings"),
                 thread("fb_end", agent: asking, ended: true, area: "Sync"),
-                thread("fb_spoke", agent: .init(state: .needsYou, activity: nil, isQueued: false, asks: false), area: "Threads"),
+                thread("fb_idle", agent: .init(state: .idle), area: "Threads"),
             ],
             builderOnline: true
         )
@@ -115,20 +115,18 @@ struct FeedbackNeedsYouTransitionTests {
         let model = FeedbackRequestsModel(client: FeedbackClient(connection: worker), defaults: nil)
         await model.refresh()
 
-        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_keep_ask", "fb_ship", "fb_end", "fb_spoke"])
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_keep_ask", "fb_ship", "fb_end", "fb_idle"])
         #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_other"])
 
         model.isListScrolledDown = true
         await model.refresh()
 
-        // Only fb_keep_ask still needs the user; shipped, ended, and asks==false rows leave Needs you immediately and
-        // appear at their sorted places in remaining rows with zero duplication or loss.
+        // Shipped, ended, and idle rows leave Needs you immediately, while fb_other promotes immediately into
+        // Needs you (pill == section badge == 2). Unrelated newly arrived fb_new stays pinned behind the "1 new" pill.
         #expect(model.showsNeedsYouSection)
-        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_keep_ask"])
-        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_ship", "fb_end", "fb_spoke", "fb_other"])
-
-        // Unrelated background churn stays pinned: fb_other (newly asking) stays at the end until applied, and fb_new
-        // waits behind the floating "1 new" pill.
+        #expect(model.count(for: .needsYou) == 2)
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_other", "fb_keep_ask"])
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_ship", "fb_end", "fb_idle"])
         #expect(model.hasPendingListOrderChanges)
         #expect(model.pendingNewThreadCount == 1)
         #expect(model.pendingListUpdateLabel == "1 new")
@@ -139,7 +137,7 @@ struct FeedbackNeedsYouTransitionTests {
 
         model.applyPendingListOrder()
         #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_other", "fb_keep_ask"])
-        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_new", "fb_ship", "fb_end", "fb_spoke"])
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_new", "fb_ship", "fb_end", "fb_idle"])
         #expect(!model.hasPendingListOrderChanges)
     }
 

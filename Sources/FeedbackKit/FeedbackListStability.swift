@@ -97,35 +97,28 @@ struct FeedbackListPresentation: Equatable, Sendable {
         }
     }
 
-    /// Projects the latest live `FeedbackThread` values onto the pinned "Needs you" top section order.
-    /// A row never stays in "Needs you" once it stops needing the user (or no longer matches active filters/search),
-    /// while unrelated threads that newly need the user stay pinned in place until the user applies pending order.
-    func displayedNeedsYou(
-        canonical: [FeedbackThread],
-        allAvailable: [FeedbackThread],
-        isEligible: (FeedbackThread) -> Bool = { _ in true }
-    ) -> [FeedbackThread] {
-        guard let pinnedNeedsYouIDs else { return canonical }
-        let byID = Dictionary(uniqueKeysWithValues: allAvailable.map { ($0.id, $0) })
-        guard hasSurvivingPinnedRows(in: byID, isEligible: isEligible) else { return canonical }
-        let canonicalByID = Dictionary(uniqueKeysWithValues: canonical.map { ($0.id, $0) })
-        return pinnedNeedsYouIDs.compactMap { canonicalByID[$0] }
-    }
-
     /// Projects the latest live `FeedbackThread` values onto the pinned flat order so status badges, titles, and
     /// shipped chips update in place without inserting, deleting, or moving unrelated rows under the user.
+    /// Any live-promoted `promotedNeedsYou` rows not yet in `pinnedThreadIDs` (for example under `.needsYou` or a
+    /// newly arrived "Needs you" thread) are included at their canonical positions so the displayed flat set always
+    /// stays an exact superset of the displayed "Needs you" section.
     func displayedThreads(
         canonical: [FeedbackThread],
         allAvailable: [FeedbackThread],
+        promotedNeedsYou: [FeedbackThread] = [],
         isEligible: (FeedbackThread) -> Bool = { _ in true }
     ) -> [FeedbackThread] {
         guard let pinnedThreadIDs, !pinnedThreadIDs.isEmpty else { return canonical }
         let byID = Dictionary(uniqueKeysWithValues: allAvailable.map { ($0.id, $0) })
-        let projected = pinnedThreadIDs.compactMap { id -> FeedbackThread? in
-            guard let thread = byID[id], isEligible(thread) else { return nil }
-            return thread
+        var seen: Set<String> = []
+        var projected: [FeedbackThread] = []
+        for id in pinnedThreadIDs where seen.insert(id).inserted {
+            guard let thread = byID[id], isEligible(thread) else { continue }
+            projected.append(thread)
         }
-        return projected.isEmpty ? canonical : projected
+        guard !projected.isEmpty else { return canonical }
+        let missing = promotedNeedsYou.filter { !seen.contains($0.id) }
+        return Self.merging(missing, into: projected, canonicalOrder: canonical)
     }
 
     /// Projects the latest live `FeedbackThread` values and active builder counts onto pinned Feature Area sections so
@@ -229,7 +222,7 @@ struct FeedbackListPresentation: Equatable, Sendable {
         groupOrder.insert(id, at: index)
     }
 
-    private static func area(for thread: FeedbackThread) -> FeedbackArea? {
+    static func area(for thread: FeedbackThread) -> FeedbackArea? {
         guard let normalized = FeedbackArea.normalized(thread.area) else { return nil }
         let area = FeedbackArea(name: normalized)
         return area.isOther ? nil : area
@@ -239,7 +232,7 @@ struct FeedbackListPresentation: Equatable, Sendable {
         (FeedbackArea.normalized(thread.area) ?? FeedbackArea.otherName).lowercased()
     }
 
-    private func hasSurvivingPinnedRows(
+    func hasSurvivingPinnedRows(
         in byID: [String: FeedbackThread], isEligible: (FeedbackThread) -> Bool
     ) -> Bool {
         if let pinnedThreadIDs, pinnedThreadIDs.contains(where: { byID[$0].map(isEligible) == true }) {
@@ -288,6 +281,7 @@ extension FeedbackRequestsModel {
         listPresentation.displayedThreads(
             canonical: filteredFeedbackThreads,
             allAvailable: feedbackThreads,
+            promotedNeedsYou: displayedNeedsYouThreads,
             isEligible: pinnedThreadSurvivesInList
         )
     }

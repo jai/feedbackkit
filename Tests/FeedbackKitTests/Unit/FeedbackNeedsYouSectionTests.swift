@@ -4,7 +4,8 @@ import Foundation
 import Testing
 
 /// Verifies the prominent "Needs you" top section projection across flat/status and Feature Area grouping modes,
-/// proving exact `asks == true` membership, zero duplication, stable relative ordering, and scroll-pinned refreshes.
+/// proving single-predicate `FeedbackListPartition.needsYou(_:)` membership, zero duplication, stable relative
+/// ordering, and immediate live promotion/demotion on background refreshes.
 @MainActor
 struct FeedbackNeedsYouSectionTests {
     private let url = URL(string: "https://github.com/acme/notes")!
@@ -42,8 +43,9 @@ struct FeedbackNeedsYouSectionTests {
         )
     }
 
-    @Test func onlyActiveAskingNonCoordinatorThreadsBubbleToTopWithoutDuplicationInFlatMode() {
+    @Test func onlyActiveNeedsYouNonCoordinatorThreadsBubbleToTopWithoutDuplicationInFlatMode() {
         let asking = FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true)
+        let spokeLast = FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: false)
         let released = FeedbackShipped(commits: [commit(released: true)], prs: [])
         let model = FeedbackRequestsModel(client: FeedbackHTTP().client, defaults: nil)
         model.list = FeedbackList(
@@ -52,7 +54,8 @@ struct FeedbackNeedsYouSectionTests {
                 thread("fb_work", agent: .init(state: .working, activity: "Building"), area: "Sync"),
                 thread("fb_ask_1", agent: asking, area: "Alerts"),
                 thread("fb_work_asks", agent: .init(state: .working, activity: "Testing", isQueued: false, asks: true), area: "Sync"),
-                thread("fb_spoke", agent: .init(state: .needsYou, activity: nil, isQueued: false, asks: false), area: "Threads"),
+                thread("fb_spoke", agent: spokeLast, area: "Threads"),
+                thread("fb_spoke_shipped", agent: spokeLast, shipped: released, area: "Settings"),
                 thread("fb_ended", agent: asking, ended: true, area: "Settings"),
                 thread("fb_ask_2", agent: asking, shipped: released, area: "Settings"),
                 thread("fb_ship", agent: .init(state: .idle), shipped: released, area: "Settings"),
@@ -61,9 +64,10 @@ struct FeedbackNeedsYouSectionTests {
         )
 
         #expect(model.showsNeedsYouSection)
-        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_ask_1", "fb_ask_2"])
+        #expect(model.count(for: .needsYou) == 3)
+        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_ask_1", "fb_spoke", "fb_ask_2"])
         #expect(model.remainingFeedbackThreads.map(\.id) == [
-            "fb_work", "fb_work_asks", "fb_spoke", "fb_ended", "fb_ship",
+            "fb_work", "fb_work_asks", "fb_spoke_shipped", "fb_ended", "fb_ship",
         ])
 
         let topIDs = Set(model.needsYouFeedbackThreads.map(\.id))
@@ -150,24 +154,28 @@ struct FeedbackNeedsYouSectionTests {
             builderOnline: true
         )
 
-        // Filtering to Needs you keeps asking items in the top highlighted card and non-asking needsYou below.
+        // Filtering to Needs you keeps every thread matching FeedbackListPartition.needsYou in the top card with no
+        // stranded Needs-you rows in the lower section, matching the Needs you pill count exactly.
         model.statusFilter = .needsYou
-        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask", "fb_alert_ask"])
-        #expect(model.remainingFeedbackThreads.map(\.id) == ["fb_sync_spoke"])
+        #expect(model.count(for: .needsYou) == 3)
+        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask", "fb_alert_ask", "fb_sync_spoke"])
+        #expect(model.remainingFeedbackThreads.isEmpty)
 
-        // Adding an area filter scopes both top and remaining sections.
+        // Adding an area filter scopes both pill count and Needs you section identically.
         model.areaFilter = "Sync"
-        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask"])
-        #expect(model.remainingFeedbackThreads.map(\.id) == ["fb_sync_spoke"])
+        #expect(model.count(for: .needsYou) == 2)
+        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask", "fb_sync_spoke"])
+        #expect(model.remainingFeedbackThreads.isEmpty)
 
-        // Switching to Working hides the Needs you section completely.
+        // Switching to Working hides the Needs you section completely while the pill keeps the live area count.
         model.statusFilter = .working
+        #expect(model.count(for: .needsYou) == 2)
         #expect(model.needsYouFeedbackThreads.isEmpty)
         #expect(!model.showsNeedsYouSection)
         #expect(model.remainingFeedbackThreads.map(\.id) == ["fb_sync_work"])
     }
 
-    @Test func backgroundRefreshPinsNeedsYouSectionUntilUserAppliesPendingOrder() async {
+    @Test func backgroundRefreshPromotesNewlyNeedsYouRowImmediatelyWithoutFilterToggle() async {
         let initial = FeedbackList(
             threads: [
                 thread("fb_1", agent: .init(state: .working, activity: "Building"), area: "Sync"),
@@ -197,15 +205,11 @@ struct FeedbackNeedsYouSectionTests {
         model.isListScrolledDown = true
         await model.refresh()
 
-        // Mid-scroll background refresh keeps fb_2 in place with live Needs you badge and surfaces the update pill.
-        #expect(model.displayedNeedsYouThreads.isEmpty)
-        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1", "fb_2"])
-        #expect(model.displayedRemainingFeedbackThreads[1].needsAttention)
-        #expect(model.hasPendingListOrderChanges)
-
-        // Applying pending order bubbles fb_2 cleanly into the highlighted Needs you top section with zero duplication.
-        model.applyPendingListOrder()
+        // Background refresh immediately promotes fb_2 into Needs you with zero duplication and pill/badge parity.
+        #expect(model.showsNeedsYouSection)
+        #expect(model.count(for: .needsYou) == 1)
         #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_2"])
+        #expect(model.displayedNeedsYouThreads[0].needsAttention)
         #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_1"])
         #expect(!model.hasPendingListOrderChanges)
     }

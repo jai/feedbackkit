@@ -1,20 +1,83 @@
 import AgentChatKit
 import SwiftUI
 
-/// Pure, non-duplicating projection separating items that actively need a user reply (`needsAttention`, i.e.
-/// `asks == true` while non-ended and waiting) into a top "Needs you" bucket above the remaining flat or area-grouped
-/// sections.
+/// Single source of truth for "Needs you" membership and list partitioning across the status filter pill,
+/// the highlighted top "Needs you" section, section badges, and selection helpers.
+///
+/// Membership rule: a thread needs the user when its live `FeedbackStatus` is `.needsYou` — i.e., not ended,
+/// not actively working, and either the agent asked an open question (`asks == true`, even if something shipped
+/// earlier) or the agent spoke last and stopped with nothing shipped yet.
+///
+/// Scope notes:
+/// - `FeedbackRequestsModel.needsAttentionCount` (the host app/tab badge) stays scoped to explicit open questions
+///   (`FeedbackThread.needsAttention`, `asks == true`, including Coordinator) because non-question replies have no
+///   read receipt to clear a global tab badge.
+/// - On the Feedback list screen, the "Needs you" filter pill, row "Needs you" status badge, and highlighted top
+///   "Needs you" section all derive from `FeedbackListPartition.needsYou(_:)` over `feedbackThreads` (excluding
+///   Coordinator and archived rows, scoped by `areaFilter` and `searchQuery`), so counts and membership always
+///   match under `.all` and `.needsYou`. Under `.working` or `.shipped`, the top section is intentionally hidden
+///   while the "Needs you" pill continues reporting the live count for the active area/search scope.
+public struct FeedbackListPartition: Equatable, Sendable {
+    public let needsYou: [FeedbackThread]
+    public let remaining: [FeedbackThread]
+
+    public init(needsYou: [FeedbackThread], remaining: [FeedbackThread]) {
+        self.needsYou = needsYou
+        self.remaining = remaining
+    }
+
+    /// Single source of truth for whether a feedback thread belongs in "Needs you".
+    public static func needsYou(_ thread: FeedbackThread) -> Bool {
+        FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped) == .needsYou
+    }
+
+    /// Partitions `threads` into disjoint `needsYou` and `remaining` slices, preserving each slice's relative order.
+    /// Every input thread appears in exactly one slice.
+    public static func partition(_ threads: [FeedbackThread]) -> Self {
+        var needsYou: [FeedbackThread] = []
+        var remaining: [FeedbackThread] = []
+        needsYou.reserveCapacity(threads.count)
+        remaining.reserveCapacity(threads.count)
+        for thread in threads {
+            if Self.needsYou(thread) {
+                needsYou.append(thread)
+            } else {
+                remaining.append(thread)
+            }
+        }
+        return Self(needsYou: needsYou, remaining: remaining)
+    }
+}
+
+extension FeedbackThread {
+    /// True when this thread's live status is "Needs you" (`FeedbackListPartition.needsYou(_:)`).
+    public var isNeedsYou: Bool {
+        FeedbackListPartition.needsYou(self)
+    }
+}
+
+/// Pure, non-duplicating projection separating items matching `FeedbackListPartition.needsYou(_:)` into a top
+/// "Needs you" bucket above the remaining flat or area-grouped sections.
 extension FeedbackRequestsModel {
-    /// Filtered feedback threads that currently ask the user a question (`needsAttention == true`), preserving their
-    /// canonical newest-first relative order.
+    /// Canonical partition of `filteredFeedbackThreads` into "Needs you" and remaining rows.
+    /// Public issue lists have no agent status, so all rows remain in `remaining`.
+    public var feedbackListPartition: FeedbackListPartition {
+        guard !isIssueMode else {
+            return FeedbackListPartition(needsYou: [], remaining: filteredFeedbackThreads)
+        }
+        return FeedbackListPartition.partition(filteredFeedbackThreads)
+    }
+
+    /// Filtered feedback threads matching `FeedbackListPartition.needsYou(_:)`, preserving their canonical
+    /// newest-first relative order.
     public var needsYouFeedbackThreads: [FeedbackThread] {
-        filteredFeedbackThreads.filter(\.needsAttention)
+        feedbackListPartition.needsYou
     }
 
     /// Filtered feedback threads excluding items already surfaced in `needsYouFeedbackThreads`, so rows never duplicate
     /// between the top "Needs you" section and the lower list.
     public var remainingFeedbackThreads: [FeedbackThread] {
-        filteredFeedbackThreads.filter { !$0.needsAttention }
+        feedbackListPartition.remaining
     }
 
     /// Area-grouped feedback sections excluding items already surfaced in `needsYouFeedbackThreads`, recomputing active
@@ -23,8 +86,8 @@ extension FeedbackRequestsModel {
         Self.groupsExcluding(Set(needsYouFeedbackThreads.map(\.id)), from: groupedFeedbackThreads)
     }
 
-    /// Displayed threads inside the highlighted "Needs you" top section: pinned steady while still needing the user,
-    /// and removed immediately as soon as a row stops needing the user or leaves active filters/search.
+    /// Displayed threads inside the highlighted "Needs you" top section: promotes newly-matching rows immediately and
+    /// demotes resolved rows immediately while preserving relative order among surviving pinned "Needs you" rows.
     var displayedNeedsYouThreads: [FeedbackThread] {
         listPresentation.displayedNeedsYou(
             canonical: needsYouFeedbackThreads,
@@ -65,6 +128,122 @@ extension FeedbackRequestsModel {
             }
             return FeedbackAreaGroup(area: group.area, threads: remaining, activeCount: active)
         }
+    }
+}
+
+extension FeedbackListPresentation {
+    /// Projects the latest live `FeedbackThread` values onto the "Needs you" top section.
+    /// Resolved rows leave immediately and newly matching rows promote immediately into their canonical position,
+    /// while surviving pinned "Needs you" rows preserve their relative order so nothing swaps under the reader.
+    func displayedNeedsYou(
+        canonical: [FeedbackThread],
+        allAvailable: [FeedbackThread],
+        isEligible: (FeedbackThread) -> Bool = { _ in true }
+    ) -> [FeedbackThread] {
+        guard let pinnedNeedsYouIDs else { return canonical }
+        let byID = Dictionary(uniqueKeysWithValues: allAvailable.map { ($0.id, $0) })
+        guard hasSurvivingPinnedRows(in: byID, isEligible: isEligible) else { return canonical }
+        let canonicalByID = Dictionary(uniqueKeysWithValues: canonical.map { ($0.id, $0) })
+        var seen: Set<String> = []
+        var kept: [FeedbackThread] = []
+        for id in pinnedNeedsYouIDs where seen.insert(id).inserted {
+            if let thread = canonicalByID[id] {
+                kept.append(thread)
+            }
+        }
+        let promoted = canonical.filter { !seen.contains($0.id) }
+        return Self.merging(promoted, into: kept, canonicalOrder: canonical)
+    }
+
+    /// Records live-promoted "Needs you" threads into an active pinned snapshot at their canonical positions so a
+    /// thread that promoted on a background refresh (or under the `.needsYou` filter) keeps a stable home if it
+    /// later demotes before pending order is applied.
+    mutating func syncPromotedNeedsYou(
+        _ needsYou: [FeedbackThread],
+        canonicalFlat: [FeedbackThread],
+        canonicalGroups: [FeedbackAreaGroup]
+    ) {
+        guard isPinned, !needsYou.isEmpty else { return }
+        if var ids = pinnedThreadIDs {
+            Self.insertMissingIDs(needsYou.map(\.id), into: &ids, canonicalIDs: canonicalFlat.map(\.id))
+            pinnedThreadIDs = ids
+        }
+        if var pinnedNeeds = pinnedNeedsYouIDs {
+            Self.insertMissingIDs(needsYou.map(\.id), into: &pinnedNeeds, canonicalIDs: needsYou.map(\.id))
+            pinnedNeedsYouIDs = pinnedNeeds
+        }
+        if var groups = pinnedGroups {
+            Self.insertMissingThreads(needsYou, into: &groups, canonicalGroups: canonicalGroups)
+            pinnedGroups = groups
+        }
+    }
+
+    static func merging(
+        _ additions: [FeedbackThread],
+        into base: [FeedbackThread],
+        canonicalOrder: [FeedbackThread]
+    ) -> [FeedbackThread] {
+        guard !additions.isEmpty else { return base }
+        let rankByID = Dictionary(uniqueKeysWithValues: canonicalOrder.enumerated().map { ($1.id, $0) })
+        var merged = base
+        for thread in additions {
+            let rank = rankByID[thread.id] ?? Int.max
+            let index = merged.firstIndex { (rankByID[$0.id] ?? Int.max) > rank } ?? merged.endIndex
+            merged.insert(thread, at: index)
+        }
+        return merged
+    }
+
+    private static func insertMissingIDs(
+        _ candidateIDs: [String],
+        into existing: inout [String],
+        canonicalIDs: [String]
+    ) {
+        let rankByID = Dictionary(uniqueKeysWithValues: canonicalIDs.enumerated().map { ($1, $0) })
+        var seen = Set(existing)
+        for id in candidateIDs where seen.insert(id).inserted {
+            let rank = rankByID[id] ?? Int.max
+            let index = existing.firstIndex { (rankByID[$0] ?? Int.max) > rank } ?? existing.endIndex
+            existing.insert(id, at: index)
+        }
+    }
+
+    private static func insertMissingThreads(
+        _ candidates: [FeedbackThread],
+        into groups: inout [PinnedGroup],
+        canonicalGroups: [FeedbackAreaGroup]
+    ) {
+        var seen = Set(groups.flatMap(\.threadIDs))
+        let missing = candidates.filter { !seen.contains($0.id) }
+        guard !missing.isEmpty else { return }
+        let rankByID = Dictionary(
+            uniqueKeysWithValues: canonicalGroups.flatMap(\.threads).enumerated().map { ($1.id, $0) }
+        )
+        for thread in missing where seen.insert(thread.id).inserted {
+            let liveArea = Self.area(for: thread)
+            let liveID = liveArea?.id ?? FeedbackArea.otherName.lowercased()
+            if let groupIndex = groups.firstIndex(where: { $0.id == liveID }) {
+                let rank = rankByID[thread.id] ?? Int.max
+                let ids = groups[groupIndex].threadIDs
+                let insertAt = ids.firstIndex { (rankByID[$0] ?? Int.max) > rank } ?? ids.endIndex
+                groups[groupIndex].threadIDs.insert(thread.id, at: insertAt)
+            } else {
+                let newGroup = PinnedGroup(id: liveID, area: liveArea, threadIDs: [thread.id])
+                insertGroup(newGroup, into: &groups)
+            }
+        }
+    }
+
+    private static func insertGroup(_ group: PinnedGroup, into groups: inout [PinnedGroup]) {
+        guard let area = group.area else {
+            groups.append(group)
+            return
+        }
+        let insertAt = groups.firstIndex { existing in
+            guard let existingArea = existing.area else { return true }
+            return FeedbackArea.sortsBefore(area, existingArea)
+        } ?? groups.endIndex
+        groups.insert(group, at: insertAt)
     }
 }
 
