@@ -158,7 +158,7 @@ struct FeedbackListView: View {
         }
         .refreshable { await model.refresh(applyingOrder: true) }
         .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.contentInsets.top > 12
+            geometry.contentOffset.y + geometry.contentInsets.top > 8
         } action: { _, scrolled in
             model.isListScrolledDown = scrolled
         }

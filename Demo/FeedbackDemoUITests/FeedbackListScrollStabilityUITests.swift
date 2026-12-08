@@ -106,12 +106,31 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         XCTAssertTrue(pill.waitForExistence(timeout: 5), "deferred section reorder surfaces floating update pill")
 
         let afterFrame = anchor.frame
+        NSLog("scroll-stability grouped promote frames: before=%.2f after=%.2f", beforeFrame.minY, afterFrame.minY)
         XCTAssertTrue(anchor.exists && anchor.isHittable)
         XCTAssertEqual(
             afterFrame.minY, beforeFrame.minY, accuracy: 2.5,
             "By area active-count flip must not leapfrog sections mid-scroll (before=\(beforeFrame), after=\(afterFrame))"
         )
         screenshot("scroll-stability-grouped-after")
+
+        // Mirror case: demote every Needs you row (stab-01 -> Sync, stab-04 -> Alerts) so the entire Needs you
+        // section header disappears above the viewport while stab-04 returns to Alerts; anchor row must stay steady.
+        app.buttons["demo-trigger-live-update"].firstMatch.tap()
+        let needsYouFilter = app.buttons["feedback-filter-needs_you"].firstMatch
+        let cleared = NSPredicate(format: "label == %@", "Needs you, 0")
+        let clearedExpectation = XCTNSPredicateExpectation(predicate: cleared, object: needsYouFilter)
+        XCTAssertEqual(XCTWaiter.wait(for: [clearedExpectation], timeout: 5), .completed)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        let afterDemoteFrame = anchor.frame
+        NSLog("scroll-stability grouped demote frames: before=%.2f after=%.2f", beforeFrame.minY, afterDemoteFrame.minY)
+        XCTAssertTrue(anchor.exists && anchor.isHittable)
+        XCTAssertEqual(
+            afterDemoteFrame.minY, beforeFrame.minY, accuracy: 2.5,
+            "By area demotion removing Needs you header must not jump viewport (before=\(beforeFrame), after=\(afterDemoteFrame))"
+        )
+        screenshot("scroll-stability-grouped-after-demote")
     }
 
     /// Scrolls the feedback list until `title` sits comfortably in the middle half of the screen so both rows above
