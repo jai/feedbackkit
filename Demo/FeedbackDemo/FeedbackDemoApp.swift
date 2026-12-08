@@ -9,9 +9,13 @@ struct FeedbackDemoApp: App {
     var body: some Scene {
         WindowGroup {
             DemoRootView(demo: demo)
+                #if os(macOS)
+                .background(FitWindowToVisibleScreen())
+                #endif
         }
         #if os(macOS)
         .defaultSize(width: 980, height: 680)
+        .restorationBehavior(.disabled)
         #endif
     }
 }
