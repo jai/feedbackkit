@@ -99,18 +99,24 @@ final class FeedbackDemoUITests: XCTestCase {
         // A send that takes seconds, so the message is seen while it is on its way.
         app.launchArguments += ["-DemoSlowSend"]
         app.launch()
+        // Put the picture on the clipboard before opening the composer so ClipboardWatch sees it on its first tick.
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 200)).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 120, height: 200))
+        }
         app.buttons["feedback-new"].tap()
         let field = app.textViews["sessionReplyField"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText("The badge is cut off")
-        // A picture on the clipboard, pasted through the composer's Attach menu (the Paste control asks nothing).
-        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 200)).image { context in
-            UIColor.systemTeal.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 120, height: 200))
-        }
-        app.descendants(matching: .any)["composerAttach"].firstMatch.tap()
-        app.descendants(matching: .any)["composerAttachPaste"].firstMatch.tap()
+        // Keep the keyboard up (real user flow), waiting for keyboard/menu frames to settle before tapping.
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
+        let attach = app.descendants(matching: .any)["composerAttach"].firstMatch
+        XCTAssertTrue(waitForStableFrame(attach, timeout: 5))
+        attach.tap()
+        let paste = app.descendants(matching: .any)["composerAttachPaste"].firstMatch
+        XCTAssertTrue(waitForStableFrame(paste, timeout: 5))
+        paste.tap()
         XCTAssertTrue(app.descendants(matching: .any)["composerAttachment"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["sessionReplySend"].tap()
         let thumbnail = app.descendants(matching: .any)["feedback-screenshot-sending-0"].firstMatch
@@ -306,6 +312,31 @@ private extension FeedbackDemoUITests {
 
     func text(_ part: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    /// Waits until `element` exists, is hittable, and keeps the same non-empty frame across two consecutive reads.
+    func waitForStableFrame(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else { return false }
+        var previous: CGRect?
+        let predicate = NSPredicate { _, _ in
+            guard element.exists, element.isHittable else {
+                previous = nil
+                return false
+            }
+            let current = element.frame
+            guard !current.isEmpty else {
+                previous = nil
+                return false
+            }
+            defer { previous = current }
+            guard let last = previous else { return false }
+            return abs(current.minX - last.minX) < 0.5
+                && abs(current.minY - last.minY) < 0.5
+                && abs(current.width - last.width) < 0.5
+                && abs(current.height - last.height) < 0.5
+        }
+        let settled = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        return XCTWaiter.wait(for: [settled], timeout: timeout) == .completed
     }
 
     func screenshot(_ name: String) {

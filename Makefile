@@ -138,10 +138,7 @@ COMMA := ,
 UI_DESTINATION = $(if $(filter mac,$(PLATFORM)),platform=macOS,platform=iOS Simulator$(COMMA)id=$(SIMULATOR))
 test-ui-kit:
 	if [ "$(PLATFORM)" = mac ]; then swift test -j $(JOBS) --filter FeedbackKitRenderingTests; fi
-	xcodebuild test -project Demo/FeedbackDemo.xcodeproj -scheme $(UI_SCHEME) -testPlan $(UI_PLAN) \
-		-destination '$(UI_DESTINATION)' -derivedDataPath tmp/ui-$(PLATFORM) -clonedSourcePackagesDirPath tmp/swift-packages \
-		-resultBundlePath tmp/ui-$(PLATFORM).xcresult -parallel-testing-enabled NO \
-		-retry-tests-on-failure -test-iterations 2 -jobs $(JOBS)
+	Demo/run-ui-tests.sh "$(PLATFORM)" "$(UI_SCHEME)" "$(UI_PLAN)" "$(UI_DESTINATION)" "$(JOBS)"
 all-tests: test-unit-kit test-integration-kit test-ui-kit
 
 # Use formatter/linter native fixes only on the requested files. The hook adds their changes to the index.
