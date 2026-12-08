@@ -247,6 +247,57 @@ extension FeedbackListPresentation {
     }
 }
 
+/// Motion policy for live "Needs you" promotions, demotions, and 0 <-> 1 section appearance/disappearance.
+///
+/// Uses a critically-damped snappy spring (no overshoot) over SwiftUI `List`'s native diffable section updates with
+/// stable `FeedbackThread.id` identity (`matchedGeometryEffect` is intentionally omitted inside `List` because
+/// recycled `UICollectionView`/`NSTableView` cells clip cross-section geometry effects). Respects Reduce Motion with
+/// a gentle opacity cross-fade, skips first load and filter switches, coalesces simultaneous row updates into one
+/// transaction, and avoids fighting `FeedbackListScrollStabilizer` when scrolled down or covered.
+enum FeedbackNeedsYouMotion {
+    struct LiveContext: Equatable, Sendable {
+        let hadDisplayedRows: Bool
+        let applyingOrder: Bool
+        let isListScrolledDown: Bool
+        let isListScrolling: Bool
+        let isConversationPushed: Bool
+    }
+
+    /// Critically-damped snappy spring (zero overshoot) for smooth live cross-section moves in `List`.
+    static let promoteDemote = Animation.snappy(duration: 0.32, extraBounce: 0)
+    /// Gentle opacity cross-fade used when Reduce Motion is enabled.
+    static let reduceMotionCrossFade = Animation.easeInOut(duration: 0.16)
+
+    /// Returns the animation for live Needs-you moves, respecting Reduce Motion.
+    static func animation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? reduceMotionCrossFade : promoteDemote
+    }
+
+    /// Returns the transition for 0 <-> 1 Needs-you section appearance/disappearance without spatial motion when
+    /// Reduce Motion is enabled.
+    static func sectionTransition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top))
+    }
+
+    /// True only when a live update (not first load, not filter/order reset, not scrolled down or actively scrolling,
+    /// and not covered by a pushed chat) actually changed displayed Needs-you section membership.
+    static func shouldAnimateLiveMove(
+        context: LiveContext,
+        beforeNeedsYouIDs: [String],
+        afterNeedsYouIDs: [String]
+    ) -> Bool {
+        guard context.hadDisplayedRows,
+              !context.applyingOrder,
+              !context.isListScrolledDown,
+              !context.isListScrolling,
+              !context.isConversationPushed
+        else {
+            return false
+        }
+        return beforeNeedsYouIDs != afterNeedsYouIDs
+    }
+}
+
 /// Prominent warm-amber header for the top "Needs you" section above all remaining status or Feature Area sections.
 struct FeedbackNeedsYouSectionHeader: View {
     @Environment(\.chatTheme) private var theme

@@ -182,7 +182,7 @@ extension FeedbackListScrollStabilizer {
             stabilizationToken = token
             let delays: [Duration] = includePopSettle
                 ? [.zero, .milliseconds(90), .milliseconds(220), .milliseconds(420)]
-                : [.zero, .milliseconds(90), .milliseconds(220)]
+                : [.zero, .milliseconds(90), .milliseconds(220), .milliseconds(380)]
 
             for delay in delays {
                 Task { @MainActor [weak self] in

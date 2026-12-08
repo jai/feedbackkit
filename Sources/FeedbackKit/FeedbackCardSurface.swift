@@ -235,6 +235,7 @@ struct FeedbackCountBadge: View {
         Text("\(count)")
             .font(theme.font(.caption2).weight(.semibold))
             .monospacedDigit()
+            .contentTransition(.numericText(value: Double(count)))
             .foregroundStyle(textColor)
             .frame(minWidth: minWidth)
             .padding(.horizontal, 6)

@@ -10,6 +10,7 @@ struct FeedbackListView: View {
     }
 
     @Environment(\.chatTheme) var theme
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.feedbackCardHorizontalInset) var cardHorizontalInset
     @Bindable var model: FeedbackRequestsModel
     let selected: FeedbackRoute?
@@ -95,7 +96,7 @@ struct FeedbackListView: View {
             ))
             .overlay(alignment: .top) {
                 pendingOrderPill
-                    .animation(ChatMotion.fold, value: model.hasPendingListOrderChanges)
+                    .animation(reduceMotion ? nil : ChatMotion.fold, value: model.hasPendingListOrderChanges)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 filterHeader
@@ -116,11 +117,13 @@ struct FeedbackListView: View {
                     Task { await model.refresh() }
                 }
             }
-            .animation(ChatMotion.fold, value: model.archived)
-            .animation(ChatMotion.fold, value: model.statusFilter)
-            .animation(ChatMotion.fold, value: model.areaFilter)
-            .animation(ChatMotion.fold, value: model.groupByArea)
-            .animation(ChatMotion.fold, value: unsent)
+            .animation(reduceMotion ? nil : ChatMotion.fold, value: model.archived)
+            .animation(reduceMotion ? nil : ChatMotion.fold, value: model.groupByArea)
+            .animation(reduceMotion ? nil : ChatMotion.fold, value: unsent)
+            .animation(
+                FeedbackNeedsYouMotion.animation(reduceMotion: reduceMotion),
+                value: model.needsYouLiveTransitionRevision
+            )
     }
 
     @ViewBuilder private var listContent: some View {
@@ -359,6 +362,8 @@ extension FeedbackListView {
     var needsYouSection: some View {
         if model.showsNeedsYouSection {
             let items = model.displayedNeedsYouThreads
+            let lastID = items.last?.id
+            let sectionTransition = FeedbackNeedsYouMotion.sectionTransition(reduceMotion: reduceMotion)
             Section {
                 FeedbackNeedsYouSectionHeader(count: items.count)
                     .feedbackListCardSegment(
@@ -368,9 +373,12 @@ extension FeedbackListView {
                         topSpacing: ChatSpace.xs,
                         bottomSpacing: 0
                     )
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, thread in
-                    let position: FeedbackCardPosition = index == items.count - 1 ? .bottom : .middle
+                    .id("feedback-needs-you-header")
+                    .transition(sectionTransition)
+                ForEach(items) { thread in
+                    let position: FeedbackCardPosition = thread.id == lastID ? .bottom : .middle
                     feedbackListRow(for: thread, hideAreaChip: false, waitingPosition: position)
+                        .transition(sectionTransition)
                 }
             }
         }

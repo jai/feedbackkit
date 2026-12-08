@@ -57,6 +57,7 @@ public enum FeedbackStatusFilter: String, CaseIterable, Identifiable, Hashable, 
 struct FeedbackStatusFilterBar: View {
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.feedbackCardHorizontalInset) private var horizontalInset
     @Binding var selection: FeedbackStatusFilter
     let count: (FeedbackStatusFilter) -> Int
@@ -72,6 +73,7 @@ struct FeedbackStatusFilterBar: View {
                     pill(for: filter)
                 }
             }
+            .animation(reduceMotion ? nil : ChatMotion.swap, value: selection)
             .padding(.horizontal, barHorizontalPadding)
         }
         .scrollIndicators(.hidden)
@@ -113,12 +115,12 @@ struct FeedbackStatusFilterBar: View {
         let accent = accentColor(for: filter)
         let isDark = colorScheme == .dark
         return Button {
-            withAnimation(ChatMotion.fold) {
-                if isSelected {
+            if isSelected {
+                withAnimation(FeedbackNeedsYouMotion.animation(reduceMotion: reduceMotion)) {
                     onReselect?()
-                } else {
-                    selection = filter
                 }
+            } else {
+                selection = filter
             }
         } label: {
             HStack(spacing: 5) {
@@ -127,7 +129,9 @@ struct FeedbackStatusFilterBar: View {
                 Text("\(value)")
                     .font(theme.font(.caption2).weight(.semibold))
                     .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(value)))
                     .foregroundStyle(countColor(for: filter, count: value, isSelected: isSelected, accent: accent))
+                    .animation(FeedbackNeedsYouMotion.animation(reduceMotion: reduceMotion), value: value)
             }
             .foregroundStyle(isSelected ? accent : theme.ink)
             .padding(.horizontal, ChatSpace.md)

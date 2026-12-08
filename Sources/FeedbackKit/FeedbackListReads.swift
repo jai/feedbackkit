@@ -152,6 +152,7 @@ extension FeedbackRequestsModel {
             let read = try await client.list()
             let applyingOrder = active.applyingOrder
             let hadDisplayedRows = hasDisplayedFeedbackRows
+            let beforeNeedsYouIDs = displayedNeedsYouThreads.map(\.id)
             let isNew = read != list || !hasReadList
             if applyingOrder || !hadDisplayedRows {
                 listPresentation.reset()
@@ -167,6 +168,11 @@ extension FeedbackRequestsModel {
                 needsYouFeedbackThreads,
                 canonicalFlat: filteredFeedbackThreads,
                 canonicalGroups: groupedFeedbackThreads
+            )
+            recordLiveNeedsYouTransition(
+                hadDisplayedRows: hadDisplayedRows,
+                applyingOrder: applyingOrder,
+                beforeNeedsYouIDs: beforeNeedsYouIDs
             )
             hasReadList = true
             listError = nil
@@ -210,6 +216,8 @@ extension FeedbackRequestsModel {
         else {
             return false
         }
+        let hadDisplayedRows = hasDisplayedFeedbackRows
+        let beforeNeedsYouIDs = displayedNeedsYouThreads.map(\.id)
         if !list.threads.isEmpty {
             pinCurrentPresentation()
         }
@@ -220,9 +228,36 @@ extension FeedbackRequestsModel {
             canonicalFlat: filteredFeedbackThreads,
             canonicalGroups: groupedFeedbackThreads
         )
+        recordLiveNeedsYouTransition(
+            hadDisplayedRows: hadDisplayedRows,
+            applyingOrder: false,
+            beforeNeedsYouIDs: beforeNeedsYouIDs
+        )
         listContentRevision += 1
         keepList()
         return true
+    }
+
+    private func recordLiveNeedsYouTransition(
+        hadDisplayedRows: Bool,
+        applyingOrder: Bool,
+        beforeNeedsYouIDs: [String]
+    ) {
+        let context = FeedbackNeedsYouMotion.LiveContext(
+            hadDisplayedRows: hadDisplayedRows,
+            applyingOrder: applyingOrder,
+            isListScrolledDown: isListScrolledDown,
+            isListScrolling: isListScrolling,
+            isConversationPushed: isConversationPushed
+        )
+        let afterNeedsYouIDs = displayedNeedsYouThreads.map(\.id)
+        if FeedbackNeedsYouMotion.shouldAnimateLiveMove(
+            context: context,
+            beforeNeedsYouIDs: beforeNeedsYouIDs,
+            afterNeedsYouIDs: afterNeedsYouIDs
+        ) {
+            needsYouLiveTransitionRevision += 1
+        }
     }
 
     /// The sender's message reached the chat: any "Needs you" state ends immediately ahead of the Worker's next

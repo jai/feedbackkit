@@ -44,6 +44,7 @@ struct FeedbackAreaFilterBar: View {
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.feedbackCardHorizontalInset) private var horizontalInset
     let areas: [FeedbackAreaSummary]
     @Binding var selectedArea: String?
@@ -62,6 +63,7 @@ struct FeedbackAreaFilterBar: View {
                     areaPill(for: summary)
                 }
             }
+            .animation(reduceMotion ? nil : ChatMotion.swap, value: normalizedSelectedAreaID)
             .padding(.horizontal, barHorizontalPadding)
         }
         .scrollIndicators(.hidden)
@@ -127,9 +129,7 @@ struct FeedbackAreaFilterBar: View {
         let isSelected = normalizedSelectedAreaID == nil
         let isDark = colorScheme == .dark
         return Button {
-            withAnimation(ChatMotion.fold) {
-                selectedArea = nil
-            }
+            selectedArea = nil
         } label: {
             Text("All")
                 .font(theme.font(.caption).weight(isSelected ? .semibold : .medium))
@@ -161,9 +161,7 @@ struct FeedbackAreaFilterBar: View {
         let tone = summary.area.tone
         let accent = tone.foreground(for: colorScheme, contrast: contrast)
         return Button {
-            withAnimation(ChatMotion.fold) {
-                selectedArea = isSelected ? nil : summary.area.name
-            }
+            selectedArea = isSelected ? nil : summary.area.name
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: summary.area.symbolName)

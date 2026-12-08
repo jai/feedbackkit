@@ -195,20 +195,16 @@ extension FeedbackListView {
             }
             HStack(spacing: ChatSpace.md) {
                 Button("Clear search") {
-                    withAnimation(ChatMotion.fold) {
-                        clearSearch()
-                    }
+                    clearSearch()
                 }
                 .buttonStyle(.borderless)
                 .chatTextStyle(.control)
                 .accessibilityIdentifier("feedback-search-clear")
                 if model.statusFilter != .all || model.areaFilter != nil {
                     Button("Show all") {
-                        withAnimation(ChatMotion.fold) {
-                            clearSearch()
-                            model.statusFilter = .all
-                            model.areaFilter = nil
-                        }
+                        clearSearch()
+                        model.statusFilter = .all
+                        model.areaFilter = nil
                     }
                     .buttonStyle(.borderless)
                     .chatTextStyle(.control)
@@ -242,10 +238,8 @@ extension FeedbackListView {
                     .font(theme.font(.footnote))
                     .foregroundStyle(theme.inkQuiet)
                 Button("Show all") {
-                    withAnimation(ChatMotion.fold) {
-                        model.statusFilter = .all
-                        model.areaFilter = nil
-                    }
+                    model.statusFilter = .all
+                    model.areaFilter = nil
                 }
                 .chatTextStyle(.control)
                 .accessibilityIdentifier("feedback-filter-reset")

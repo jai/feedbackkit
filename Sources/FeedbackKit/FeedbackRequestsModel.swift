@@ -94,6 +94,8 @@ public final class FeedbackRequestsModel {
     var listContentRevision = 0
     /// Incremented on intentional user reorders (filter switch, pull-to-refresh, archive, new send) to clear anchors.
     var listOrderResetRevision = 0
+    /// Incremented only on live updates that change displayed "Needs you" membership (never on first load or filters).
+    var needsYouLiveTransitionRevision = 0
     @ObservationIgnored var isListScrolledDown = false
     @ObservationIgnored var isListScrolling = false
     @ObservationIgnored var isConversationPushed = false
