@@ -225,5 +225,30 @@ enum FeedbackKeyboardDismissHitTest {
             || typeName.contains("TextRangeView") || typeName.contains("EditMenu")
             || typeName.contains("CalloutBar") || typeName.contains("TextLoupe")
     }
+
+    static func findPrimaryScrollView(near view: UIView) -> UIScrollView? {
+        var current: UIView? = view.superview
+        var depth = 0
+        while let container = current, depth < 6 {
+            if let match = firstPrimaryScrollView(in: container) {
+                return match
+            }
+            current = container.superview
+            depth += 1
+        }
+        return nil
+    }
+
+    private static func firstPrimaryScrollView(in root: UIView) -> UIScrollView? {
+        if let scrollView = root as? UIScrollView, scrollView.bounds.height > 100 {
+            return scrollView
+        }
+        for subview in root.subviews {
+            if let match = firstPrimaryScrollView(in: subview) {
+                return match
+            }
+        }
+        return nil
+    }
 }
 #endif

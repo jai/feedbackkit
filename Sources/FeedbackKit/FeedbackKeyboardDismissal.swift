@@ -3,14 +3,24 @@ import SwiftUI
 import UIKit
 #endif
 
+/// Scroll-driven keyboard dismissal mode applied by `.feedbackKeyboardDismissal(_:)`.
+enum FeedbackKeyboardScrollDismissMode: Equatable, Sendable {
+    /// Messages-style interactive drag dismissal (best for chat timelines with a bottom composer).
+    case interactively
+    /// Interactive scroll dismissal plus immediate resignation on user-initiated scroll drag in either direction
+    /// (needed for searchable lists where `UISearchTextField` lives in `UINavigationBar`).
+    case searchList
+}
+
 extension View {
     /// Sanctioned keyboard-dismissal modifier for scrollable FeedbackKit containers that can host text input.
     ///
-    /// On iOS and iPadOS, applies `.scrollDismissesKeyboard(.interactively)` and attaches a passive, non-cancelling,
+    /// On iOS and iPadOS, applies `.scrollDismissesKeyboard(.interactively)` (and, for `.searchList`, resigns active
+    /// search focus as soon as user-initiated scrolling begins in either direction) plus a passive, non-cancelling,
     /// view-bounded tap-outside recognizer that detaches automatically on disappear and never swallows first taps on
     /// rows, buttons, links, controls, or active text-selection chrome. On macOS, returns the view unchanged.
-    func feedbackKeyboardDismissal() -> some View {
-        modifier(FeedbackKeyboardDismissalModifier())
+    func feedbackKeyboardDismissal(_ mode: FeedbackKeyboardScrollDismissMode = .interactively) -> some View {
+        modifier(FeedbackKeyboardDismissalModifier(mode: mode))
     }
 
     /// Marks an interactive region (such as a composer bar or tappable list row) so touches inside its window frame
@@ -25,6 +35,7 @@ extension View {
 }
 
 private struct FeedbackKeyboardDismissalModifier: ViewModifier {
+    let mode: FeedbackKeyboardScrollDismissMode
     #if os(iOS)
     @State private var isVisible = false
     #endif
@@ -33,8 +44,13 @@ private struct FeedbackKeyboardDismissalModifier: ViewModifier {
         #if os(iOS)
         content
             .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { oldPhase, newPhase in
+                if mode == .searchList, oldPhase != .interacting, newPhase == .interacting {
+                    FeedbackKeyboard.dismiss(in: nil)
+                }
+            }
             .background {
-                FeedbackKeyboardDismissTapInstaller(isActive: isVisible)
+                FeedbackKeyboardDismissTapInstaller(isActive: isVisible, dismissesOnDrag: mode == .searchList)
             }
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
@@ -94,8 +110,9 @@ enum FeedbackKeyboard {
 /// visible window rect so host app views outside FeedbackKit are never affected.
 struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
     let isActive: Bool
+    let dismissesOnDrag: Bool
 
-    func makeCoordinator() -> Coordinator { Coordinator(isActive: isActive) }
+    func makeCoordinator() -> Coordinator { Coordinator(isActive: isActive, dismissesOnDrag: dismissesOnDrag) }
 
     func makeUIView(context: Context) -> MarkerView {
         let marker = MarkerView()
@@ -108,6 +125,7 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
 
     func updateUIView(_ marker: MarkerView, context: Context) {
         context.coordinator.isActive = isActive
+        context.coordinator.dismissesOnDrag = dismissesOnDrag
         context.coordinator.updateAttachment(for: marker, targetWindow: marker.window)
     }
 
@@ -139,13 +157,23 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
             super.didMoveToWindow()
             onWindowChange?(self, window)
         }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if window != nil {
+                onWindowChange?(self, window)
+            }
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var isActive: Bool
+        var dismissesOnDrag: Bool
         weak var marker: UIView?
         private weak var attachedWindow: UIWindow?
+        private weak var observedScrollView: UIScrollView?
+        private var scrollObservation: NSKeyValueObservation?
         private weak var capturedResponder: UIView?
 
         private lazy var recognizer: PassiveFeedbackKeyboardDismissRecognizer = {
@@ -157,32 +185,61 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
             return gesture
         }()
 
-        init(isActive: Bool) {
+        init(isActive: Bool, dismissesOnDrag: Bool) {
             self.isActive = isActive
+            self.dismissesOnDrag = dismissesOnDrag
         }
 
         func updateAttachment(for marker: UIView, targetWindow: UIWindow?) {
             self.marker = marker
             let desiredWindow = isActive ? targetWindow : nil
-            guard desiredWindow !== attachedWindow else { return }
-            if let oldWindow = attachedWindow {
-                oldWindow.removeGestureRecognizer(recognizer)
+            if desiredWindow !== attachedWindow {
+                if let oldWindow = attachedWindow {
+                    oldWindow.removeGestureRecognizer(recognizer)
+                }
+                attachedWindow = desiredWindow
+                if let desiredWindow {
+                    desiredWindow.addGestureRecognizer(recognizer)
+                } else {
+                    capturedResponder = nil
+                }
             }
-            attachedWindow = desiredWindow
-            if let desiredWindow {
-                desiredWindow.addGestureRecognizer(recognizer)
-            } else {
-                capturedResponder = nil
-            }
+            updateScrollObservation(for: marker, active: desiredWindow != nil && dismissesOnDrag)
         }
 
         func detach() {
             if let oldWindow = attachedWindow {
                 oldWindow.removeGestureRecognizer(recognizer)
             }
+            scrollObservation?.invalidate()
+            scrollObservation = nil
+            observedScrollView = nil
             attachedWindow = nil
             marker = nil
             capturedResponder = nil
+        }
+
+        private func updateScrollObservation(for marker: UIView, active: Bool) {
+            guard active else {
+                scrollObservation?.invalidate()
+                scrollObservation = nil
+                observedScrollView = nil
+                return
+            }
+            guard let scrollView = FeedbackKeyboardDismissHitTest.findPrimaryScrollView(near: marker) else { return }
+            if scrollView.keyboardDismissMode != .onDrag {
+                scrollView.keyboardDismissMode = .onDrag
+            }
+            guard observedScrollView !== scrollView else { return }
+            observedScrollView = scrollView
+            scrollObservation?.invalidate()
+            scrollObservation = scrollView.observe(\.contentOffset, options: [.new]) { scroll, _ in
+                MainActor.assumeIsolated {
+                    if scroll.isDragging, FeedbackKeyboard.activeTextInput(in: scroll.window) != nil {
+                        FeedbackKeyboard.dismiss(in: scroll.window)
+                    }
+                }
+            }
         }
 
         private func handleTapEnd(elapsed: Double, movement: Double) {

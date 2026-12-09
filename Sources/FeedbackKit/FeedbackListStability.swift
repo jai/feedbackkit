@@ -374,6 +374,7 @@ struct FeedbackPendingOrderPill: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
+        .feedbackKeyboardDismissExcluded()
         .padding(.top, ChatSpace.sm)
         .transition(.move(edge: .top).combined(with: .opacity))
         .accessibilityIdentifier("feedback-list-order-update")

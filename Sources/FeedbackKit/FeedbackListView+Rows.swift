@@ -46,6 +46,7 @@ extension FeedbackListView {
                     .buttonStyle(.borderless)
                     .chatTextStyle(.control)
                     .disabled(model.isLoadingList)
+                    .feedbackKeyboardDismissExcluded()
                     .accessibilityIdentifier("feedback-list-retry")
                 }
                 .padding(.horizontal, cardHorizontalInset)
@@ -172,6 +173,7 @@ extension FeedbackListView {
             .buttonStyle(.borderless)
             .chatTextStyle(.control)
             .disabled(model.isLoadingList)
+            .feedbackKeyboardDismissExcluded()
             .accessibilityIdentifier("feedback-list-retry")
         }
         .padding(FeedbackCardMetrics.inlineInsets)
@@ -243,6 +245,7 @@ extension FeedbackListView {
                     model.areaFilter = nil
                 }
                 .chatTextStyle(.control)
+                .feedbackKeyboardDismissExcluded()
                 .accessibilityIdentifier("feedback-filter-reset")
             }
             .padding(FeedbackCardMetrics.inlineInsets)
@@ -295,6 +298,7 @@ extension FeedbackListView {
             }
             .buttonStyle(.borderless)
             .chatTextStyle(.control)
+            .feedbackKeyboardDismissExcluded()
             .padding(.horizontal, cardHorizontalInset)
             .padding(.vertical, ChatSpace.sm)
             .listRowInsets(EdgeInsets())
@@ -313,6 +317,7 @@ extension FeedbackListView {
                         }
                         .buttonStyle(.borderless)
                         .chatTextStyle(.control)
+                        .feedbackKeyboardDismissExcluded()
                         .accessibilityIdentifier("feedback-unarchive")
                     }
                     .padding(.horizontal, cardHorizontalInset)

@@ -119,6 +119,18 @@ test("passes when .feedbackKeyboardDismissal() is chained directly or applied on
   `;
   assert.deepEqual(rules("Sources/FeedbackKit/GoodList.swift", direct), []);
 
+  const searchListMode = `
+    struct SearchList: View {
+      var body: some View {
+        List {
+          Text("Row")
+        }
+        .feedbackKeyboardDismissal(.searchList)
+      }
+    }
+  `;
+  assert.deepEqual(rules("Sources/FeedbackKit/SearchList.swift", searchListMode), []);
+
   const helperWrapper = `
     struct GoodWrapper: View {
       let hasSelection: Bool

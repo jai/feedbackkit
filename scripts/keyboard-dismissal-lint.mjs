@@ -374,12 +374,12 @@ function checkScrollableContainers(normalizedPath, rawLines, stripped, violation
     if (hasValidOptOut(rawLines, line)) continue;
 
     const chained = extractChainedModifiers(stripped, containerEnd);
-    if (/\.\s*feedbackKeyboardDismissal\s*\(\s*\)/.test(chained)) continue;
+    if (/\.\s*feedbackKeyboardDismissal\s*\(/.test(chained)) continue;
 
     const scope = findEnclosingMemberScope(stripped, startOffset);
     if (scope) {
       const scopeText = stripped.slice(scope.start, scope.end + 1);
-      if (/\.\s*feedbackKeyboardDismissal\s*\(\s*\)/.test(scopeText)) {
+      if (/\.\s*feedbackKeyboardDismissal\s*\(/.test(scopeText)) {
         continue;
       }
     }

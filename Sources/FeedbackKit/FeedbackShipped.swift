@@ -303,6 +303,7 @@ struct FeedbackShippedSection: View {
                     .accessibilityIdentifier("feedback-shipped-header-commit-\(commit.sha.prefix(7))")
                 }
             }
+            .feedbackKeyboardDismissExcluded()
         }
         .font(theme.font(.footnote))
         .padding(FeedbackCardMetrics.inlineInsets)
