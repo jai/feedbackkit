@@ -195,8 +195,10 @@ private extension FeedbackSearchPullAndKeyboardUITests {
 
         let topLimit = scrollableTopLimit(in: app, list: list)
         let keyboardTop = app.keyboards.firstMatch.frame.minY
-        let bottomLimit = min(list.frame.maxY - 24, keyboardTop - 48)
-        XCTAssertGreaterThan(bottomLimit - topLimit, 60, "list viewport above keyboard must be scrollable")
+        let clearBottom = min(list.frame.maxY - 24, keyboardTop - 48)
+        XCTAssertGreaterThan(clearBottom - topLimit, 60, "list viewport above keyboard must be scrollable")
+        // Stay clear of iPadOS's keyboard shortcut/glass bezel above keyboard.frame.minY while dragging the list.
+        let bottomLimit = topLimit + (clearBottom - topLimit) * 0.72
 
         let window = app.windows.firstMatch
         let dragFrom = window.coordinate(withNormalizedOffset: .zero)
@@ -300,6 +302,8 @@ private extension FeedbackSearchPullAndKeyboardUITests {
         let clear = searchField.buttons["Clear text"].firstMatch
         if clear.exists, clear.isHittable {
             clear.tap()
+            searchField.tap()
+            _ = waitForKeyboard(in: app, visible: true, timeout: 4)
         } else if let current = searchField.value as? String, !current.isEmpty {
             searchField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }
