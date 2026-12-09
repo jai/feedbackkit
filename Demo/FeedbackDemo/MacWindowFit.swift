@@ -33,8 +33,9 @@ struct FitWindowToVisibleScreen: NSViewRepresentable {
     private static func clamp(_ window: NSWindow) {
         guard let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
         var frame = window.frame
-        if frame.width > visible.width {
-            frame.size.width = visible.width
+        let maxWidth = min(CGFloat(980), visible.width)
+        if frame.width > maxWidth {
+            frame.size.width = maxWidth
         }
         if frame.height > visible.height {
             frame.size.height = visible.height

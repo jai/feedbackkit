@@ -6,6 +6,10 @@ import SwiftUI
 struct FeedbackDemoApp: App {
     @State private var demo = DemoState()
 
+    #if os(macOS)
+    init() { UserDefaults.standard.set(true, forKey: "ApplePersistenceIgnoreState") }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             DemoRootView(demo: demo)
@@ -15,7 +19,6 @@ struct FeedbackDemoApp: App {
         }
         #if os(macOS)
         .defaultSize(width: 980, height: 680)
-        .restorationBehavior(.disabled)
         #endif
     }
 }
