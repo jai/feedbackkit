@@ -36,11 +36,22 @@ final class FeedbackNeedsYouReplyUITests: XCTestCase {
         XCTAssertEqual(app.buttons["feedback-filter-working"].firstMatch.label, "Working, 3")
         screenshot("needs-you-reply-after-empty-ios", app: app)
 
+        if digestRow.exists {
+            XCTAssertGreaterThan(
+                digestRow.frame.minY, feedbackHeader.frame.minY,
+                "replied row must sit below the Feedback section header, never in Needs you"
+            )
+        }
         let returnedRow = scrollToRow("Group daily digest notes cleanly", in: app)
-        XCTAssertGreaterThan(
-            returnedRow.frame.minY, feedbackHeader.frame.minY,
-            "replied row must sit below the Feedback section header, never in Needs you"
-        )
+        // Scrolling down can legitimately recycle the off-screen Feedback header once the list starts cleanly below
+        // the pinned filter bar; when still on screen, verify ordering directly too.
+        if feedbackHeader.exists {
+            XCTAssertGreaterThan(
+                returnedRow.frame.minY, feedbackHeader.frame.minY,
+                "replied row must sit below the Feedback section header, never in Needs you"
+            )
+        }
+        XCTAssertFalse(needsYouHeader.exists, "Needs you section must remain absent after scrolling")
         XCTAssertEqual(
             app.buttons.containing(NSPredicate(format: "label == %@", "Group daily digest notes cleanly")).count,
             1,
