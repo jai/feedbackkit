@@ -24,7 +24,7 @@ repos:
         language: system
         pass_filenames: false
         stages: [pre-push]
-        files: '^(Sources|Tests|worker|sample-worker|runner)/|^(Package\.|Makefile|mise.toml|requirements-test.txt|pytest.ini|ruff.toml|\.swiftlint.yml)'
+        files: '^(Sources|Tests|scripts|worker|sample-worker|runner)/|^(Package\.|Makefile|mise.toml|requirements-test.txt|pytest.ini|ruff.toml|\.swiftlint.yml)'
       - id: secrets
         name: Check staged secrets
         entry: mise exec gitleaks@8.30.1 -- gitleaks git --pre-commit --staged --redact --no-banner
