@@ -75,13 +75,16 @@ struct FeedbackStatusFilterBar: View {
             }
             .animation(reduceMotion ? nil : ChatMotion.swap, value: selection)
             .padding(.horizontal, barHorizontalPadding)
+            #if os(iOS)
+            .feedbackHorizontalScrollSafeAreaGuard()
+            #endif
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, verticalPadding)
         .padding(.bottom, showsBottomDivider ? verticalPadding : 4)
-        .background(theme.groundPage)
+        .background(theme.groundPage, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) {
             if showsBottomDivider {
                 theme.line
@@ -89,6 +92,7 @@ struct FeedbackStatusFilterBar: View {
                     .frame(height: FeedbackCardMetrics.hairline)
             }
         }
+        .feedbackKeyboardDismissExcluded()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedback-status-filter-bar")
     }

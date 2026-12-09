@@ -144,6 +144,7 @@ public struct FeedbackListColumn: View {
         }
         .environment(\.feedbackCardHorizontalInset, ChatSpace.md)
         .contentMargins(.horizontal, 0, for: .scrollContent)
+        .inlineNavigationTitle()
         .navigationTitle("Feedback")
         .toolbar {
             if showsComposeButton {

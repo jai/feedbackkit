@@ -149,9 +149,11 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
                 break
             }
             if target.exists, target.frame.minY <= topClearance {
-                dragList(fromY: 0.48, toY: 0.70)
+                dragList(fromY: 0.52, toY: 0.64, velocity: .slow)
+            } else if target.exists, target.frame.maxY >= screen.height * 0.80 {
+                dragList(fromY: 0.64, toY: 0.52, velocity: .slow)
             } else {
-                dragList(fromY: 0.76, toY: 0.44)
+                dragList(fromY: 0.76, toY: 0.44, velocity: .default)
             }
         }
         XCTAssertTrue(target.waitForExistence(timeout: 5), "expected anchor row '\(title)' to be visible mid-list")
@@ -160,10 +162,10 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         return target
     }
 
-    private func dragList(fromY: CGFloat, toY: CGFloat) {
+    private func dragList(fromY: CGFloat, toY: CGFloat, velocity: XCUIGestureVelocity = .default) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: fromY))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: toY))
-        start.press(forDuration: 0.05, thenDragTo: end)
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0.05)
     }
 
     private func row(_ title: String) -> XCUIElement {

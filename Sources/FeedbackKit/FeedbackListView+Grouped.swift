@@ -48,6 +48,35 @@ extension FeedbackListView {
         cardHorizontalInset
         #endif
     }
+
+    @ViewBuilder var deleteConfirmationButtons: some View {
+        if let target = pendingDeleteThread {
+            let hooks = rowActions(target)
+            Button("Delete", role: .destructive) {
+                pendingDeleteThread = nil
+                if let delete = hooks.delete {
+                    performAction(delete, on: target)
+                }
+            }
+            .chatTextStyle(.control)
+            .accessibilityIdentifier(hooks.identifiers.confirmDelete ?? "")
+            Button("Cancel", role: .cancel) {
+                pendingDeleteThread = nil
+            }
+            .chatTextStyle(.control)
+            .accessibilityIdentifier(hooks.identifiers.cancelDelete ?? "")
+        }
+    }
+
+    @ViewBuilder var pendingOrderPill: some View {
+        if model.hasPendingListOrderChanges {
+            FeedbackPendingOrderPill(label: model.pendingListUpdateLabel) {
+                withAnimation(ChatMotion.fold) {
+                    model.applyPendingListOrder()
+                }
+            }
+        }
+    }
 }
 
 extension View {

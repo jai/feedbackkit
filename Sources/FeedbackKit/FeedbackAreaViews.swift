@@ -65,18 +65,22 @@ struct FeedbackAreaFilterBar: View {
             }
             .animation(reduceMotion ? nil : ChatMotion.swap, value: normalizedSelectedAreaID)
             .padding(.horizontal, barHorizontalPadding)
+            #if os(iOS)
+            .feedbackHorizontalScrollSafeAreaGuard()
+            #endif
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 2)
         .padding(.bottom, verticalPadding)
-        .background(theme.groundPage)
+        .background(theme.groundPage, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) {
             theme.line
                 .opacity(colorScheme == .dark ? 0.30 : 0.22)
                 .frame(height: FeedbackCardMetrics.hairline)
         }
+        .feedbackKeyboardDismissExcluded()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedback-area-filter-bar")
     }
@@ -264,6 +268,7 @@ struct FeedbackAreaSectionHeader: View {
                 headerContent
             }
             .buttonStyle(.plain)
+            .feedbackKeyboardDismissExcluded()
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")

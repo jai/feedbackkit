@@ -82,25 +82,14 @@ struct FeedbackListView: View {
     }
 
     var body: some View {
-        // Pin the filter bars as a top safe-area inset on the list rather than stacking horizontal ScrollViews above
-        // the list in a VStack: a top-edge horizontal ScrollView in a NavigationStack absorbs the navigation bar's top
-        // safe area and can shift its pills out of view after pushing and popping a conversation on iOS.
+        // On iOS/iPadOS, stack the pinned filter header above the List and decouple UINavigationBar's top scroll-edge
+        // tracking when filter bars are shown: UINavigationBar owns UISearchBar, while the List owns UIRefreshControl
+        // directly below the pinned pills so pulling down at any distance never slides UISearchBar over the pills.
+        // Horizontal pill strips disable vertical safe-area inset adjustment so More-tab push/pop keeps their vertical
+        // position anchored. On macOS, preserve the existing safeAreaInset geometry.
         // Do not animate the List container on background `model.list` mutations: implicit spring transactions over
         // UICollectionView trigger animated cell re-measurements that shift scroll position mid-read.
-        listContent
-            .modifier(FeedbackSearchModifier(
-                text: searchText,
-                isPresented: searchPresented,
-                isStacked: isStacked,
-                isEmbeddedColumn: isEmbeddedColumn
-            ))
-            .overlay(alignment: .top) {
-                pendingOrderPill
-                    .animation(reduceMotion ? nil : ChatMotion.fold, value: model.hasPendingListOrderChanges)
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                filterHeader
-            }
+        listContainer
             .task(id: ObjectIdentifier(model)) {
                 await model.ensureInitialLoad()
             }
@@ -124,6 +113,42 @@ struct FeedbackListView: View {
                 FeedbackNeedsYouMotion.animation(reduceMotion: reduceMotion),
                 value: model.needsYouLiveTransitionRevision
             )
+    }
+
+    @ViewBuilder private var listContainer: some View {
+        #if os(iOS)
+        VStack(spacing: 0) {
+            filterHeader
+            listContent
+                .overlay(alignment: .top) {
+                    pendingOrderPill
+                        .animation(reduceMotion ? nil : ChatMotion.fold, value: model.hasPendingListOrderChanges)
+                }
+        }
+        .modifier(FeedbackSearchModifier(
+            text: searchText,
+            isPresented: searchPresented,
+            isStacked: isStacked,
+            isEmbeddedColumn: isEmbeddedColumn
+        ))
+        .background(theme.groundPage.ignoresSafeArea())
+        .feedbackTopBarScrollBoundary(enabled: showsFilterBar)
+        #else
+        listContent
+            .modifier(FeedbackSearchModifier(
+                text: searchText,
+                isPresented: searchPresented,
+                isStacked: isStacked,
+                isEmbeddedColumn: isEmbeddedColumn
+            ))
+            .overlay(alignment: .top) {
+                pendingOrderPill
+                    .animation(reduceMotion ? nil : ChatMotion.fold, value: model.hasPendingListOrderChanges)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                filterHeader
+            }
+        #endif
     }
 
     @ViewBuilder private var listContent: some View {
@@ -167,35 +192,6 @@ struct FeedbackListView: View {
             model.isListScrolling = active
             if isScrolling != active {
                 isScrolling = active
-            }
-        }
-    }
-
-    @ViewBuilder private var deleteConfirmationButtons: some View {
-        if let target = pendingDeleteThread {
-            let hooks = rowActions(target)
-            Button("Delete", role: .destructive) {
-                pendingDeleteThread = nil
-                if let delete = hooks.delete {
-                    performAction(delete, on: target)
-                }
-            }
-            .chatTextStyle(.control)
-            .accessibilityIdentifier(hooks.identifiers.confirmDelete ?? "")
-            Button("Cancel", role: .cancel) {
-                pendingDeleteThread = nil
-            }
-            .chatTextStyle(.control)
-            .accessibilityIdentifier(hooks.identifiers.cancelDelete ?? "")
-        }
-    }
-
-    @ViewBuilder private var pendingOrderPill: some View {
-        if model.hasPendingListOrderChanges {
-            FeedbackPendingOrderPill(label: model.pendingListUpdateLabel) {
-                withAnimation(ChatMotion.fold) {
-                    model.applyPendingListOrder()
-                }
             }
         }
     }
@@ -262,7 +258,7 @@ extension FeedbackListView {
         }
         #if os(iOS)
         base
-            .feedbackKeyboardDismissal()
+            .feedbackKeyboardDismissal(.searchList)
             .background(
                 FeedbackListScrollStabilizer(
                     contentRevision: model.listContentRevision,
@@ -274,7 +270,7 @@ extension FeedbackListView {
             )
         #else
         base
-            .feedbackKeyboardDismissal()
+            .feedbackKeyboardDismissal(.searchList)
             .onKeyPress(.return) {
                 guard let id = selectedThread,
                       let thread = model.displayedFeedbackThreads.first(where: { $0.id == id }),

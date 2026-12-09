@@ -67,6 +67,7 @@ struct DemoRootView: View {
             }
         }
         .preferredColorScheme(captureScheme)
+        .demoPullToRefreshProbeIfRequested()
         .transformEnvironment(\.dynamicTypeSize) { size in
             if ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"] == "large" { size = .accessibility3 }
         }

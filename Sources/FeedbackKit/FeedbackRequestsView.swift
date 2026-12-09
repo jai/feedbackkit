@@ -215,6 +215,7 @@ public struct FeedbackRequestsView: View {
                     ideal: FeedbackSplitMetrics.currentPlatformSidebar.ideal,
                     max: FeedbackSplitMetrics.currentPlatformSidebar.max
                 )
+                .inlineNavigationTitle()
                 .navigationTitle("Feedback")
                 .sidebarSurface()
                 .toolbar {
