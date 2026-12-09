@@ -250,8 +250,14 @@ func TestDrainResendsAfterDelayAndStopsAtCap(t *testing.T) {
 		}
 		*now = now.Add(deliveryResendAfter + time.Second)
 	}
-	if len(fake.sends) != deliveryMaxSends {
-		t.Fatalf("typed %d times, want %d", len(fake.sends), deliveryMaxSends)
+	batches := 0
+	for _, sent := range fake.sends {
+		if sent != clearLine {
+			batches++
+		}
+	}
+	if batches != deliveryMaxSends || len(fake.keys) != deliveryMaxSends {
+		t.Fatalf("typed the batch %d times (Enter %d), want %d", batches, len(fake.keys), deliveryMaxSends)
 	}
 	if len(alerts) != 1 || pendingCount(t, q) != 1 {
 		t.Fatalf("alerts=%q pending=%d, want 1 alert and the event kept", alerts, pendingCount(t, q))
@@ -280,5 +286,26 @@ func TestWatchdogRelaunchesOnlyAfterShellPersists(t *testing.T) {
 	fake.foreground = claudeFG
 	if r := w.processDownReason(context.Background(), rc, tab); r != "" {
 		t.Fatalf("live agent: %q", r)
+	}
+}
+
+func TestDrainRetypesABatchThatNeverReachedEnter(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	// A runner died after recording the batch but before Enter; then an unrelated turn ran in the tab.
+	if err := setPending(q, &pendingDelivery{BlockID: "blk-main", NextLine: 1, Count: 1, SentAt: now.Add(-time.Minute), Sends: 1}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n",
+		status: []rex.ProgramStatusRecord{{State: "done", UpdatedAt: now.Add(-time.Second)}}}
+	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+	n, err := drainInbox(context.Background(), cfg, fake.client())
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v, want the batch typed again and acked", n, err)
+	}
+	if len(fake.sends) != 2 || fake.sends[0] != clearLine || !strings.Contains(fake.sends[1], "[user_reply]") || len(fake.keys) != 1 {
+		t.Fatalf("sends=%q keys=%q, want Ctrl-U, the batch, then Enter", fake.sends, fake.keys)
+	}
+	if pendingCount(t, q) != 0 {
+		t.Fatal("event still queued")
 	}
 }

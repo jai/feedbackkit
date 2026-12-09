@@ -85,6 +85,9 @@ type pendingDelivery struct {
 	SentAt   time.Time `json:"sent_at"`
 	Sends    int       `json:"sends"`
 	Alerted  bool      `json:"alerted,omitempty"`
+	// Entered is set just before Enter. A batch recorded without it was at most typed, never submitted,
+	// so a later turn is not its evidence; it is cleared from the input box and typed again.
+	Entered bool `json:"entered,omitempty"`
 }
 
 func pendingPath(q *inbox.Queue) string {
@@ -210,7 +213,7 @@ var alertDelivery = func(msg string) { alertCoordinatorDown(msg) }
 func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, q *inbox.Queue, events []inbox.Event, nextLine int, screen string) (int, error) {
 	// A batch typed earlier: ack it if the agent has taken it since; otherwise wait or re-send.
 	p := getPending(q)
-	if p != nil && p.BlockID == tab.BlockID {
+	if p != nil && p.BlockID == tab.BlockID && p.Entered {
 		if recs, err := rc.ProgramStatus(ctx, tab.SessionID, tab.BlockID); err == nil && takenSince(recs, p.SentAt) {
 			if err := q.Ack(p.NextLine); err != nil {
 				return 0, err
@@ -261,6 +264,13 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 		return 0, err
 	}
 	restore := func() { _ = setPending(q, p) }
+	if p != nil {
+		// A re-send: clear whatever an earlier attempt left typed but unsubmitted.
+		if err := rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine); err != nil {
+			restore()
+			return 0, err
+		}
+	}
 	if err := rc.SendText(ctx, tab.SessionID, tab.BlockID, msg); err != nil {
 		restore()
 		return 0, err
@@ -273,6 +283,12 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 			return 0, err
 		}
 		return 0, fmt.Errorf("%w (%s: %s before Enter); %d event(s) kept", errAgentNotLive, spec.Role, reason, len(events))
+	}
+	np.Entered = true
+	if err := setPending(q, np); err != nil {
+		_ = rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine)
+		restore()
+		return 0, err
 	}
 	if err := rc.SendKey(ctx, tab.SessionID, tab.BlockID, "enter"); err != nil {
 		return 0, err // Enter may have gone through; the batch stays pending
