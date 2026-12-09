@@ -164,11 +164,11 @@ final class FeedbackMacNeedsYouReplyUITests: XCTestCase {
             let matches = app.descendants(matching: .any).matching(identifier: identifier)
             for index in 0..<matches.count {
                 let badge = matches.element(boundBy: index)
-                guard badge.exists, !badge.frame.isEmpty else { continue }
-                let insideNeedsYou = badge.frame.midY > sectionTopY && badge.frame.midY < sectionBottomY
+                guard let badgeFrame = badge.snapshotFrame, !badgeFrame.isEmpty else { continue }
+                let insideNeedsYou = badgeFrame.midY > sectionTopY && badgeFrame.midY < sectionBottomY
                 XCTAssertFalse(
                     insideNeedsYou,
-                    "badge \(identifier) at y=\(badge.frame.midY) must never appear inside Needs you (\(sectionTopY)...\(sectionBottomY))"
+                    "badge \(identifier) at y=\(badgeFrame.midY) must never appear inside Needs you (\(sectionTopY)...\(sectionBottomY))"
                 )
             }
         }

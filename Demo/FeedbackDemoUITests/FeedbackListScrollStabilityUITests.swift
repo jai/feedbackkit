@@ -141,17 +141,21 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["feedback-filter-all"].firstMatch.waitForExistence(timeout: 10))
 
         let areaBar = app.descendants(matching: .any)["feedback-area-filter-bar"].firstMatch
-        let headerBottom = areaBar.exists ? areaBar.frame.maxY : screen.height * 0.38
+        let headerBottom = areaBar.snapshotFrame?.maxY ?? screen.height * 0.38
         let topClearance = max(screen.height * 0.42, headerBottom + 20)
 
         for _ in 0..<8 {
-            if target.exists, target.isHittable, target.frame.minY > topClearance, target.frame.maxY < screen.height * 0.80 {
-                break
-            }
-            if target.exists, target.frame.minY <= topClearance {
-                dragList(fromY: 0.52, toY: 0.64, velocity: .slow)
-            } else if target.exists, target.frame.maxY >= screen.height * 0.80 {
-                dragList(fromY: 0.64, toY: 0.52, velocity: .slow)
+            if let targetFrame = target.snapshotFrame {
+                if target.isHittable, targetFrame.minY > topClearance, targetFrame.maxY < screen.height * 0.80 {
+                    break
+                }
+                if targetFrame.minY <= topClearance {
+                    dragList(fromY: 0.52, toY: 0.64, velocity: .slow)
+                } else if targetFrame.maxY >= screen.height * 0.80 {
+                    dragList(fromY: 0.64, toY: 0.52, velocity: .slow)
+                } else {
+                    dragList(fromY: 0.76, toY: 0.44, velocity: .default)
+                }
             } else {
                 dragList(fromY: 0.76, toY: 0.44, velocity: .default)
             }

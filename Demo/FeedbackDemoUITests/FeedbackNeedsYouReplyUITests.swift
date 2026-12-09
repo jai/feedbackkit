@@ -36,18 +36,18 @@ final class FeedbackNeedsYouReplyUITests: XCTestCase {
         XCTAssertEqual(app.buttons["feedback-filter-working"].firstMatch.label, "Working, 3")
         screenshot("needs-you-reply-after-empty-ios", app: app)
 
-        if digestRow.exists {
+        if let digestFrame = digestRow.snapshotFrame, let headerFrame = feedbackHeader.snapshotFrame {
             XCTAssertGreaterThan(
-                digestRow.frame.minY, feedbackHeader.frame.minY,
+                digestFrame.minY, headerFrame.minY,
                 "replied row must sit below the Feedback section header, never in Needs you"
             )
         }
         let returnedRow = scrollToRow("Group daily digest notes cleanly", in: app)
         // Scrolling down can legitimately recycle the off-screen Feedback header once the list starts cleanly below
         // the pinned filter bar; when still on screen, verify ordering directly too.
-        if feedbackHeader.exists {
+        if let headerFrame = feedbackHeader.snapshotFrame, let returnedFrame = returnedRow.snapshotFrame {
             XCTAssertGreaterThan(
-                returnedRow.frame.minY, feedbackHeader.frame.minY,
+                returnedFrame.minY, headerFrame.minY,
                 "replied row must sit below the Feedback section header, never in Needs you"
             )
         }
@@ -180,11 +180,11 @@ final class FeedbackNeedsYouReplyUITests: XCTestCase {
             let matches = app.descendants(matching: .any).matching(identifier: identifier)
             for index in 0..<matches.count {
                 let badge = matches.element(boundBy: index)
-                guard badge.exists, !badge.frame.isEmpty else { continue }
-                let insideNeedsYou = badge.frame.midY > sectionTopY && badge.frame.midY < sectionBottomY
+                guard let badgeFrame = badge.snapshotFrame, !badgeFrame.isEmpty else { continue }
+                let insideNeedsYou = badgeFrame.midY > sectionTopY && badgeFrame.midY < sectionBottomY
                 XCTAssertFalse(
                     insideNeedsYou,
-                    "badge \(identifier) at y=\(badge.frame.midY) must never appear inside Needs you (\(sectionTopY)...\(sectionBottomY))"
+                    "badge \(identifier) at y=\(badgeFrame.midY) must never appear inside Needs you (\(sectionTopY)...\(sectionBottomY))"
                 )
             }
         }

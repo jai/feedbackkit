@@ -96,7 +96,9 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         let coordinatorRow = app.buttons["feedback-coordinator-row"].firstMatch
         XCTAssertTrue(coordinatorRow.waitForExistence(timeout: 5))
         let allChip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "All")).firstMatch
-        if allChip.exists, coordinatorRow.frame.minY < allChip.frame.maxY + 60 {
+        if let chipFrame = allChip.snapshotFrame,
+           let rowFrame = coordinatorRow.snapshotFrame,
+           rowFrame.minY < chipFrame.maxY + 60 {
             app.collectionViews.firstMatch.swipeDown()
         }
         XCTAssertTrue(coordinatorRow.waitForExistence(timeout: 5) && coordinatorRow.isHittable)
@@ -126,12 +128,17 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
     private func waitForSidebarDismissed(newButton: XCUIElement, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if !newButton.exists || !newButton.isHittable || newButton.frame.maxX <= 1 {
+            if isSidebarDismissed(newButton: newButton) {
                 return true
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
-        return !newButton.exists || !newButton.isHittable || newButton.frame.maxX <= 1
+        return isSidebarDismissed(newButton: newButton)
+    }
+
+    private func isSidebarDismissed(newButton: XCUIElement) -> Bool {
+        guard let frame = newButton.snapshotFrame else { return true }
+        return frame.isEmpty || frame.maxX <= 1 || !newButton.isHittable
     }
 
     private func openSidebar() {

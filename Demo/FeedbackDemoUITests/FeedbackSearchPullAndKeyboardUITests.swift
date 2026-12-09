@@ -34,8 +34,8 @@ final class FeedbackSearchPullAndKeyboardUITests: XCTestCase {
         assertSearchAboveStatusBar(searchField, statusBar, phase: "resting")
 
         // Partial pull (~110pt) then full pull-to-refresh (~520pt); DemoPullToRefreshProbe samples every frame.
-        pullDownList(in: app, list: list, below: areaBar.exists ? areaBar : statusBar, distance: 120)
-        pullDownList(in: app, list: list, below: areaBar.exists ? areaBar : statusBar, distance: 520)
+        pullDownList(in: app, list: list, belowY: areaBar.snapshotFrame?.maxY ?? statusBar.frame.maxY, distance: 120)
+        pullDownList(in: app, list: list, belowY: areaBar.snapshotFrame?.maxY ?? statusBar.frame.maxY, distance: 520)
 
         let metrics = app.descendants(matching: .any)["demo-ptr-metrics"].firstMatch
         XCTAssertTrue(metrics.waitForExistence(timeout: 5), "pull-to-refresh metrics probe should report live geometry")
@@ -146,11 +146,11 @@ private extension FeedbackSearchPullAndKeyboardUITests {
     private func pullDownList(
         in app: XCUIApplication,
         list: XCUIElement,
-        below header: XCUIElement,
+        belowY headerBottom: CGFloat,
         distance: CGFloat
     ) {
         let window = app.windows.firstMatch
-        let startY = min(list.frame.maxY - 60, header.frame.maxY + 32)
+        let startY = min(list.frame.maxY - 60, headerBottom + 32)
         let endY = min(window.frame.maxY - 40, startY + distance)
         let start = window.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: list.frame.midX, dy: startY))
@@ -260,7 +260,7 @@ private extension FeedbackSearchPullAndKeyboardUITests {
     private func scrollableTopLimit(in app: XCUIApplication, list: XCUIElement) -> CGFloat {
         let areaBar = app.descendants(matching: .any)["feedback-area-filter-bar"].firstMatch
         let statusBar = app.descendants(matching: .any)["feedback-status-filter-bar"].firstMatch
-        let headerBottom = areaBar.exists ? areaBar.frame.maxY : (statusBar.exists ? statusBar.frame.maxY : list.frame.minY)
+        let headerBottom = areaBar.snapshotFrame?.maxY ?? statusBar.snapshotFrame?.maxY ?? list.frame.minY
         return max(list.frame.minY + 12, headerBottom + 16)
     }
 
@@ -272,8 +272,10 @@ private extension FeedbackSearchPullAndKeyboardUITests {
         keyboardTop: CGFloat
     ) -> CGPoint {
         let sectionHeader = app.descendants(matching: .any)["feedback-threads-section-label"].firstMatch
-        if sectionHeader.exists, sectionHeader.frame.minY >= topLimit, sectionHeader.frame.maxY <= keyboardTop - 8 {
-            return CGPoint(x: sectionHeader.frame.midX, y: sectionHeader.frame.midY)
+        if let headerFrame = sectionHeader.snapshotFrame,
+           headerFrame.minY >= topLimit,
+           headerFrame.maxY <= keyboardTop - 8 {
+            return CGPoint(x: headerFrame.midX, y: headerFrame.midY)
         }
         let emptyY = min(keyboardTop - 24, targetRow.frame.maxY + 40)
         XCTAssertGreaterThan(emptyY, targetRow.frame.maxY + 8, "empty list area below row must exist")
@@ -292,10 +294,12 @@ private extension FeedbackSearchPullAndKeyboardUITests {
     }
 
     private func isSoftwareKeyboardVisible(in app: XCUIApplication) -> Bool {
-        let keyboard = app.keyboards.firstMatch
-        return keyboard.exists
-            && keyboard.frame.height > 120
-            && keyboard.frame.minY < app.windows.firstMatch.frame.maxY - 20
+        guard let frame = app.keyboards.firstMatch.snapshotFrame,
+              let windowFrame = app.windows.firstMatch.snapshotFrame
+        else {
+            return false
+        }
+        return frame.height > 120 && frame.minY < windowFrame.maxY - 20
     }
 
     private func clearAndType(in app: XCUIApplication, searchField: XCUIElement, text: String) {

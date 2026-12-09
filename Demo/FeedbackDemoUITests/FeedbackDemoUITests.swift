@@ -301,7 +301,7 @@ private extension FeedbackDemoUITests {
         }
         let dialog = app.sheets.firstMatch
         let screen = app.windows.firstMatch.frame
-        let frame = dialog.exists ? dialog.frame : CGRect(x: 0, y: screen.midY, width: screen.width, height: 0)
+        let frame = dialog.snapshotFrame ?? CGRect(x: 0, y: screen.midY, width: screen.width, height: 0)
         let y = frame.minY > 200 ? (frame.minY - 60) / screen.height : (frame.maxY + 60) / screen.height
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: min(max(y, 0.15), 0.95))).tap()
         XCTAssertTrue(dialog.waitForNonExistence(timeout: 3), "the confirmation dialog stayed open")
@@ -330,13 +330,7 @@ private extension FeedbackDemoUITests {
         let deadline = Date().addingTimeInterval(timeout)
         var previous: CGRect?
         while Date() < deadline {
-            guard element.isHittable else {
-                previous = nil
-                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-                continue
-            }
-            let current = element.frame
-            guard !current.isEmpty else {
+            guard let current = element.snapshotFrame, !current.isEmpty, element.isHittable else {
                 previous = nil
                 RunLoop.current.run(until: Date().addingTimeInterval(0.2))
                 continue
