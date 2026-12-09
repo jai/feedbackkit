@@ -14,7 +14,7 @@ extension DemoRole {
                     agent: self == .everyone ? nil : Self.agent(of: $0), shipped: $0.chat.shipped,
                     initialMessage: $0.chat.messages.first?.text, area: $0.area,
                     lastAgentAt: $0.chat.messages.contains { !$0.isJai } ? timestamp : nil,
-                    lastSentAt: $0.chat.messages.contains(\.isJai) ? timestamp : nil
+                    lastSentAt: $0.chat.messages.contains(where: \.isJai) ? timestamp : nil
                 )
             },
             builderOnline: true,
