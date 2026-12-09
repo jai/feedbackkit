@@ -1,0 +1,305 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/rex"
+)
+
+// Inbox delivery only types into a live agent, and only acks once the agent has taken the batch.
+//
+// After the 7 Dec 2026 reboot the runner typed four events into a bare zsh (the coordinator had not
+// come back yet) and acked them at once, so they were lost. Now:
+//   - before typing, the tab's foreground program must be the agent (not a shell, not an exited pane)
+//     and its screen must not show an exit or a usage limit; otherwise the events stay queued and the
+//     watchdog relaunches the agent;
+//   - a batch is typed only into an agent at rest (no working or blocked status), and the foreground is
+//     checked again between the text and Enter;
+//   - after typing, the batch is acked only when the tab's OSC 7501 status moves to working, blocked
+//     or done after the send (the turn the batch started). Until then the batch stays pending, in a
+//     file next to the inbox: later drains, also from a restarted runner, look for that evidence again
+//     and re-send only after deliveryResendAfter. A file lock keeps two processes from delivering at once.
+
+var errAgentNotLive = errors.New("agent not live in tab")
+
+var (
+	// deliveryWait is how long one drain waits for the agent to take a batch before leaving it pending.
+	deliveryWait = 20 * time.Second
+	// deliveryPoll is how often the drain reads the tab's status while it waits.
+	deliveryPoll = time.Second
+	// deliveryResendAfter is how long a pending batch waits for late evidence before it is typed again.
+	deliveryResendAfter = 2 * time.Minute
+	// deliveryMaxSends caps how often one batch is typed before the runner alerts and stops re-sending.
+	deliveryMaxSends = 3
+	// deliveryNow is the clock, replaceable in tests.
+	deliveryNow = time.Now
+)
+
+// agentProgramNames lists the foreground program names that count as the tab's agent.
+func agentProgramNames(agent string) []string {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "agy", "antigravity":
+		return []string{"antigravity", "agy"}
+	case "codex":
+		return []string{"codex"}
+	default:
+		// Claude Code renames its process to its version, so argv[0] (`claude`) is what matches.
+		return []string{"claude", "claude-switch"}
+	}
+}
+
+// agentLiveReason returns "" when the agent runs in the tab and can take input, otherwise why not.
+func agentLiveReason(proc *rex.BlockProcessInfo, screen, agent string) string {
+	if proc == nil || proc.Foreground == nil || (proc.Foreground.Name == "" && proc.Foreground.Argv0 == "") {
+		return "no program in the tab (exited)"
+	}
+	fg := proc.Foreground
+	if fg.IsShell() {
+		return fmt.Sprintf("a shell (%s) is in the foreground, not the agent", fg.Name)
+	}
+	if !fg.Is(agentProgramNames(agent)...) {
+		return fmt.Sprintf("%q is in the foreground, not the agent", fg.Name)
+	}
+	if reason := coordinatorDownReason(screen); reason != "" {
+		return "the agent's screen shows " + reason
+	}
+	return ""
+}
+
+// pendingDelivery is a batch typed into a tab whose take has not been confirmed yet. It is kept in a
+// file next to the inbox, so a restarted runner or a separate `drain` sees it and does not type it again.
+type pendingDelivery struct {
+	BlockID  string    `json:"block_id"`
+	NextLine int       `json:"next_line"`
+	Count    int       `json:"count"`
+	SentAt   time.Time `json:"sent_at"`
+	Sends    int       `json:"sends"`
+	Alerted  bool      `json:"alerted,omitempty"`
+	// Entered is set just before Enter. A batch recorded without it was at most typed, never submitted,
+	// so a later turn is not its evidence; it is cleared from the input box and typed again.
+	Entered bool `json:"entered,omitempty"`
+}
+
+func pendingPath(q *inbox.Queue) string {
+	return filepath.Join(q.Dir, q.Prefix+"delivery-pending.json")
+}
+
+func getPending(q *inbox.Queue) *pendingDelivery {
+	raw, err := os.ReadFile(pendingPath(q))
+	if err != nil {
+		return nil
+	}
+	var p pendingDelivery
+	if json.Unmarshal(raw, &p) != nil || p.BlockID == "" {
+		return nil
+	}
+	return &p
+}
+
+func setPending(q *inbox.Queue, p *pendingDelivery) error {
+	path := pendingPath(q)
+	if p == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(q.Dir, 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// lockDelivery takes the target's delivery lock without waiting. ok is false when another process
+// (a `drain`, or the serve daemon) is delivering to the same tab.
+func lockDelivery(q *inbox.Queue) (unlock func(), ok bool, err error) {
+	if err := os.MkdirAll(q.Dir, 0o700); err != nil {
+		return nil, false, err
+	}
+	f, err := os.OpenFile(filepath.Join(q.Dir, q.Prefix+"delivery.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("lock delivery: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, true, nil
+}
+
+// busy reports whether the tab's status shows a turn in progress. A batch is typed only into an agent
+// at rest, so any status change after the send belongs to the turn the batch started.
+func busy(records []rex.ProgramStatusRecord) bool {
+	for _, r := range records {
+		if r.State == "working" || r.State == "blocked" {
+			return true
+		}
+	}
+	return false
+}
+
+// takenSince reports whether the tab's status changed to working, blocked or done after since. Because
+// a batch is only typed into an agent at rest (see busy), such a change is the turn the batch started.
+func takenSince(records []rex.ProgramStatusRecord, since time.Time) bool {
+	for _, r := range records {
+		switch r.State {
+		case "working", "blocked", "done":
+			if r.UpdatedAt.After(since) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// waitTaken polls the tab's status until the agent takes the batch sent at since, or wait runs out.
+func waitTaken(ctx context.Context, rc *rex.Client, sessionID, blockID string, since time.Time, wait time.Duration) bool {
+	deadline := deliveryNow().Add(wait)
+	for {
+		if recs, err := rc.ProgramStatus(ctx, sessionID, blockID); err == nil && takenSince(recs, since) {
+			return true
+		}
+		if !deliveryNow().Before(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(deliveryPoll):
+		}
+	}
+}
+
+// liveReason reads the tab's foreground program and returns "" when the agent runs there.
+func liveReason(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, screen string) (string, error) {
+	proc, err := rc.BlockProcess(ctx, tab.SessionID, tab.BlockID)
+	if err != nil {
+		return "", fmt.Errorf("read %s process before drain: %w", spec.Role, err)
+	}
+	return agentLiveReason(proc, screen, spec.Agent), nil
+}
+
+// clearLine is Ctrl-U: it erases a typed line in a shell prompt and in the agents' input boxes.
+const clearLine = "\x15"
+
+var alertDelivery = func(msg string) { alertCoordinatorDown(msg) }
+
+// deliverBatch types the pending events into a live agent at rest and acks them once the agent has
+// taken them. It returns how many events were acked. The caller holds the target's delivery lock.
+func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, q *inbox.Queue, events []inbox.Event, nextLine int, screen string) (int, error) {
+	// A batch typed earlier: ack it if the agent has taken it since; otherwise wait or re-send.
+	p := getPending(q)
+	if p != nil && p.BlockID == tab.BlockID && p.Entered {
+		if recs, err := rc.ProgramStatus(ctx, tab.SessionID, tab.BlockID); err == nil && takenSince(recs, p.SentAt) {
+			if err := q.Ack(p.NextLine); err != nil {
+				return 0, err
+			}
+			_ = setPending(q, nil)
+			log.Printf("%s took the batch of %d event(s) sent %s ago", spec.Role, p.Count, deliveryNow().Sub(p.SentAt).Round(time.Second))
+			return p.Count, nil
+		}
+		if deliveryNow().Sub(p.SentAt) < deliveryResendAfter {
+			return 0, nil
+		}
+		if p.Sends >= deliveryMaxSends {
+			if !p.Alerted {
+				alertDelivery(fmt.Sprintf("%s has not taken %d inbox event(s) after %d sends; kept queued", spec.Role, len(events), p.Sends))
+				p.Alerted = true
+				_ = setPending(q, p)
+			}
+			return 0, nil
+		}
+	}
+	// Otherwise (re-)send: nothing pending, the tab changed (a relaunched agent), or no take was seen.
+
+	reason, err := liveReason(ctx, rc, spec, tab, screen)
+	if err != nil {
+		return 0, err
+	}
+	if reason != "" {
+		return 0, fmt.Errorf("%w (%s: %s); %d event(s) kept", errAgentNotLive, spec.Role, reason, len(events))
+	}
+	recs, err := rc.ProgramStatus(ctx, tab.SessionID, tab.BlockID)
+	if err != nil {
+		return 0, fmt.Errorf("read %s status before drain: %w", spec.Role, err)
+	}
+	if busy(recs) {
+		return 0, nil // the serve loop drains again when the turn ends
+	}
+
+	sends := 1
+	if p != nil && p.BlockID == tab.BlockID {
+		sends = p.Sends + 1
+	}
+	msg := inbox.FormatBatchFor(spec.Target, events)
+	sentAt := deliveryNow()
+	np := &pendingDelivery{BlockID: tab.BlockID, NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends}
+	// Recorded before typing: a runner that dies mid-delivery comes back to a pending batch, which it acks on
+	// the turn's evidence or re-sends after deliveryResendAfter, instead of typing it again at once.
+	if err := setPending(q, np); err != nil {
+		return 0, err
+	}
+	restore := func() { _ = setPending(q, p) }
+	if p != nil {
+		// A re-send: clear whatever an earlier attempt left typed but unsubmitted.
+		if err := rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine); err != nil {
+			restore()
+			return 0, err
+		}
+	}
+	if err := rc.SendText(ctx, tab.SessionID, tab.BlockID, msg); err != nil {
+		restore()
+		return 0, err
+	}
+	// Check again before Enter: an agent that exited meanwhile must not have a shell run the text.
+	if reason, err := liveReason(ctx, rc, spec, tab, ""); err != nil || reason != "" {
+		_ = rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine)
+		restore()
+		if err != nil {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w (%s: %s before Enter); %d event(s) kept", errAgentNotLive, spec.Role, reason, len(events))
+	}
+	np.Entered = true
+	if err := setPending(q, np); err != nil {
+		_ = rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine)
+		restore()
+		return 0, err
+	}
+	if err := rc.SendKey(ctx, tab.SessionID, tab.BlockID, "enter"); err != nil {
+		return 0, err // Enter may have gone through; the batch stays pending
+	}
+	if !waitTaken(ctx, rc, tab.SessionID, tab.BlockID, sentAt, deliveryWait) {
+		log.Printf("%s has not taken the batch of %d event(s) yet (send %d); kept queued", spec.Role, len(events), sends)
+		return 0, nil
+	}
+	if err := q.Ack(nextLine); err != nil {
+		return 0, err
+	}
+	_ = setPending(q, nil)
+	return len(events), nil
+}

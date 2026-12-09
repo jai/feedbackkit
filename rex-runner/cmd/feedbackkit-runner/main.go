@@ -1258,6 +1258,13 @@ func drainOrchestratorInbox(ctx context.Context, cfg config.Config, rc *rex.Clie
 
 func drainInboxForTarget(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec) (int, error) {
 	q := inbox.ForTarget(cfg.StateDir, spec.Target)
+	// One delivery per tab at a time, across the daemon and `drain`: the queue is read under the lock, so a
+	// batch another process just delivered and acked is not read stale and typed again.
+	unlock, ok, err := lockDelivery(q)
+	if err != nil || !ok {
+		return 0, err
+	}
+	defer unlock()
 	events, nextLine, err := q.Pending()
 	if err != nil || len(events) == 0 {
 		return 0, err
@@ -1278,15 +1285,12 @@ func drainInboxForTarget(ctx context.Context, cfg config.Config, rc *rex.Client,
 		alertBlockedDrain(spec.Role, len(events), marker)
 		return 0, fmt.Errorf("%w (%s: %q on screen); %d event(s) kept", errCoordinatorDialog, spec.Role, marker, len(events))
 	}
-	msg := inbox.FormatBatchFor(spec.Target, events)
-	if err := rc.SendPrompt(ctx, tab.SessionID, tab.BlockID, msg); err != nil {
-		return 0, err
+	// Only a live agent gets the batch, and it is acked only once the agent took it (delivery.go).
+	n, err := deliverBatch(ctx, rc, spec, tab, q, events, nextLine, screen)
+	if n > 0 {
+		updateDrainedChatActivitiesForTarget(ctx, cfg, spec.Target, events[:min(n, len(events))])
 	}
-	if err := q.Ack(nextLine); err != nil {
-		return 0, err
-	}
-	updateDrainedChatActivitiesForTarget(ctx, cfg, spec.Target, events)
-	return len(events), nil
+	return n, err
 }
 
 func cmdDrain(ctx context.Context, cfg config.Config, args []string) error {

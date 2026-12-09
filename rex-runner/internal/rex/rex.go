@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -61,9 +62,50 @@ type BlockExitInfo struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// BlockForeground is the program in the foreground of a terminal block.
+type BlockForeground struct {
+	PID   int    `json:"pid"`
+	Name  string `json:"name"`
+	Argv0 string `json:"argv0"`
+	Path  string `json:"path"`
+}
+
 // BlockProcessInfo is returned by `rex block call process`.
 type BlockProcessInfo struct {
-	LastExit *BlockExitInfo `json:"last_exit"`
+	Foreground *BlockForeground `json:"foreground"`
+	LastExit   *BlockExitInfo   `json:"last_exit"`
+}
+
+// shellNames are the shells a Rex pane falls back to when its agent is gone (after a reboot or an exit).
+var shellNames = map[string]bool{
+	"zsh": true, "bash": true, "sh": true, "fish": true, "dash": true, "ksh": true, "tcsh": true, "csh": true,
+	"nu": true, "login": true,
+}
+
+// IsShell reports whether the foreground program is a login or interactive shell.
+func (f *BlockForeground) IsShell() bool {
+	if f == nil {
+		return false
+	}
+	for _, n := range []string{f.Name, filepath.Base(f.Argv0)} {
+		if shellNames[strings.TrimPrefix(n, "-")] {
+			return true
+		}
+	}
+	return false
+}
+
+// Is reports whether the foreground program is one of names (matched on the process name, argv[0] and path).
+func (f *BlockForeground) Is(names ...string) bool {
+	if f == nil {
+		return false
+	}
+	for _, n := range names {
+		if f.Name == n || filepath.Base(f.Argv0) == n || filepath.Base(f.Path) == n {
+			return true
+		}
+	}
+	return false
 }
 
 // ExecFunc abstracts command execution for deterministic tests.
@@ -235,6 +277,12 @@ func (c *Client) SendPrompt(ctx context.Context, sessionID, blockID, text string
 		return err
 	}
 	_, err := c.Exec(ctx, nil, c.Bin, "send-key", "-s", sessionID, "-b", blockID, "enter")
+	return err
+}
+
+// SendText types text into a Rex block without pressing Enter.
+func (c *Client) SendText(ctx context.Context, sessionID, blockID, text string) error {
+	_, err := c.Exec(ctx, []byte(text), c.Bin, "send", "-s", sessionID, "-b", blockID)
 	return err
 }
 
