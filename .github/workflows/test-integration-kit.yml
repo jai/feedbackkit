@@ -29,14 +29,30 @@ jobs:
       - name: Start matching local ACP host
         run: |
           swift package resolve
-          mise exec node@26.13.1 -- node .build/checkouts/agentchatkit/server/dev/host.ts --port 8788 > "$RUNNER_TEMP/feedback-host.log" 2>&1 &
-          echo "$!" > "$RUNNER_TEMP/feedback-host.pid"
-          for _ in {1..30}; do
-            kill -0 "$(cat "$RUNNER_TEMP/feedback-host.pid")"
-            if grep -q "^ready " "$RUNNER_TEMP/feedback-host.log"; then exit 0; fi
+          : > "$RUNNER_TEMP/feedback-host.log"
+          echo "Starting local ACP host..."
+          mise exec node@26.13.1 -- node .build/checkouts/agentchatkit/server/dev/host.ts --port 8788 >> "$RUNNER_TEMP/feedback-host.log" 2>&1 &
+          host_pid=$!
+          echo "$host_pid" > "$RUNNER_TEMP/feedback-host.pid"
+          ready=0
+          for _ in {1..120}; do
+            if grep -q "^ready " "$RUNNER_TEMP/feedback-host.log"; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$host_pid" 2>/dev/null; then
+              echo "Local ACP host (pid $host_pid) exited before becoming ready:" >&2
+              cat "$RUNNER_TEMP/feedback-host.log" >&2
+              exit 1
+            fi
             sleep 1
           done
-          exit 1
+          if [ "$ready" -ne 1 ] && ! grep -q "^ready " "$RUNNER_TEMP/feedback-host.log"; then
+            echo "Timed out waiting for local ACP host (pid $host_pid) after 120 checks:" >&2
+            cat "$RUNNER_TEMP/feedback-host.log" >&2
+            exit 1
+          fi
+          echo "Local ACP host ready (pid $host_pid)"
       - name: Run test-integration-kit
         run: make test-integration-kit
       - name: Stop this job's ACP host
