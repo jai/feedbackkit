@@ -164,6 +164,7 @@ extension FeedbackRequestsModel {
                 pinCurrentPresentation()
             }
             applyPreparedList(read, prepared: prepared)
+            seedUnreadBaselineIfNeeded(from: read.threads)
             listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
             listPresentation.syncPromotedNeedsYou(
                 needsYouFeedbackThreads,
@@ -265,6 +266,7 @@ extension FeedbackRequestsModel {
     /// list, demoting the row out of the top "Needs you" section at once. That list is read too, in case one read
     /// before the message was still on its way.
     func answered(_ thread: String) {
+        markRead(thread)
         if change(thread, { FeedbackListPartition.needsYou($0) ? $0.answered() : nil }) {
             readListSoon()
         }
@@ -333,5 +335,15 @@ extension FeedbackRequestsModel {
     private func setArchived(_ threads: Set<String>) {
         archived = threads
         defaults?.set(threads.sorted(), forKey: Self.archivedKey)
+    }
+
+    /// `FeedbackSamples.screenshot`: a box starts with it in its tray, once.
+    func seedScreenshot(in box: String) async {
+        guard let screenshot = client.samples?.screenshot else { return }
+        let attachments = attachments(for: box)
+        if attachments.isEmpty, !seeded.contains(box) {
+            seeded.insert(box)
+            await attachments.add(screenshot)
+        }
     }
 }

@@ -87,5 +87,56 @@ struct FeedbackCardSurfaceRenderingTests {
             #expect(releaseBitmap.pixelsHigh > 50)
         }
     }
+
+    @Test func selectedCardsStandOutFromBothPageGroundAndUnselectedCardsInLightAndDarkMode() throws {
+        // Use explicit iOS/iPadOS systemGroupedBackground and secondarySystemGroupedBackground sRGB values so this test
+        // verifies the exact iPad Light & Dark mode contrast geometry directly.
+        for scheme in [ColorScheme.light, .dark] {
+            let pageColor = scheme == .dark
+                ? Color(red: 0, green: 0, blue: 0)
+                : Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255)
+            let cardColor = scheme == .dark
+                ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255)
+                : Color(red: 1, green: 1, blue: 1)
+            let theme = ChatTheme(groundPage: pageColor, groundCard: cardColor)
+
+            let page = try sampleRGB(pageColor, theme: theme, scheme: scheme)
+            let unselectedItem = try sampleRGB(FeedbackCardBackdrop(tone: .item, isSelected: false), theme: theme, scheme: scheme)
+            let selectedItem = try sampleRGB(FeedbackCardBackdrop(tone: .item, isSelected: true), theme: theme, scheme: scheme)
+            let unselectedWaiting = try sampleRGB(FeedbackCardBackdrop(tone: .waiting, position: .bottom, isSelected: false), theme: theme, scheme: scheme)
+            let selectedWaiting = try sampleRGB(FeedbackCardBackdrop(tone: .waiting, position: .bottom, isSelected: true), theme: theme, scheme: scheme)
+
+            #expect(maxChannelDelta(selectedItem, page) >= 12, "selected item must stand out from page in \(scheme): \(selectedItem) vs \(page)")
+            #expect(maxChannelDelta(selectedItem, unselectedItem) >= 12, "selected item must differ from unselected card in \(scheme): \(selectedItem) vs \(unselectedItem)")
+            #expect(maxChannelDelta(selectedWaiting, page) >= 20, "selected waiting row must stand out from page in \(scheme): \(selectedWaiting) vs \(page)")
+            #expect(maxChannelDelta(selectedWaiting, unselectedWaiting) >= 12, "selected waiting row must differ from unselected waiting row in \(scheme): \(selectedWaiting) vs \(unselectedWaiting)")
+            #expect(maxChannelDelta(selectedWaiting, unselectedItem) >= 20, "selected waiting row must differ from neutral card in \(scheme): \(selectedWaiting) vs \(unselectedItem)")
+        }
+    }
+
+    private func sampleRGB<Content: View>(
+        _ content: Content,
+        theme: ChatTheme,
+        scheme: ColorScheme
+    ) throws -> [Int] {
+        let framed = content
+            .frame(width: 24, height: 24)
+            .environment(\.chatTheme, theme)
+            .environment(\.colorScheme, scheme)
+        let renderer = ImageRenderer(content: framed)
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let color = try #require(bitmap.colorAt(x: 12, y: 12)?.usingColorSpace(.sRGB))
+        return [
+            Int((color.redComponent * 255).rounded()),
+            Int((color.greenComponent * 255).rounded()),
+            Int((color.blueComponent * 255).rounded()),
+        ]
+    }
+
+    private func maxChannelDelta(_ first: [Int], _ second: [Int]) -> Int {
+        zip(first, second).map { abs($0 - $1) }.max() ?? 0
+    }
 }
 #endif

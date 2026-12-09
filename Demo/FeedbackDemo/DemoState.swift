@@ -24,6 +24,7 @@ final class DemoState {
         let resetSavedSelection = ProcessInfo.processInfo.arguments.contains("-DemoResetSavedSelection")
         models = Dictionary(uniqueKeysWithValues: DemoRole.allCases.map { role in
             let model = FeedbackRequestsModel(client: FeedbackClient(connection: DemoWorker(role: role)))
+            model.clearUnreadState()
             if resetSavedSelection {
                 model.clearSavedSelection()
             }

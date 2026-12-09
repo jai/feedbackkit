@@ -113,7 +113,19 @@ extension FeedbackThread {
         self.init(
             id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
             ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: area,
-            preferredAgent: nil, preferredModel: nil
+            preferredAgent: nil, preferredModel: nil, lastAgentAt: nil, lastSentAt: nil
+        )
+    }
+
+    public init(
+        id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
+        shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String? = nil,
+        isCoordinator: Bool = false, area: String? = nil, preferredAgent: String?, preferredModel: String?
+    ) {
+        self.init(
+            id: id, title: title, createdAt: createdAt, thread: thread, agent: agent, shipped: shipped,
+            ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: area,
+            preferredAgent: preferredAgent, preferredModel: preferredModel, lastAgentAt: nil, lastSentAt: nil
         )
     }
 }

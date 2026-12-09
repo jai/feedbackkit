@@ -98,8 +98,15 @@ struct FeedbackChatView: View {
         .background(theme.groundPage)
         .presentsSentScreenshots(screenshotViewing, identifiers: identifiers.screenshots)
         .task(id: thread) {
-            if thread == nil, !defersInitialFocus {
+            if let thread {
+                model.markRead(thread)
+            } else if !defersInitialFocus {
                 isWriting = true
+            }
+        }
+        .onChange(of: thread.flatMap { id in model.list.threads.first(where: { $0.id == id })?.lastAgentAt }) { _, _ in
+            if let thread, isForeground {
+                model.markRead(thread)
             }
         }
         .onChange(of: focusTrigger) { _, _ in

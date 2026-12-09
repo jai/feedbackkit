@@ -113,7 +113,7 @@ public final class FeedbackRequestsModel {
     /// Which boxes are sending.
     private(set) var sending: Set<String> = []
     /// The boxes the sample screenshot went into once.
-    @ObservationIgnored private var seeded: Set<String> = []
+    @ObservationIgnored var seeded: Set<String> = []
     let client: FeedbackClient
     /// Cached state, not a second stream-fed transcript. REST chats are bootstrap/legacy snapshots only.
     private(set) var liveChats: [String: LiveChatModel] = [:]
@@ -148,10 +148,12 @@ public final class FeedbackRequestsModel {
         didSet { if archived != oldValue { handleThreadsCorpusChanged() } }
     }
     var expandedThreads: Set<String> = []
+    var unreadState = FeedbackUnreadState()
     @ObservationIgnored let defaults: UserDefaults?
     @ObservationIgnored let selectionStore: FeedbackSelectionStore
+    @ObservationIgnored let unreadStore: FeedbackUnreadStore
     @ObservationIgnored private let build: String?
-    @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored let now: @Sendable () -> Date
     @ObservationIgnored private let wait: @Sendable (Duration) async throws -> Void
     static let archivedKey = "FeedbackKit.archivedThreads"
 
@@ -166,13 +168,18 @@ public final class FeedbackRequestsModel {
     init(
         client: FeedbackClient, defaults: UserDefaults?, build: String? = nil, keep: FeedbackKeep? = nil,
         appKey: String? = nil, keepScope: String? = nil, selectionStore: FeedbackSelectionStore? = nil,
+        unreadStore: FeedbackUnreadStore? = nil,
         searchEngine: FeedbackSearchEngine? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.client = client
         self.defaults = defaults
-        self.selectionStore = selectionStore ?? .make(defaults: defaults, appKey: appKey, keepScope: keepScope ?? keep?.scopeName)
+        let resolvedKeepScope = keepScope ?? keep?.scopeName
+        self.selectionStore = selectionStore ?? .make(defaults: defaults, appKey: appKey, keepScope: resolvedKeepScope)
+        let resolvedUnreadStore = unreadStore ?? .make(defaults: defaults, appKey: appKey, keepScope: resolvedKeepScope)
+        self.unreadStore = resolvedUnreadStore
+        unreadState = resolvedUnreadStore.load()
         searchState = FeedbackSearchState(engine: searchEngine ?? FeedbackSearchEngine())
         self.build = build
         self.now = now
@@ -180,7 +187,10 @@ public final class FeedbackRequestsModel {
         self.keep = keep
         archived = Set(defaults?.stringArray(forKey: Self.archivedKey) ?? [])
         // The requests it last had, on screen at once; `refresh` reads again behind them.
-        if let kept = keep?.list() { list = kept }
+        if let kept = keep?.list() {
+            list = kept
+            seedUnreadBaselineIfNeeded(from: kept.threads)
+        }
         if !list.threads.isEmpty {
             scheduleSearchIndexWarm()
         }
@@ -341,16 +351,6 @@ extension FeedbackRequestsModel {
             await refresh(applyingOrder: false)
         } else {
             answered(chat.id)
-        }
-    }
-
-    /// `FeedbackSamples.screenshot`: a box starts with it in its tray, once.
-    func seedScreenshot(in box: String) async {
-        guard let screenshot = client.samples?.screenshot else { return }
-        let attachments = attachments(for: box)
-        if attachments.isEmpty, !seeded.contains(box) {
-            seeded.insert(box)
-            await attachments.add(screenshot)
         }
     }
 

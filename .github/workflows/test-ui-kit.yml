@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ios, mac]
+        platform: [ios, ipad, mac]
     env:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
       PLATFORM: ${{ matrix.platform }}
@@ -31,9 +31,14 @@ jobs:
       - name: Prepare the project, destination and local services
         run: |
           mise exec xcodegen@2.46.0 -- xcodegen generate --spec Demo/project.yml --quiet
-          if [ "$PLATFORM" = ios ]; then
-            runtime=$(xcrun simctl list runtimes -j | jq -r --arg device 'iPhone 17' '[.runtimes[] | select(.isAvailable and (.name | startswith("iOS")) and any(.supportedDeviceTypes[]; .name == $device))] | last | .identifier')
-            simulator=$(xcrun simctl create "feedback-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" 'iPhone 17' "$runtime")
+          if [ "$PLATFORM" = ios ] || [ "$PLATFORM" = ipad ]; then
+            if [ "$PLATFORM" = ipad ]; then
+              device='iPad Air 11-inch (M4)'
+            else
+              device='iPhone 17'
+            fi
+            runtime=$(xcrun simctl list runtimes -j | jq -r --arg device "$device" '[.runtimes[] | select(.isAvailable and (.name | startswith("iOS")) and any(.supportedDeviceTypes[]; .name == $device))] | last | .identifier')
+            simulator=$(xcrun simctl create "feedback-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$PLATFORM" "$device" "$runtime")
             echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
             xcrun simctl boot "$simulator"
             xcrun simctl bootstatus "$simulator" -b

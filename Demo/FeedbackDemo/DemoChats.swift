@@ -8,10 +8,13 @@ extension DemoRole {
         let chats = chats
         let list = FeedbackList(
             threads: chats.map {
-                FeedbackThread(
-                    id: $0.chat.id, title: $0.title, createdAt: $0.age.before(now),
+                let timestamp = $0.age.before(now)
+                return FeedbackThread(
+                    id: $0.chat.id, title: $0.title, createdAt: timestamp,
                     agent: self == .everyone ? nil : Self.agent(of: $0), shipped: $0.chat.shipped,
-                    initialMessage: $0.chat.messages.first?.text, area: $0.area
+                    initialMessage: $0.chat.messages.first?.text, area: $0.area,
+                    lastAgentAt: $0.chat.messages.contains { !$0.isJai } ? timestamp : nil,
+                    lastSentAt: $0.chat.messages.contains(\.isJai) ? timestamp : nil
                 )
             },
             builderOnline: true,
@@ -31,7 +34,7 @@ extension DemoRole {
         )
     }
 
-    /// The list's state for a seeded chat, as the Worker derives it: queued, working, asking, needs you, or idle.
+    /// The list's state for a seeded chat, as the Worker derives it: queued, working, asking (`needs_you`), or idle.
     private static func agent(of seed: SeedChat) -> FeedbackThreadAgent {
         if seed.isQueued {
             return FeedbackThreadAgent(state: .working, activity: nil, isQueued: true)
@@ -42,7 +45,7 @@ extension DemoRole {
         if seed.asks {
             return FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true)
         }
-        return seed.chat.messages.last?.role == "agent" ? FeedbackThreadAgent(state: .needsYou) : FeedbackThreadAgent(state: .idle)
+        return FeedbackThreadAgent(state: .idle)
     }
 
     private var chats: [SeedChat] {

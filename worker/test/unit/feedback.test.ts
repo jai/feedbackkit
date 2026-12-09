@@ -73,7 +73,7 @@ test("a list read logs what the app was told about the builder", () => {
   });
 });
 
-test("a thread's state on the list: queued, working, needs you or idle", () => {
+test("a thread's state on the list: queued, working, needs you (asks only), or idle", () => {
   const side = (isWorking: boolean, updatedAt: number, activity: string | null = null) => ({
     messages: [],
     isWorking,
@@ -81,27 +81,27 @@ test("a thread's state on the list: queued, working, needs you or idle", () => {
     thread: null,
     updatedAt,
   });
-  assert.deepEqual(threadAgentState(null, null, null, false), { state: "idle", activity: null });
-  assert.deepEqual(threadAgentState(null, 1000, null, true), { state: "working", activity: null, queued: true });
-  assert.deepEqual(threadAgentState(side(true, 2000, "Running tests"), 1000, 1500, false), {
+  assert.deepEqual(threadAgentState(null, null, null, false, 5_000), { state: "idle", activity: null });
+  assert.deepEqual(threadAgentState(null, 1000, null, true, 5_000), { state: "working", activity: null, queued: true });
+  assert.deepEqual(threadAgentState(side(true, 2000, "Running tests"), 1000, 1500, false, 5_000), {
     state: "working",
     activity: "Running tests",
   });
   // A message after the agent's last look: it waits for the agent's turn.
-  assert.deepEqual(threadAgentState(side(false, 1000), 2000, 900, false), {
+  assert.deepEqual(threadAgentState(side(false, 1000), 2000, 900, false, 5_000), {
     state: "working",
     activity: null,
     queued: true,
   });
   // The agent working wins over a message still waiting.
-  assert.deepEqual(threadAgentState(side(true, 1000, "Building"), 2000, 900, true), {
+  assert.deepEqual(threadAgentState(side(true, 1000, "Building"), 2000, 900, true, 5_000), {
     state: "working",
     activity: "Building",
   });
-  // The agent spoke last and stopped: it waits on the sender.
-  assert.deepEqual(threadAgentState(side(false, 3000), 1000, 2500, false), { state: "needs_you", activity: null });
+  // The agent replied with working=false and asks=false: idle (never sticky needs_you).
+  assert.deepEqual(threadAgentState(side(false, 3000), 1000, 2500, false, 5_000), { state: "idle", activity: null });
   // The sender spoke last and the agent has seen it but said nothing: idle.
-  assert.deepEqual(threadAgentState(side(false, 3000), 2000, 1500, false), { state: "idle", activity: null });
+  assert.deepEqual(threadAgentState(side(false, 3000), 2000, 1500, false, 5_000), { state: "idle", activity: null });
 });
 
 test("an open question needs the sender until they answer, even while the agent works", () => {
@@ -114,17 +114,24 @@ test("an open question needs the sender until they answer, even while the agent 
     asks: true as const,
   });
   const needsYou = { state: "needs_you", activity: null, asks: true };
-  assert.deepEqual(threadAgentState(asking(false, 3000), 1000, 2500, false), needsYou);
-  assert.deepEqual(threadAgentState(asking(true, 3000), 1000, 2500, false), needsYou, "asking beats working");
-  assert.deepEqual(threadAgentState(asking(true, 3000), null, null, false), needsYou, "no message of either side");
+  assert.deepEqual(threadAgentState(asking(false, 3000), 1000, 2500, false, 5_000), needsYou);
+  assert.deepEqual(threadAgentState(asking(true, 3000), 1000, 2500, false, 5_000), needsYou, "asking beats working");
+  assert.deepEqual(
+    threadAgentState(asking(true, 3000), null, null, false, 5_000),
+    needsYou,
+    "no message of either side",
+  );
   // The sender answered: the agent's work shows again, or the answer waits for its turn.
-  assert.deepEqual(threadAgentState(asking(true, 3000), 4000, 2500, false), { state: "working", activity: "Building" });
-  assert.deepEqual(threadAgentState(asking(false, 3000), 4000, 2500, false), {
+  assert.deepEqual(threadAgentState(asking(true, 3000), 4000, 2500, false, 5_000), {
+    state: "working",
+    activity: "Building",
+  });
+  assert.deepEqual(threadAgentState(asking(false, 3000), 4000, 2500, false, 5_000), {
     state: "working",
     activity: null,
     queued: true,
   });
-  assert.deepEqual(threadAgentState(asking(false, 3000), 2000, 2500, true), {
+  assert.deepEqual(threadAgentState(asking(false, 3000), 2000, 2500, true, 5_000), {
     state: "working",
     activity: null,
     queued: true,

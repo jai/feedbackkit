@@ -137,7 +137,7 @@ test-integration-kit:
 PLATFORM ?= ios
 SIMULATOR ?=
 UI_SCHEME = $(if $(filter mac,$(PLATFORM)),FeedbackDemoMac,FeedbackDemo)
-UI_PLAN = $(if $(filter mac,$(PLATFORM)),SDK-macOS,SDK-iOS)
+UI_PLAN = $(if $(filter mac,$(PLATFORM)),SDK-macOS,$(if $(filter ipad,$(PLATFORM)),SDK-iPad,SDK-iOS))
 COMMA := ,
 UI_DESTINATION = $(if $(filter mac,$(PLATFORM)),platform=macOS,platform=iOS Simulator$(COMMA)id=$(SIMULATOR))
 test-ui-kit:

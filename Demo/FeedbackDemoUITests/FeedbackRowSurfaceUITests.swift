@@ -1,8 +1,8 @@
 import UIKit
 import XCTest
 
-/// Verifies the inset rounded card surfaces and warm highlighted "Needs you" top section on iPhone across Light and
-/// Dark modes, measured directly from rendered pixels.
+/// Verifies the inset rounded card surfaces, warm highlighted "Needs you" top section, and selected-row contrast
+/// across iPhone and iPad split layouts in Light and Dark modes, measured directly from rendered pixels.
 @MainActor
 final class FeedbackRowSurfaceUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -15,15 +15,17 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
     /// simulator's appearance did not reach the app on CI.
     private func launch(appearance: String) {
         app = XCUIApplication()
-        // The mock, whatever the hidden setting says on this simulator, and no chat archived by an earlier run.
-        app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
+        // The mock, whatever the hidden setting says on this simulator, and no chat archived or selected from earlier.
+        app.launchArguments += [
+            "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()", "-DemoResetSavedSelection",
+        ]
         app.launchEnvironment["FEEDBACKKIT_DEMO_APPEARANCE"] = appearance
         app.launch()
     }
 
-    /// Verifies that standard feedback rows render inside crisp inset rounded cards surrounded by page ground on both
-    /// outer edges and between rows, and that the highlighted "Needs you" top section renders with a distinct warm
-    /// surface above standard rows in both Light and Dark mode.
+    /// Verifies that standard feedback rows render inside crisp inset rounded cards surrounded by page ground,
+    /// that the warm "Needs you" top section stands out from both page and neutral cards, and that selected rows on
+    /// regular-width split views stand out cleanly from both page ground and unselected cards in Light and Dark modes.
     func testInsetCardsAndNeedsYouSurfaceRenderCleanlyInLightAndDarkMode() throws {
         for appearance in ["light", "dark"] {
             try verifySurfaces(appearance: appearance)
@@ -34,35 +36,108 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         launch(appearance: appearance)
         defer { app.terminate() }
 
+        let statusBar = app.descendants(matching: .any)["feedback-status-filter-bar"].firstMatch
         let needsYouHeader = app.descendants(matching: .any)["feedback-needs-you-section-header"].firstMatch
+        let regularRow = row("Fix swipe-to-archive animation stutter")
+        XCTAssertTrue(statusBar.waitForExistence(timeout: 10), "\(appearance): filter bar must be visible")
         XCTAssertTrue(needsYouHeader.waitForExistence(timeout: 10), "\(appearance): Needs you header must be visible")
-
-        let regularTitle = app.staticTexts["Fix swipe-to-archive animation stutter"].firstMatch
-        XCTAssertTrue(regularTitle.waitForExistence(timeout: 10), "\(appearance): regular row must be visible")
+        XCTAssertTrue(regularRow.waitForExistence(timeout: 10), "\(appearance): regular row must be visible")
         XCTAssertLessThan(
             needsYouHeader.frame.minY,
-            regularTitle.frame.minY,
+            regularRow.frame.minY,
             "\(appearance): Needs you section must sit above regular feedback rows"
         )
 
-        let shot = XCUIScreen.main.screenshot()
-        let attachment = XCTAttachment(screenshot: shot)
-        attachment.name = "rows-\(appearance)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-
+        let shot = capture("rows-\(appearance)")
         let screen = app.windows.firstMatch.frame
-        let pageGround = try colour(shot, at: CGPoint(x: screen.minX + 2, y: regularTitle.frame.midY), in: screen)
-        let trailingMargin = try colour(shot, at: CGPoint(x: screen.maxX - 2, y: regularTitle.frame.midY), in: screen)
+        let listFrame = statusBar.frame
+        let isSplitLayout = listFrame.width < screen.width - 100
+
+        let pageGround = try colour(shot, at: CGPoint(x: listFrame.minX + 4, y: regularRow.frame.midY), in: screen)
+        let trailingMargin = try colour(shot, at: CGPoint(x: listFrame.maxX - 4, y: regularRow.frame.midY), in: screen)
         XCTAssertEqual(pageGround.reduce(0, +) < 3 * 128, appearance == "dark", "\(appearance): page ground mismatch")
         XCTAssertTrue(same(pageGround, trailingMargin), "\(appearance): outer gutters should match page ground")
 
-        let cardGround = try colour(shot, at: CGPoint(x: regularTitle.frame.maxX + 4, y: regularTitle.frame.midY), in: screen)
+        let cardGround = try cardBackgroundColour(for: regularRow, in: shot, screen: screen)
         XCTAssertFalse(same(cardGround, pageGround), "\(appearance): inset card must contrast against page ground")
 
-        let waitingGround = try colour(shot, at: CGPoint(x: screen.midX, y: needsYouHeader.frame.midY), in: screen)
+        let waitingGround = try colour(
+            shot, at: CGPoint(x: needsYouHeader.frame.midX, y: needsYouHeader.frame.midY), in: screen
+        )
         XCTAssertFalse(same(waitingGround, pageGround), "\(appearance): Needs you card must stand out from page")
         XCTAssertFalse(same(waitingGround, cardGround), "\(appearance): Needs you warm card must differ from neutral card")
+
+        if isSplitLayout {
+            try verifySplitSelectionSurfaces(
+                appearance: appearance,
+                initialShot: shot,
+                screen: screen,
+                pageGround: pageGround,
+                unselectedCardGround: cardGround,
+                regularRow: regularRow
+            )
+        }
+    }
+
+    private func verifySplitSelectionSurfaces(
+        appearance: String,
+        initialShot: XCUIScreenshot,
+        screen: CGRect,
+        pageGround: [Int],
+        unselectedCardGround: [Int],
+        regularRow: XCUIElement
+    ) throws {
+        // Regular-width launch auto-selects the top Needs you row: it must stay distinct from both page and neutral card.
+        let digestRow = row("Group daily digest notes cleanly")
+        XCTAssertTrue(digestRow.waitForExistence(timeout: 5))
+        let selectedWaiting = try cardBackgroundColour(for: digestRow, in: initialShot, screen: screen)
+        XCTAssertFalse(same(selectedWaiting, pageGround), "\(appearance): selected Needs you row must stand out from page")
+        XCTAssertFalse(same(selectedWaiting, unselectedCardGround), "\(appearance): selected Needs you row must differ from neutral card")
+
+        // Tapping a regular row selects it in the sidebar: selected fill must stand out from BOTH page and unselected card.
+        regularRow.tap()
+        let detailMessage = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Swiping a note to archive drops frames")
+        ).firstMatch
+        XCTAssertTrue(detailMessage.waitForExistence(timeout: 5), "\(appearance): tapping row opens detail pane")
+        // Allow ChatMotion.swap (~0.2s) to settle before sampling the selected surface pixels.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+
+        let selectedShot = capture("rows-selected-\(appearance)")
+        let selectedCard = try cardBackgroundColour(for: regularRow, in: selectedShot, screen: screen)
+        XCTAssertFalse(
+            same(selectedCard, pageGround),
+            "\(appearance): selected card \(selectedCard) must stand out clearly from page \(pageGround)"
+        )
+        XCTAssertFalse(
+            same(selectedCard, unselectedCardGround),
+            "\(appearance): selected card \(selectedCard) must differ clearly from unselected card \(unselectedCardGround)"
+        )
+    }
+
+    /// Samples inside the row's 11 pt top card padding, centered horizontally so text, badges, and leading bars never interfere.
+    private func cardBackgroundColour(
+        for row: XCUIElement,
+        in shot: XCUIScreenshot,
+        screen: CGRect
+    ) throws -> [Int] {
+        try colour(shot, at: CGPoint(x: row.frame.midX, y: row.frame.minY - 5), in: screen)
+    }
+
+    private func row(_ title: String) -> XCUIElement {
+        app.buttons.containing(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
+    private func capture(_ name: String) -> XCUIScreenshot {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let folder = ProcessInfo.processInfo.environment["FEEDBACKDEMO_SCREENSHOTS"] {
+            try? shot.pngRepresentation.write(to: URL(fileURLWithPath: folder).appending(path: "\(name).png"))
+        }
+        return shot
     }
 
     /// The screen's colour at a point of the window, as red, green and blue from 0 to 255.

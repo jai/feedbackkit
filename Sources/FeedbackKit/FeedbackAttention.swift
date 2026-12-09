@@ -18,7 +18,9 @@ extension FeedbackThread {
         FeedbackThread(
             id: id, title: title, createdAt: createdAt, thread: thread,
             agent: FeedbackThreadAgent(state: .working, activity: nil, isQueued: true, asks: false),
-            shipped: shipped, ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: area
+            shipped: shipped, ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: area,
+            preferredAgent: preferredAgent, preferredModel: preferredModel,
+            lastAgentAt: lastAgentAt, lastSentAt: lastSentAt
         )
     }
 
@@ -27,7 +29,9 @@ extension FeedbackThread {
         FeedbackThread(
             id: id, title: title, createdAt: createdAt, thread: thread,
             agent: FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true),
-            shipped: shipped, ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: area
+            shipped: shipped, ended: ended, initialMessage: initialMessage, isCoordinator: isCoordinator, area: area,
+            preferredAgent: preferredAgent, preferredModel: preferredModel,
+            lastAgentAt: lastAgentAt, lastSentAt: lastSentAt
         )
     }
 }

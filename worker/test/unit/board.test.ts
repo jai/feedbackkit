@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BOARD_COLUMNS, classifyBoardCard, shippedSummary } from "../../src/board.ts";
-import { parseFeedbackInput, type AgentSide } from "../../src/feedback.ts";
+import { parseFeedbackInput, WORKING_STALE_MS, type AgentSide } from "../../src/feedback.ts";
 import type { Shipped } from "../../src/shipped.ts";
 
 const SHA_1 = "a".repeat(40);
@@ -103,6 +103,7 @@ test("shippedSummary distinguishes released, on_main, open PR, and CI status", (
 });
 
 test("classifyBoardCard routes active work, open questions, shipped stages, and idle/ended/issue chats cleanly", () => {
+  const now = 3_000;
   // Active builder work beats prior shipped commits.
   const working = classifyBoardCard({
     kind: "agent",
@@ -112,10 +113,25 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_500,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(working.column, "working");
   assert.equal(working.substatus, "working");
   assert.equal(working.activity, "Running tests");
+
+  // Stale working flag (>= WORKING_STALE_MS without heartbeat) retires to released/done instead of staying working.
+  const staleWorking = classifyBoardCard({
+    kind: "agent",
+    agent: makeAgent({ isWorking: true, activity: "Reviewing patch" }),
+    shipped: makeShipped({ released: true }),
+    lastSentAt: 1_000,
+    lastAgentAt: 1_500,
+    waiting: false,
+    latestUserFailed: false,
+    now: 2_000 + WORKING_STALE_MS,
+  });
+  assert.equal(staleWorking.column, "released");
+  assert.equal(staleWorking.substatus, "released");
 
   // Pending message puts the chat in working with queued substatus.
   const queued = classifyBoardCard({
@@ -126,6 +142,7 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: null,
     waiting: true,
     latestUserFailed: false,
+    now,
   });
   assert.equal(queued.column, "working");
   assert.equal(queued.substatus, "queued");
@@ -139,13 +156,14 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_800,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(asks.column, "needs_you");
   assert.equal(asks.substatus, "asks");
   assert.equal(asks.asks, true);
 
-  // Agent replied without shipping: waiting on user.
-  const needsReply = classifyBoardCard({
+  // Agent replied without asking and without shipping: settled in done/idle (never sticky needs_you).
+  const nonAskingReply = classifyBoardCard({
     kind: "agent",
     agent: makeAgent(),
     shipped: null,
@@ -153,9 +171,10 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_800,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
-  assert.equal(needsReply.column, "needs_you");
-  assert.equal(needsReply.substatus, "needs_you");
+  assert.equal(nonAskingReply.column, "done");
+  assert.equal(nonAskingReply.substatus, "idle");
 
   // Open builder PR awaits owner review in needs_you.
   const openPr = classifyBoardCard({
@@ -166,6 +185,7 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_800,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(openPr.column, "needs_you");
   assert.equal(openPr.substatus, "pr_open");
@@ -179,6 +199,7 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_800,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(onMain.column, "on_main");
   assert.equal(onMain.substatus, "on_main");
@@ -192,6 +213,7 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_800,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(checksFailed.column, "on_main");
   assert.equal(checksFailed.substatus, "checks_failed");
@@ -205,6 +227,7 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_800,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(endedReleased.column, "released");
   assert.equal(endedReleased.substatus, "released");
@@ -218,6 +241,7 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: 1_800,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(endedPlain.column, "done");
   assert.equal(endedPlain.substatus, "ended");
@@ -231,6 +255,7 @@ test("classifyBoardCard routes active work, open questions, shipped stages, and 
     lastAgentAt: null,
     waiting: false,
     latestUserFailed: false,
+    now,
   });
   assert.equal(issue.column, "done");
   assert.equal(issue.substatus, "issue");

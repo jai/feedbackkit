@@ -1,0 +1,25 @@
+{
+  "configurations": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Default",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {},
+  "testTargets": [
+    {
+      "selectedTests": [
+        "FeedbackRowSurfaceUITests",
+        "FeedbackSelectionSplitUITests",
+        "FeedbackSplitOverlayUITests"
+      ],
+      "target": {
+        "containerPath": "container:FeedbackDemo.xcodeproj",
+        "identifier": "FeedbackDemoUITests",
+        "name": "FeedbackDemoUITests"
+      }
+    }
+  ],
+  "version": 1
+}

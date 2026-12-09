@@ -137,17 +137,22 @@ struct FeedbackSelectionScopingTests {
             agent: FeedbackThreadAgent(state: .working, activity: "Testing", isQueued: false, asks: false),
             shipped: nil, ended: false, initialMessage: "Building", isCoordinator: false, area: nil
         )
-        // Waiting on user with nothing shipped (asks == false) still matches FeedbackListPartition.needsYou(_:).
-        let waitingReply = FeedbackThread(
-            id: "t-needs-reply", title: "Ready for review", createdAt: "2026-12-08T10:00:00Z", thread: nil,
+        let nonAskingReply = FeedbackThread(
+            id: "t-non-asking", title: "Closed without asking", createdAt: "2026-12-08T10:30:00Z", thread: nil,
             agent: FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: false),
+            shipped: nil, ended: false, initialMessage: "Closed", isCoordinator: false, area: nil
+        )
+        let waitingQuestion = FeedbackThread(
+            id: "t-needs-reply", title: "Ready for decision", createdAt: "2026-12-08T10:00:00Z", thread: nil,
+            agent: FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true),
             shipped: nil, ended: false, initialMessage: "Ready", isCoordinator: false, area: nil
         )
-        #expect(FeedbackListPartition.needsYou(waitingReply))
+        #expect(FeedbackListPartition.needsYou(waitingQuestion))
+        #expect(!FeedbackListPartition.needsYou(nonAskingReply))
         #expect(!FeedbackListPartition.needsYou(working))
 
         let model = FeedbackRequestsModel(client: FeedbackHTTP().client, defaults: nil)
-        model.list = FeedbackList(threads: [working, waitingReply], builderOnline: true)
+        model.list = FeedbackList(threads: [working, nonAskingReply, waitingQuestion], builderOnline: true)
         model.hasReadList = true
 
         #expect(model.selectionListSnapshot.displayedNeedsYouIDs == ["t-needs-reply"])

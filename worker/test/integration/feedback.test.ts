@@ -242,7 +242,7 @@ test("a tidied chat is read-only, and its failed reply never leaves the row queu
     "This chat was tidied away after a day with nothing left to do.",
   );
   const failed = (await feedbackList(store, 90_000_003)).threads[0];
-  assert.equal(failed.agent?.state, "needs_you", "a failed reply is not queued");
+  assert.equal(failed.agent?.state, "idle", "a failed reply is not queued and does not revive needs_you");
   assert.equal(failed.ended, undefined, "not ended until the runner says so");
 
   await runnerAgent(store, chat, parseAgentSide({ ...done, activity: null, ended: true }, 90_000_004)!);
@@ -284,6 +284,30 @@ test("a question the agent asks shows as needs you until the sender answers or t
   await runnerAgent(store, chat, parseAgentSide(working, 13_000)!);
   assert.deepEqual(await row(14_000), { state: "working", activity: "Building" });
   assert.ok((await chatSeq()) > asked, "taking a question back is a change");
+
+  // Closing / non-asking reply with title update clears needs_you to idle and reports lastAgentAt + lastSentAt.
+  const closing = {
+    messages: [question, { id: "a2", text: "Closed — keeping existing rule.", at: new Date(15_000).toISOString() }],
+    isWorking: false,
+    activity: null,
+  };
+  await runnerAgent(store, chat, parseAgentSide(closing, 16_000)!, "Closed: keeping existing rule");
+  const closedThread = (await feedbackList(store, 17_000)).threads[0];
+  assert.equal(closedThread.title, "Closed: keeping existing rule");
+  assert.deepEqual(closedThread.agent, { state: "idle", activity: null });
+  assert.equal(closedThread.lastAgentAt, new Date(15_000).toISOString());
+  assert.equal(closedThread.lastSentAt, new Date(7_000).toISOString());
+
+  // Answering an open question also clears stored `asks` in chats.agent so a metadata-only update cannot revive it.
+  await runnerAgent(store, chat, parseAgentSide({ ...closing, asks: true }, 18_000)!);
+  assert.deepEqual(await row(19_000), { state: "needs_you", activity: null, asks: true });
+  await addFeedback(store, chat, parseFeedbackInput({ text: "We are good" })!, 20_000);
+  const storedAfterReply = await store.db
+    .prepare("SELECT agent FROM chats WHERE id = ?")
+    .bind(chat)
+    .first<{ agent: string }>();
+  assert.equal(JSON.parse(storedAfterReply!.agent).asks, undefined, "user reply strips stored asks immediately");
+  assert.deepEqual(await row(21_000), { state: "working", activity: null, queued: true });
 });
 
 test("the list returns each chat's title and full initial message, and runner updates keep the initial message", async () => {

@@ -102,6 +102,50 @@ final class FeedbackNeedsYouReplyUITests: XCTestCase {
         screenshot("needs-you-multi-after-ios", app: app)
     }
 
+    func testClosedNonAskingReplyStaysOutOfNeedsYouShowsUnreadDotAndClearsOnOpen() throws {
+        let app = launch(extraArgs: ["-DemoClosedNonAsking", "-DemoSlowBuild"])
+
+        let needsYouHeader = app.descendants(matching: .any)["feedback-needs-you-section-header"].firstMatch
+        let feedbackHeader = app.descendants(matching: .any)["feedback-threads-section-label"].firstMatch
+        let digestRow = row("Group daily digest notes cleanly", in: app)
+        let closedRow = row("Closed: keeping existing sort rule", in: app)
+        let unreadDot = app.descendants(matching: .any)["feedback-row-unread"].firstMatch
+
+        XCTAssertTrue(needsYouHeader.waitForExistence(timeout: 10))
+        XCTAssertTrue(feedbackHeader.waitForExistence(timeout: 5))
+        XCTAssertTrue(digestRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(closedRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(needsYouHeader.label, "Needs you, 1")
+        XCTAssertEqual(app.buttons["feedback-filter-needs_you"].firstMatch.label, "Needs you, 1")
+        XCTAssertLessThan(digestRow.frame.minY, feedbackHeader.frame.minY, "explicit question sits in Needs you")
+        XCTAssertGreaterThan(
+            closedRow.frame.minY, feedbackHeader.frame.minY,
+            "non-asking closed reply must stay in Feedback even with legacy needs_you state"
+        )
+        XCTAssertFalse(unreadDot.exists, "initial load seeds baseline so historical rows stay quiet")
+        screenshot("closed-non-asking-before-ios", app: app)
+
+        // Replying triggers a fresh non-asking reply on the closed thread; it must stay out of Needs you and show the unread dot.
+        digestRow.tap()
+        sendReply("Group by folder, please.", in: app)
+        XCTAssertTrue(text("Reading the app", in: app).waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        XCTAssertTrue(needsYouHeader.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["feedback-filter-needs_you"].firstMatch.label, "Needs you, 0")
+        XCTAssertTrue(closedRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(unreadDot.waitForExistence(timeout: 5), "fresh non-asking reply must show unread dot")
+        screenshot("closed-non-asking-unread-ios", app: app)
+
+        // Opening the thread marks the reply read and clears the unread dot on return.
+        closedRow.tap()
+        XCTAssertTrue(text("Logged the decision", in: app).waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(closedRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(unreadDot.waitForNonExistence(timeout: 5), "opening thread must clear unread dot")
+        screenshot("closed-non-asking-read-ios", app: app)
+    }
+
     private func launch(extraArgs: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"] + extraArgs
@@ -127,6 +171,7 @@ final class FeedbackNeedsYouReplyUITests: XCTestCase {
         let forbidden = [
             "feedback-status-building",
             "feedback-status-queued",
+            "feedback-status-idle",
             "feedback-status-on_main",
             "feedback-status-released",
             "feedback-status-read_only",

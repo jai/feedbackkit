@@ -101,6 +101,8 @@ extension FeedbackThread: Encodable {
             try fields.encode(true, forKey: .coordinator)
         }
         try fields.encodeIfPresent(area, forKey: .area)
+        try fields.encodeIfPresent(lastAgentAt, forKey: .lastAgentAt)
+        try fields.encodeIfPresent(lastSentAt, forKey: .lastSentAt)
     }
 }
 

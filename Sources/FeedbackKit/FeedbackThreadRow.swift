@@ -16,6 +16,7 @@ struct FeedbackThreadRow: View {
     let custom: AnyView?
     let isExpanded: Bool
     var showsAreaChip = true
+    var isUnread = false
     let open: () -> Void
     let toggleExpanded: () -> Void
     @State private var isTruncated = false
@@ -45,7 +46,7 @@ struct FeedbackThreadRow: View {
     }
 
     private var hasMeta: Bool {
-        hasStatus || date != nil
+        hasStatus || isUnread || date != nil
     }
 
     private var statusOnOwnLine: Bool {
@@ -238,23 +239,21 @@ struct FeedbackThreadRow: View {
     private var rowMeta: some View {
         if statusOnOwnLine {
             HStack(spacing: ChatSpace.sm) {
-                if let thread, hasStatus {
-                    FeedbackRowStatus(thread: thread)
-                }
-                if let date {
-                    ageText(date)
-                }
+                if isUnread { FeedbackUnreadDot() }
+                if let thread, hasStatus { FeedbackRowStatus(thread: thread) }
+                if let date { ageText(date) }
             }
             .chatTextStyle(.meta)
             .fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(alignment: .trailing, spacing: 2) {
-                if let thread, hasStatus {
-                    FeedbackRowStatus(thread: thread)
+                if isUnread || (thread != nil && hasStatus) {
+                    HStack(spacing: 5) {
+                        if isUnread { FeedbackUnreadDot() }
+                        if let thread, hasStatus { FeedbackRowStatus(thread: thread) }
+                    }
                 }
-                if let date {
-                    ageText(date)
-                }
+                if let date { ageText(date) }
             }
             .chatTextStyle(.meta)
             .fixedSize()
@@ -266,5 +265,17 @@ struct FeedbackThreadRow: View {
             .chatTextStyle(.meta)
             .monospacedDigit()
             .foregroundStyle(theme.inkQuiet)
+    }
+}
+
+/// Subtle accent indicator for unread non-asking agent replies.
+private struct FeedbackUnreadDot: View {
+    var body: some View {
+        Circle()
+            .fill(Color.accentColor)
+            .frame(width: 8, height: 8)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Unread reply")
+            .accessibilityIdentifier("feedback-row-unread")
     }
 }

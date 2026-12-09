@@ -51,8 +51,9 @@ struct FeedbackStatusTests {
         #expect(status(.needsYou, released)?.key == "released", "it stopped without asking: done")
     }
 
-    @Test func nothingShippedSaysWhetherItWaitsOnTheSender() {
-        #expect(status(.needsYou) == .needsYou)
+    @Test func nothingShippedRequiresExplicitAsksForNeedsYou() {
+        #expect(status(.asks) == .needsYou)
+        #expect(status(.needsYou) == .idle, "non-asking needs_you from a cached list or older Worker settles to idle")
         #expect(status(.idle) == .idle)
         #expect(status(nil) == nil, "an issue chat has no status")
     }

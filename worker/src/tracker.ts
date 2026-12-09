@@ -218,7 +218,7 @@ export async function aboutThreadsJsonResponse(
     }
 
     const waiting = pending > 0 || delivering > 0;
-    const computed = threadAgentState(agent, lastSentAt, lastAgentAt, waiting);
+    const computed = threadAgentState(agent, lastSentAt, lastAgentAt, waiting, now);
     const rexRun = rexRunByChat.get(row.id) ?? null;
 
     let state: TrackerThreadState;

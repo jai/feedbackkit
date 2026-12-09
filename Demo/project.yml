@@ -86,3 +86,4 @@ schemes:
       testPlans:
         - path: SDK-iOS.xctestplan
           defaultPlan: true
+        - path: SDK-iPad.xctestplan

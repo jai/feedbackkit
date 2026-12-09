@@ -71,6 +71,8 @@ struct FeedbackKeepTests {
            "initialMessage": "Make the clock bigger on the lock screen.\n\nIt is hard to read from across the room.",
            "thread": {"host": "builder", "id": "codex:session-1"},
            "agent": {"state": "needs_you", "activity": "Asked which clock", "queued": true, "asks": true},
+           "lastAgentAt": "2026-11-05T09:10:00.000Z",
+           "lastSentAt": "2026-11-05T09:05:00.000Z",
            "shipped": {"commits": [{"sha": "abc1234", "title": "fix: bigger clock",
                                     "url": "https://github.com/jai/app/commit/abc1234", "ci": "success",
                                     "release": {"tag": "v1.2.0", "name": "1.2.0",

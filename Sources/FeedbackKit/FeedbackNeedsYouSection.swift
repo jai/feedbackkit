@@ -5,8 +5,8 @@ import SwiftUI
 /// the highlighted top "Needs you" section, section badges, and selection helpers.
 ///
 /// Membership rule: a thread needs the user when its live `FeedbackStatus` is `.needsYou` — i.e., not ended,
-/// not actively working, and either the agent asked an open question (`asks == true`, even if something shipped
-/// earlier) or the agent spoke last and stopped with nothing shipped yet.
+/// not actively working, and the agent explicitly asked an open question (`asks == true`, even if something shipped
+/// earlier). Non-asking replies settle to their shipped stage or `.idle` (with an unread dot until opened).
 ///
 /// Scope notes:
 /// - `FeedbackRequestsModel.needsAttentionCount` (the host app/tab badge) stays scoped to explicit open questions

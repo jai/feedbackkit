@@ -124,7 +124,11 @@ struct FeedbackAreaTests {
         let alertsIdle = thread("fb_3", agent: .init(state: .idle), area: "notifications")
         let uiIdle = thread("fb_4", agent: .init(state: .idle), area: "UI Polish")
         let explicitOther = thread("fb_5", agent: .init(state: .idle), area: "General")
-        let untagged = thread("fb_6", agent: .init(state: .needsYou), area: nil)
+        let untagged = thread(
+            "fb_6",
+            agent: .init(state: .needsYou, activity: nil, isQueued: false, asks: true),
+            area: nil
+        )
         let coordinator = thread("fb_c", agent: .init(state: .working, activity: "Triaging"), area: "Alerts", coordinator: true)
 
         let model = FeedbackRequestsModel(client: FeedbackHTTP().client, defaults: nil)

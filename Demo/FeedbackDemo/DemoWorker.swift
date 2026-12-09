@@ -19,29 +19,7 @@ actor DemoWorker: FeedbackConnection {
         script = role.script
         var threads = samples.list.threads
         var seededChats = Dictionary(uniqueKeysWithValues: samples.list.threads.map { ($0.id, samples.chat($0.id)) })
-        if role == .owner, args.contains("-DemoExtraNeedsYou") {
-            let extra = FeedbackThread(
-                id: "demo-export-date-format",
-                title: "Confirm export date format",
-                createdAt: Date.now.addingTimeInterval(-60).ISO8601Format(),
-                agent: FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true),
-                initialMessage: "Should exported filenames use ISO-8601 dates or locale dates?",
-                area: "Settings"
-            )
-            threads.insert(extra, at: 0)
-            seededChats[extra.id] = FeedbackChat(
-                id: extra.id,
-                messages: [
-                    .init(id: "m1", role: "you", text: "Export notes with dates in the filename"),
-                    .init(id: "m2", role: "agent", text: "Should exported filenames use ISO-8601 dates or locale dates?"),
-                ],
-                isWorking: false,
-                activity: nil,
-                problem: nil,
-                costCents: 18,
-                builderOnline: true
-            )
-        }
+        Self.seedOptionalThreads(role: role, args: args, threads: &threads, chats: &seededChats)
         list = FeedbackList(threads: threads, builderOnline: samples.list.builderOnline, notice: samples.list.notice)
         chats = seededChats
         number = role == .everyone ? 213 : 58
@@ -91,8 +69,15 @@ actor DemoWorker: FeedbackConnection {
                 shipped: old.shipped, ended: old.ended,
                 initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area,
                 preferredAgent: message.hasPreferenceUpdate ? message.preferredAgent : old.preferredAgent,
-                preferredModel: message.hasPreferenceUpdate ? message.preferredModel : old.preferredModel
+                preferredModel: message.hasPreferenceUpdate ? message.preferredModel : old.preferredModel,
+                lastAgentAt: old.lastAgentAt,
+                lastSentAt: Date.now.ISO8601Format()
             )
+        }
+        if ProcessInfo.processInfo.arguments.contains("-DemoClosedNonAsking"), id != "demo-closed-rule" {
+            let replyStamp = Date.now.ISO8601Format()
+            _ = add("agent", "Logged the decision — no follow-up needed.", to: "demo-closed-rule")
+            updateThreadAgent("demo-closed-rule", to: FeedbackThreadAgent(state: .idle), lastAgentAt: replyStamp)
         }
         let answered = chats[id]
         Task { await work(on: id, message: sent, isFirst: isFirst) }
@@ -165,18 +150,24 @@ actor DemoWorker: FeedbackConnection {
             }
         }
         if !script.isIssue {
-            updateThreadAgent(id, to: FeedbackThreadAgent(state: .needsYou))
+            updateThreadAgent(id, to: FeedbackThreadAgent(state: .idle), lastAgentAt: Date.now.ISO8601Format())
         }
     }
 
-    private func updateThreadAgent(_ id: String, to agent: FeedbackThreadAgent) {
+    private func updateThreadAgent(
+        _ id: String,
+        to agent: FeedbackThreadAgent,
+        lastAgentAt: String? = nil
+    ) {
         guard let idx = list.threads.firstIndex(where: { $0.id == id }) else { return }
         let old = list.threads[idx]
         list.threads[idx] = FeedbackThread(
             id: old.id, title: old.title, createdAt: old.createdAt, thread: old.thread,
             agent: agent, shipped: old.shipped, ended: old.ended,
             initialMessage: old.initialMessage, isCoordinator: old.isCoordinator, area: old.area,
-            preferredAgent: old.preferredAgent, preferredModel: old.preferredModel
+            preferredAgent: old.preferredAgent, preferredModel: old.preferredModel,
+            lastAgentAt: lastAgentAt ?? old.lastAgentAt,
+            lastSentAt: old.lastSentAt
         )
     }
 
@@ -253,6 +244,57 @@ enum DemoWorkerError: LocalizedError {
         switch self {
         case .notFound: "No such feedback."
         case .unexpectedAnswer: "The demo Worker has no answer of that shape."
+        }
+    }
+}
+
+private extension DemoWorker {
+    static func seedOptionalThreads(
+        role: DemoRole,
+        args: [String],
+        threads: inout [FeedbackThread],
+        chats: inout [String: FeedbackChat]
+    ) {
+        guard role == .owner else { return }
+        if args.contains("-DemoExtraNeedsYou") {
+            let extra = FeedbackThread(
+                id: "demo-export-date-format",
+                title: "Confirm export date format",
+                createdAt: Date.now.addingTimeInterval(-60).ISO8601Format(),
+                agent: FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true),
+                initialMessage: "Should exported filenames use ISO-8601 dates or locale dates?",
+                area: "Settings"
+            )
+            threads.insert(extra, at: 0)
+            chats[extra.id] = FeedbackChat(
+                id: extra.id,
+                messages: [
+                    .init(id: "m1", role: "you", text: "Export notes with dates in the filename"),
+                    .init(id: "m2", role: "agent", text: "Should exported filenames use ISO-8601 dates or locale dates?"),
+                ],
+                isWorking: false, activity: nil, problem: nil, costCents: 18, builderOnline: true
+            )
+        }
+        if args.contains("-DemoClosedNonAsking") {
+            let closed = FeedbackThread(
+                id: "demo-closed-rule",
+                title: "Closed: keeping existing sort rule",
+                createdAt: Date.now.addingTimeInterval(-90).ISO8601Format(),
+                agent: FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: false),
+                initialMessage: "Keep existing sort order on closed notes",
+                area: "Threads",
+                lastAgentAt: Date.now.addingTimeInterval(-60).ISO8601Format(),
+                lastSentAt: Date.now.addingTimeInterval(-90).ISO8601Format()
+            )
+            threads.insert(closed, at: 0)
+            chats[closed.id] = FeedbackChat(
+                id: closed.id,
+                messages: [
+                    .init(id: "m1", role: "you", text: "Keep existing sort order on closed notes"),
+                    .init(id: "m2", role: "agent", text: "Understood — keeping the existing sort rule as requested."),
+                ],
+                isWorking: false, activity: nil, problem: nil, costCents: 12, builderOnline: true
+            )
         }
     }
 }

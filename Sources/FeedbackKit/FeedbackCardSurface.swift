@@ -47,6 +47,27 @@ enum FeedbackCardMetrics {
     static let rowInsets = EdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14)
     static let headerInsets = EdgeInsets(top: 11, leading: 14, bottom: 10, trailing: 14)
     static let inlineInsets = EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
+    /// Unified macOS sidebar leading/trailing inset (`ChatSpace.md` = 12 pt) matching filter bars, section headers,
+    /// area headers, and empty states on one vertical rail.
+    static let macRowHorizontalInset: CGFloat = ChatSpace.md
+    static let macRowVerticalInset: CGFloat = 5
+    static let macRowInsets = EdgeInsets(
+        top: macRowVerticalInset,
+        leading: macRowHorizontalInset,
+        bottom: macRowVerticalInset,
+        trailing: macRowHorizontalInset
+    )
+    /// Leading content offset for macOS waiting-accent rows (`accentBarWidth` + `ChatSpace.sm` = 11 pt), keeping a
+    /// clean `ChatSpace.sm` (8 pt) gap between the 3 pt amber bar and row text — matching the header's `HStack` spacing.
+    static let macWaitingContentLeadingPadding: CGFloat = accentBarWidth + ChatSpace.sm
+
+    static func macSegmentDrawsAccentBar(tone: FeedbackCardTone, position: FeedbackCardPosition) -> Bool {
+        tone == .waiting && (!position.roundsTop || position == .only)
+    }
+
+    static func macSegmentLeadingPadding(tone: FeedbackCardTone, position: FeedbackCardPosition) -> CGFloat {
+        macSegmentDrawsAccentBar(tone: tone, position: position) ? macWaitingContentLeadingPadding : 0
+    }
 }
 
 extension EnvironmentValues {
@@ -69,14 +90,39 @@ enum FeedbackCardPalette {
         }
     }
 
-    static func borderColor(
+    static func selectionFill(
         for tone: FeedbackCardTone,
         theme: ChatTheme,
         colorScheme: ColorScheme,
         contrast: ColorSchemeContrast = .standard
     ) -> Color {
         let isDark = colorScheme == .dark
+        let boost: Double = contrast == .increased ? 0.08 : 0
+        switch tone {
+        case .waiting:
+            return theme.toneWaiting.opacity(min((isDark ? 0.24 : 0.16) + boost, 0.45))
+        case .item, .coordinator, .inline:
+            return Color.accentColor.opacity(min((isDark ? 0.22 : 0.14) + boost, 0.40))
+        }
+    }
+
+    static func borderColor(
+        for tone: FeedbackCardTone,
+        theme: ChatTheme,
+        colorScheme: ColorScheme,
+        contrast: ColorSchemeContrast = .standard,
+        isSelected: Bool = false
+    ) -> Color {
+        let isDark = colorScheme == .dark
         let boost: Double = contrast == .increased ? 0.20 : 0
+        if isSelected {
+            switch tone {
+            case .waiting:
+                return theme.toneWaiting.opacity(min((isDark ? 0.68 : 0.56) + boost, 0.92))
+            case .item, .coordinator, .inline:
+                return Color.accentColor.opacity(min((isDark ? 0.62 : 0.48) + boost, 0.90))
+            }
+        }
         switch tone {
         case .item, .inline:
             return theme.line.opacity(min((isDark ? 0.34 : 0.22) + boost, 0.80))
@@ -108,6 +154,7 @@ enum FeedbackCardPalette {
 struct FeedbackCardBackdrop: View {
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let tone: FeedbackCardTone
     var position: FeedbackCardPosition = .only
     var isSelected = false
@@ -117,8 +164,10 @@ struct FeedbackCardBackdrop: View {
             theme.groundCard
             toneOverlay
             if isSelected {
-                theme.groundFill
-                    .transition(.opacity)
+                FeedbackCardPalette.selectionFill(
+                    for: tone, theme: theme, colorScheme: colorScheme, contrast: contrast
+                )
+                .transition(.opacity)
             }
         }
         .animation(ChatMotion.swap, value: isSelected)

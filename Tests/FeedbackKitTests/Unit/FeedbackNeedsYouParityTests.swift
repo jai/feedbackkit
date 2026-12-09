@@ -65,6 +65,7 @@ struct FeedbackNeedsYouParityTests {
             snapshot(working, working),
             snapshot(asking, working),
             snapshot(asking, spokeLast),
+            snapshot(asking, asking),
             snapshot(working, spokeLast, bShipped: released),
         ])
         let model = FeedbackRequestsModel(client: FeedbackClient(connection: worker), defaults: nil)
@@ -80,7 +81,14 @@ struct FeedbackNeedsYouParityTests {
         #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_b", "fb_c"])
         #expect(!model.hasPendingListOrderChanges)
 
-        // Live Working -> Needs you (asks == false, unshipped): also promotes immediately with pill/badge parity.
+        // Live Working -> non-asking reply (asks == false): stays in Feedback (never promotes into Needs you).
+        await model.refresh()
+        #expect(model.count(for: .needsYou) == 1)
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_a"])
+        #expect(model.displayedRemainingFeedbackThreads.map(\.id) == ["fb_b", "fb_c"])
+        #expect(!model.hasPendingListOrderChanges)
+
+        // Live non-asking -> explicit question (asks == true): promotes immediately with pill/badge parity.
         await model.refresh()
         #expect(model.count(for: .needsYou) == 2)
         #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_a", "fb_b"])
@@ -95,7 +103,7 @@ struct FeedbackNeedsYouParityTests {
         #expect(!model.hasPendingListOrderChanges)
     }
 
-    @Test func pillCountAndSectionBadgeStayInExactParityAcrossAskingAndUnshippedNeedsYouRows() async {
+    @Test func pillCountAndSectionBadgeStayInExactParityAcrossAskingAndNonAskingRows() async {
         let asking = FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: true)
         let spokeLast = FeedbackThreadAgent(state: .needsYou, activity: nil, isQueued: false, asks: false)
         let working = FeedbackThreadAgent(state: .working, activity: "Building")
@@ -117,12 +125,12 @@ struct FeedbackNeedsYouParityTests {
 
         #expect(model.count(for: .all) == 186)
         #expect(model.count(for: .working) == 20)
-        #expect(model.count(for: .needsYou) == 8)
+        #expect(model.count(for: .needsYou) == 1)
         #expect(model.showsNeedsYouSection)
-        #expect(model.displayedNeedsYouThreads.count == 8)
-        #expect(model.displayedRemainingFeedbackThreads.count == 178)
+        #expect(model.displayedNeedsYouThreads.count == 1)
+        #expect(model.displayedRemainingFeedbackThreads.count == 185)
         #expect(model.displayedNeedsYouThreads.count + model.displayedRemainingFeedbackThreads.count == 186)
-        // Red app/tab badge stays scoped to explicit open questions (including Coordinator).
+        // Red app/tab badge counts explicit open questions (including Coordinator).
         #expect(model.needsAttentionCount == 2)
     }
 
@@ -137,7 +145,8 @@ struct FeedbackNeedsYouParityTests {
                 threads: [
                     thread("fb_alert_ask", title: "Digest grouping", agent: asking, area: "Alerts"),
                     thread("fb_alert_work", title: "Digest quiet hours", agent: quietHoursAgent, area: "Alerts"),
-                    thread("fb_settings_spoke", title: "Theme contrast", agent: spokeLast, area: "Settings"),
+                    thread("fb_settings_ask", title: "Theme contrast", agent: asking, area: "Settings"),
+                    thread("fb_settings_spoke", title: "Closed theme note", agent: spokeLast, area: "Settings"),
                     thread("fb_settings_ship", title: "Theme export", agent: .init(state: .idle), shipped: released, area: "Settings"),
                 ],
                 builderOnline: true
@@ -151,13 +160,13 @@ struct FeedbackNeedsYouParityTests {
         model.groupByArea = true
         model.toggleAreaCollapsed("alerts")
         #expect(model.isAreaEffectivelyCollapsed("alerts") && model.count(for: .needsYou) == 2)
-        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_alert_ask", "fb_settings_spoke"])
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_alert_ask", "fb_settings_ask"])
         #expect(model.displayedRemainingGroupedFeedbackThreads.map(\.title) == ["Alerts", "Settings"])
 
         // Live promotion out of a collapsed Area section moves the row to Needs you and drops the empty section.
         await model.refresh()
         #expect(model.count(for: .needsYou) == 3 && model.isAreaCollapsed("alerts"))
-        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_alert_ask", "fb_alert_work", "fb_settings_spoke"])
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["fb_alert_ask", "fb_alert_work", "fb_settings_ask"])
         #expect(model.displayedRemainingGroupedFeedbackThreads.map(\.title) == ["Settings"])
 
         // Scoped search, Area filter, Needs you filter, and Shipped filter all keep truthful counts.
@@ -167,7 +176,7 @@ struct FeedbackNeedsYouParityTests {
         model.clearSearch()
         model.areaFilter = "Settings"
         model.statusFilter = .needsYou
-        #expect(model.count(for: .needsYou) == 1 && model.displayedNeedsYouThreads.map(\.id) == ["fb_settings_spoke"])
+        #expect(model.count(for: .needsYou) == 1 && model.displayedNeedsYouThreads.map(\.id) == ["fb_settings_ask"])
         #expect(model.displayedRemainingGroupedFeedbackThreads.isEmpty)
 
         model.statusFilter = .shipped
@@ -202,8 +211,8 @@ struct FeedbackNeedsYouParityTests {
         }
 
         let split = FeedbackListPartition.partition(all)
-        #expect(split.needsYou.map(\.id) == ["ask", "ask_rel", "spoke"])
-        #expect(split.remaining.map(\.id) == ["spoke_main", "spoke_pr", "work", "work_ask", "queued", "idle", "ended", "issue"])
+        #expect(split.needsYou.map(\.id) == ["ask", "ask_rel"])
+        #expect(split.remaining.map(\.id) == ["spoke", "spoke_main", "spoke_pr", "work", "work_ask", "queued", "idle", "ended", "issue"])
         #expect(Set(split.needsYou.map(\.id)).isDisjoint(with: Set(split.remaining.map(\.id))))
         #expect(split.needsYou.count + split.remaining.count == all.count)
     }

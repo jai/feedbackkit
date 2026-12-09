@@ -24,11 +24,16 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
     public let preferredAgent: String?
     /// Optional preferred builder model selected for this thread.
     public let preferredModel: String?
+    /// ISO-8601 timestamp of the latest agent reply, when the Worker supplies it.
+    public let lastAgentAt: String?
+    /// ISO-8601 timestamp of the latest non-failed sender message, when the Worker supplies it.
+    public let lastSentAt: String?
 
     public init(
         id: String, title: String, createdAt: String, thread: FeedbackAgentThread? = nil, agent: FeedbackThreadAgent? = nil,
         shipped: FeedbackShipped? = nil, ended: Bool = false, initialMessage: String? = nil,
-        isCoordinator: Bool = false, area: String? = nil, preferredAgent: String?, preferredModel: String?
+        isCoordinator: Bool = false, area: String? = nil, preferredAgent: String? = nil, preferredModel: String? = nil,
+        lastAgentAt: String?, lastSentAt: String?
     ) {
         self.id = id
         self.title = title
@@ -42,11 +47,13 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         self.area = FeedbackArea.normalized(area)
         self.preferredAgent = FeedbackModelOption.normalizedAgent(preferredAgent)
         self.preferredModel = FeedbackModelOption.normalizedModel(preferredModel)
+        self.lastAgentAt = FeedbackInitialMessage.normalized(lastAgentAt)
+        self.lastSentAt = FeedbackInitialMessage.normalized(lastSentAt)
     }
 
     enum CodingKeys: String, CodingKey {
         case id, title, createdAt, thread, agent, shipped, ended, initialMessage, coordinator, area
-        case preferredAgent, preferredModel
+        case preferredAgent, preferredModel, lastAgentAt, lastSentAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -63,6 +70,8 @@ public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Send
         area = FeedbackArea.normalized(try? container.decodeIfPresent(String.self, forKey: .area))
         preferredAgent = FeedbackModelOption.normalizedAgent(try? container.decodeIfPresent(String.self, forKey: .preferredAgent))
         preferredModel = FeedbackModelOption.normalizedModel(try? container.decodeIfPresent(String.self, forKey: .preferredModel))
+        lastAgentAt = FeedbackInitialMessage.normalized(try? container.decodeIfPresent(String.self, forKey: .lastAgentAt))
+        lastSentAt = FeedbackInitialMessage.normalized(try? container.decodeIfPresent(String.self, forKey: .lastSentAt))
     }
 }
 

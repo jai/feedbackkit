@@ -2,15 +2,15 @@ import AgentChatKit
 import SwiftUI
 
 /// Where a feedback chat stands, as its row says it: queued, building, needs you, PR open, on main, checks failed,
-/// released or idle. The agent's work comes first (queued, building); then a question it asked the sender, whatever it
-/// shipped; then what it shipped; then whether it waits on the sender. An agent that stopped after it shipped without
-/// asking is done, not waiting.
+/// released or idle. The agent's work comes first (queued, building); then an explicit open question it asked the
+/// sender (`asks == true`), whatever it shipped; then what it shipped; else idle. Non-asking `needs_you` payloads from
+/// cached lists or older Workers resolve to their shipped stage or idle rather than sticking in Needs you.
 public enum FeedbackStatus: Equatable, Sendable {
     /// A message waits for the runner or the agent's next turn.
     case queued
     /// The agent is working on it.
     case building(activity: String?)
-    /// The agent asked the sender a question; or it spoke last and stopped, and nothing shipped.
+    /// The agent explicitly asked the sender a question (`asks == true`).
     case needsYou
     case pullRequestOpen
     /// Its commits are on main and in no release yet.
@@ -35,8 +35,7 @@ public enum FeedbackStatus: Equatable, Sendable {
             return
         }
         switch agent?.state {
-        case .needsYou: self = .needsYou
-        case .idle: self = .idle
+        case .needsYou, .idle: self = .idle
         default: return nil
         }
     }

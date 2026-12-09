@@ -58,6 +58,7 @@ export interface BoardClassificationInput {
   lastAgentAt: number | null;
   waiting: boolean;
   latestUserFailed: boolean;
+  now?: number;
 }
 
 export interface BoardClassification {
@@ -221,7 +222,13 @@ export function classifyBoardCard(input: BoardClassificationInput): BoardClassif
     return { column: "done", substatus: "issue", asks: false, activity: null, releases: [], ci: null };
   }
   const ended = input.agent?.ended === true;
-  const computed = threadAgentState(input.agent, input.lastSentAt, input.lastAgentAt, input.waiting);
+  const computed = threadAgentState(
+    input.agent,
+    input.lastSentAt,
+    input.lastAgentAt,
+    input.waiting,
+    input.now ?? Date.now(),
+  );
   const summary = shippedSummary(input.shipped);
 
   if (!ended) {
@@ -474,6 +481,7 @@ export async function boardJsonResponse(
       lastAgentAt,
       waiting: pending > 0 || delivering > 0,
       latestUserFailed,
+      now,
     });
 
     const updatedAt = Math.max(
@@ -704,6 +712,7 @@ export async function boardChatJsonResponse(
     lastAgentAt,
     waiting: pending > 0 || delivering > 0,
     latestUserFailed,
+    now,
   });
 
   const updatedAt = Math.max(

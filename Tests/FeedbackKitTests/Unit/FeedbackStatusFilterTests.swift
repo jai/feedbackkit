@@ -54,7 +54,7 @@ struct FeedbackStatusFilterTests {
         #expect(!FeedbackStatusFilter.working.matches(asks))
 
         #expect(FeedbackStatusFilter.needsYou.matches(asks))
-        #expect(FeedbackStatusFilter.needsYou.matches(needsReply))
+        #expect(!FeedbackStatusFilter.needsYou.matches(needsReply), "non-asking replies do not match Needs you")
         #expect(!FeedbackStatusFilter.needsYou.matches(onMain))
         #expect(!FeedbackStatusFilter.needsYou.matches(endedPlain))
 

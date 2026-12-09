@@ -64,10 +64,10 @@ struct FeedbackNeedsYouSectionTests {
         )
 
         #expect(model.showsNeedsYouSection)
-        #expect(model.count(for: .needsYou) == 3)
-        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_ask_1", "fb_spoke", "fb_ask_2"])
+        #expect(model.count(for: .needsYou) == 2)
+        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_ask_1", "fb_ask_2"])
         #expect(model.remainingFeedbackThreads.map(\.id) == [
-            "fb_work", "fb_work_asks", "fb_spoke_shipped", "fb_ended", "fb_ship",
+            "fb_work", "fb_work_asks", "fb_spoke", "fb_spoke_shipped", "fb_ended", "fb_ship",
         ])
 
         let topIDs = Set(model.needsYouFeedbackThreads.map(\.id))
@@ -155,21 +155,22 @@ struct FeedbackNeedsYouSectionTests {
         )
 
         // Filtering to Needs you keeps every thread matching FeedbackListPartition.needsYou in the top card with no
-        // stranded Needs-you rows in the lower section, matching the Needs you pill count exactly.
+        // stranded Needs-you rows in the lower section, matching the Needs you pill count exactly. Non-asking replies
+        // (fb_sync_spoke) never enter Needs you.
         model.statusFilter = .needsYou
-        #expect(model.count(for: .needsYou) == 3)
-        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask", "fb_alert_ask", "fb_sync_spoke"])
+        #expect(model.count(for: .needsYou) == 2)
+        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask", "fb_alert_ask"])
         #expect(model.remainingFeedbackThreads.isEmpty)
 
         // Adding an area filter scopes both pill count and Needs you section identically.
         model.areaFilter = "Sync"
-        #expect(model.count(for: .needsYou) == 2)
-        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask", "fb_sync_spoke"])
+        #expect(model.count(for: .needsYou) == 1)
+        #expect(model.needsYouFeedbackThreads.map(\.id) == ["fb_sync_ask"])
         #expect(model.remainingFeedbackThreads.isEmpty)
 
         // Switching to Working hides the Needs you section completely while the pill keeps the live area count.
         model.statusFilter = .working
-        #expect(model.count(for: .needsYou) == 2)
+        #expect(model.count(for: .needsYou) == 1)
         #expect(model.needsYouFeedbackThreads.isEmpty)
         #expect(!model.showsNeedsYouSection)
         #expect(model.remainingFeedbackThreads.map(\.id) == ["fb_sync_work"])

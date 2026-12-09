@@ -1,7 +1,10 @@
+import { computeThreadAgentState, isWorkingFresh, WORKING_STALE_MS, type ThreadAgentState } from "./agent-state.ts";
 import { buildAutoChangelogUpsert, normalizeArea, normalizeBuilderAgent, normalizeBuilderModel } from "./changelog.ts";
 import type { Chat, ChatMessage } from "./chat.ts";
 import { parsePreferredAgent, parsePreferredModel } from "./eval-parser.ts";
 import { parseShipped, type Shipped } from "./shipped.ts";
+
+export { isWorkingFresh, WORKING_STALE_MS, type ThreadAgentState };
 
 /**
  * Feedback on the app, from the app (docs/api.md). The Worker only keeps it: each message waits here until
@@ -71,45 +74,25 @@ export interface FeedbackThread {
   preferredAgent?: string;
   /** Optional user-selected preferred builder model for this thread. */
   preferredModel?: string;
+  /** ISO-8601 timestamp of the latest agent reply, omitted when the agent has not replied yet. */
+  lastAgentAt?: string;
+  /** ISO-8601 timestamp of the latest non-failed sender message, omitted when none exists. */
+  lastSentAt?: string;
 }
 
 /**
- * An agent chat's state on the list: working (with what at), waiting on the sender, or idle. `queued`, while working:
- * a message waits for the runner or the agent's next turn (an older app shows it as working). `asks`, while it needs
- * you: the agent asked the sender a question and has no answer yet, whatever it shipped and even while it works on.
- */
-export interface ThreadAgentState {
-  state: "working" | "needs_you" | "idle";
-  activity: string | null;
-  queued?: true;
-  asks?: true;
-}
-
-/**
- * Needs you, with `asks`, while a question of the agent's has no answer: the sender sent nothing since the runner said
- * so. Else working while the agent says so; queued while a message of the sender's waits for the runner or has not
- * reached the agent's last look; needs you when the agent spoke last and stopped; else idle.
+ * Evaluates the explicit agent-state table (`worker/src/agent-state.ts`, `docs/agent-state.md`):
+ * ended -> idle; unanswered asks -> needs_you (asks: true); fresh isWorking (< 12h) -> working;
+ * waiting or unseen user reply -> working (queued: true); else idle.
  */
 export function threadAgentState(
   agent: AgentSide | null,
   lastSentAt: number | null,
-  lastAgentAt: number | null,
+  _lastAgentAt: number | null,
   waiting: boolean,
+  now: number = Date.now(),
 ): ThreadAgentState {
-  const unseen = lastSentAt !== null && (agent?.updatedAt ?? 0) < lastSentAt;
-  if (agent?.asks && !waiting && !unseen) {
-    return { state: "needs_you", activity: null, asks: true };
-  }
-  if (agent?.isWorking) {
-    return { state: "working", activity: agent.activity ?? "Working" };
-  }
-  if (waiting || unseen) {
-    return { state: "working", activity: null, queued: true };
-  }
-  if (lastAgentAt !== null && (lastSentAt === null || lastAgentAt >= lastSentAt)) {
-    return { state: "needs_you", activity: null };
-  }
-  return { state: "idle", activity: null };
+  return computeThreadAgentState({ agent, lastSentAt, waiting, now });
 }
 
 export interface FeedbackImage {
@@ -438,7 +421,11 @@ export function titleOf(text: string, untitled = "Screenshot"): string {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 }
 
-async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"): Promise<FeedbackThread[]> {
+async function threads(
+  store: FeedbackStore,
+  kind: "agent" | "issue" = "agent",
+  now: number = Date.now(),
+): Promise<FeedbackThread[]> {
   const { results } = await store.db
     .prepare(
       "SELECT id, title, created_at, thread_host, thread_id, agent, is_coordinator, area," +
@@ -464,22 +451,31 @@ async function threads(store: FeedbackStore, kind: "agent" | "issue" = "agent"):
   return results.map((row) => {
     const initialMessage = row.initial_message?.trim() ?? "";
     const area = normalizeArea(row.area);
+    const parsedAgentAt = row.last_agent_at ? Date.parse(row.last_agent_at) : Number.NaN;
+    const lastAgentAt = Number.isFinite(parsedAgentAt) ? new Date(parsedAgentAt).toISOString() : undefined;
+    const lastSentAt =
+      row.last_sent_at !== null && Number.isFinite(row.last_sent_at)
+        ? new Date(row.last_sent_at).toISOString()
+        : undefined;
     return {
       id: row.id,
       title: row.title,
       createdAt: new Date(row.created_at).toISOString(),
       ...(initialMessage ? { initialMessage } : {}),
-      ...(kind === "agent" ? agentRow(row) : {}),
+      ...(kind === "agent" ? agentRow(row, now) : {}),
       ...(row.is_coordinator === 1 ? { coordinator: true as const } : {}),
       ...(area ? { area } : {}),
       ...(row.preferred_agent ? { preferredAgent: row.preferred_agent } : {}),
       ...(row.preferred_model ? { preferredModel: row.preferred_model } : {}),
+      ...(lastAgentAt ? { lastAgentAt } : {}),
+      ...(lastSentAt ? { lastSentAt } : {}),
     };
   });
 }
 
 function agentRow(
   row: ChatRow & { last_sent_at: number | null; waiting: number; last_agent_at: string | null },
+  now: number,
 ): Pick<FeedbackThread, "thread" | "shipped" | "agent" | "ended"> {
   const side = row.agent ? (JSON.parse(row.agent) as AgentSide) : null;
   return {
@@ -490,6 +486,7 @@ function agentRow(
       row.last_sent_at,
       row.last_agent_at ? Date.parse(row.last_agent_at) : null,
       row.waiting > 0,
+      now,
     ),
     ...(side?.ended ? { ended: true as const } : {}),
   };
@@ -542,7 +539,7 @@ async function builderOnline(store: FeedbackStore, now: number): Promise<boolean
 }
 
 export async function feedbackList(store: FeedbackStore, now: number) {
-  const [list, status] = await Promise.all([threads(store), builderStatus(store, now)]);
+  const [list, status] = await Promise.all([threads(store, "agent", now), builderStatus(store, now)]);
   return { threads: list, builderOnline: status.online, builderStatus: status };
 }
 
@@ -632,7 +629,7 @@ export function chatView(
   const unseen = statuses.some(({ message, status }) => status === "delivered" && (agent?.updatedAt ?? 0) < message.at);
   const last = statuses.at(-1);
   const problem = last?.status === "failed" ? (last.detail ?? "This message could not be passed on.") : null;
-  const isWorking = problem === null && (waiting || unseen || (agent?.isWorking ?? false));
+  const isWorking = problem === null && !agent?.ended && (waiting || unseen || isWorkingFresh(agent, now));
   // Only a chat's first message starts its agent; a later one goes to the same agent, so it says so.
   const startsAgent = statuses.some(
     ({ message, status }) => message.first && (status === "pending" || status === "delivering"),
@@ -685,8 +682,13 @@ export async function addMessage(
   clientRef: string | null = null,
 ): Promise<{ chat: string; message: string } | null> {
   let target = chat;
-  if (target && !(await chatRow(store, target))) {
-    return null;
+  let existingAgent: AgentSide | null = null;
+  if (target) {
+    const found = await chatRow(store, target);
+    if (!found) {
+      return null;
+    }
+    existingAgent = found.agent ? (JSON.parse(found.agent) as AgentSide) : null;
   }
   if (target === null && input.coordinator === true) {
     const existing = await store.db
@@ -696,9 +698,10 @@ export async function addMessage(
       )
       .bind(store.app, store.login)
       .first<{ id: string; agent: string | null }>();
-    const existingAgent = existing?.agent ? (JSON.parse(existing.agent) as AgentSide) : null;
-    if (existing && !existingAgent?.ended) {
+    const coordinatorAgent = existing?.agent ? (JSON.parse(existing.agent) as AgentSide) : null;
+    if (existing && !coordinatorAgent?.ended) {
       target = existing.id;
+      existingAgent = coordinatorAgent;
     }
   }
   const videos = await readyUploads(store, input.videos ?? []);
@@ -750,6 +753,14 @@ export async function addMessage(
       );
     } else if (store.name) {
       writes.push(store.db.prepare("UPDATE chats SET sender_name = ? WHERE id = ?").bind(store.name, id));
+    }
+    if (existingAgent?.asks) {
+      const { asks: _cleared, ...withoutAsks } = existingAgent;
+      writes.push(
+        store.db
+          .prepare("UPDATE chats SET agent = ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'")
+          .bind(JSON.stringify(withoutAsks), id, store.app, store.login),
+      );
     }
   }
   writes.push(bump(store.db, id));

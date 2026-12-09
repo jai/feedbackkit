@@ -106,6 +106,7 @@ extension FeedbackListView {
             custom: customLabel?(thread),
             isExpanded: model.isExpanded(thread.id),
             showsAreaChip: !hideAreaChip,
+            isUnread: !isSelected && model.isUnread(thread),
             open: { open(.thread(thread.id)) },
             toggleExpanded: {
                 withAnimation(ChatMotion.fold) { model.toggleExpanded(thread.id) }

@@ -27,9 +27,9 @@ private struct FeedbackListCardModifier: ViewModifier {
             .overlay {
                 shape.strokeBorder(
                     FeedbackCardPalette.borderColor(
-                        for: tone, theme: theme, colorScheme: colorScheme, contrast: contrast
+                        for: tone, theme: theme, colorScheme: colorScheme, contrast: contrast, isSelected: isSelected
                     ),
-                    lineWidth: FeedbackCardMetrics.borderWidth
+                    lineWidth: isSelected ? 1.5 : FeedbackCardMetrics.borderWidth
                 )
             }
             .clipShape(shape)
@@ -41,7 +41,7 @@ private struct FeedbackListCardModifier: ViewModifier {
             .listRowSeparator(.hidden)
         #else
         content
-            .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+            .listRowInsets(FeedbackCardMetrics.macRowInsets)
             .listRowBackground(macBackground)
         #endif
     }
@@ -49,7 +49,7 @@ private struct FeedbackListCardModifier: ViewModifier {
     #if os(macOS)
     @ViewBuilder private var macBackground: some View {
         if isSelected {
-            theme.groundFill
+            FeedbackCardPalette.selectionFill(for: tone, theme: theme, colorScheme: colorScheme, contrast: contrast)
         } else if tone == .coordinator {
             Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.04)
         } else {
@@ -102,6 +102,16 @@ private struct FeedbackListCardSegmentModifier: ViewModifier {
                 }
             }
             .background { FeedbackCardBackdrop(tone: tone, position: position, isSelected: isSelected) }
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    Capsule()
+                        .fill(tone == .waiting ? theme.toneWaiting : Color.accentColor)
+                        .frame(width: FeedbackCardMetrics.accentBarWidth)
+                        .padding(.leading, 4)
+                        .padding(.vertical, 8)
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay {
                 FeedbackOpenCardBorderShape(radius: radius, roundsTop: position.roundsTop, roundsBottom: position.roundsBottom)
                     .stroke(
@@ -121,10 +131,11 @@ private struct FeedbackListCardSegmentModifier: ViewModifier {
 
     #if os(macOS)
     private func macSegment(_ content: Content) -> some View {
-        content
-            .padding(.leading, tone == .waiting ? 4 : 0)
+        let drawsBar = FeedbackCardMetrics.macSegmentDrawsAccentBar(tone: tone, position: position)
+        return content
+            .padding(.leading, FeedbackCardMetrics.macSegmentLeadingPadding(tone: tone, position: position))
             .overlay(alignment: .leading) {
-                if tone == .waiting, !position.roundsTop || position == .only {
+                if drawsBar {
                     Capsule()
                         .fill(theme.toneWaiting.opacity(colorScheme == .dark ? 0.78 : 0.68))
                         .frame(width: FeedbackCardMetrics.accentBarWidth)
@@ -132,14 +143,14 @@ private struct FeedbackListCardSegmentModifier: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
-            .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+            .listRowInsets(FeedbackCardMetrics.macRowInsets)
             .listRowBackground(macSegmentBackground)
             .listRowSeparator(.hidden)
     }
 
     @ViewBuilder private var macSegmentBackground: some View {
         if isSelected {
-            theme.groundFill
+            FeedbackCardPalette.selectionFill(for: tone, theme: theme, colorScheme: colorScheme, contrast: contrast)
         } else if tone == .waiting {
             theme.toneWaiting.opacity(colorScheme == .dark ? 0.14 : 0.08)
         } else {
