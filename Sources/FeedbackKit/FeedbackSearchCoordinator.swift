@@ -1,26 +1,5 @@
 import Foundation
 
-/// Mutable `@MainActor` search scheduling and cache storage owned by `FeedbackRequestsModel`.
-@MainActor
-struct FeedbackSearchState {
-    var corpusRevision: UInt64 = 1
-    let engine: FeedbackSearchEngine
-    var generation: UInt64 = 0
-    var activeTask: Task<Void, Never>?
-    var indexWarmTask: Task<Void, Never>?
-    var pendingInteractiveQuery: String?
-    var isCommittingResult = false
-    var committedResult: FeedbackSearchResult?
-    var prewarmedCorpusRevision: UInt64?
-    var fallbackSyncIndex: FeedbackSearchIndex?
-    var corpusCache: FeedbackListCorpusCache?
-    var queryCache: FeedbackListQueryCache?
-
-    init(engine: FeedbackSearchEngine = FeedbackSearchEngine()) {
-        self.engine = engine
-    }
-}
-
 /// Prepared off-main search index / query result built during `executeListRefresh` ahead of mutating `list`.
 struct FeedbackPreparedRefreshSearch {
     let expectedRevision: UInt64
@@ -49,17 +28,11 @@ extension FeedbackRequestsModel {
         let generation = searchState.generation
         searchState.pendingInteractiveQuery = rawQuery
 
-        let corpus = derivedCorpusSnapshot()
-        let threads = corpus.feedbackThreads
-        let revision = corpus.revision
         let engine = searchState.engine
-
         searchState.activeTask = Task { @MainActor [weak self] in
             await self?.runInteractiveSearch(
                 rawQuery: rawQuery,
                 generation: generation,
-                threads: threads,
-                revision: revision,
                 engine: engine
             )
         }
@@ -111,12 +84,21 @@ extension FeedbackRequestsModel {
     private func runInteractiveSearch(
         rawQuery: String,
         generation: UInt64,
-        threads: [FeedbackThread],
-        revision: UInt64,
         engine: FeedbackSearchEngine
     ) async {
         do {
-            let result = try await engine.search(query: rawQuery, threads: threads, revision: revision)
+            if searchDebounce > .zero {
+                try await wait(searchDebounce)
+                guard !Task.isCancelled, searchState.generation == generation else {
+                    return
+                }
+            }
+            let corpus = derivedCorpusSnapshot()
+            let result = try await engine.search(
+                query: rawQuery,
+                threads: corpus.feedbackThreads,
+                revision: corpus.revision
+            )
             guard !Task.isCancelled, searchState.generation == generation else {
                 return
             }
@@ -130,7 +112,7 @@ extension FeedbackRequestsModel {
         } catch is CancellationError {
             // Superseded by a newer keystroke or clear action.
         } catch {
-            // `FeedbackSearchEngine.search` only throws `CancellationError`.
+            // `FeedbackSearchEngine.search` and `wait` only throw cancellation errors.
         }
     }
 
@@ -138,6 +120,7 @@ extension FeedbackRequestsModel {
         let previousNormalized = FeedbackSearch.normalizedQuery(searchQuery)
         searchState.committedResult = result
         searchState.pendingInteractiveQuery = nil
+        searchState.diagnostics.interactiveSearchCommits += 1
         invalidateQueryCache()
         searchState.isCommittingResult = true
         searchQuery = rawQuery
@@ -268,7 +251,14 @@ extension FeedbackRequestsModel {
             return existing
         }
         let matchingIDs = resolveMatchingSearchIDs(for: key.normalizedSearchQuery, corpus: corpus)
-        let built = FeedbackListQueryCache.build(key: key, corpus: corpus, matchingSearchIDs: matchingIDs)
+        let built = FeedbackListQueryCache.build(
+            key: key,
+            corpus: corpus,
+            matchingSearchIDs: matchingIDs,
+            onAreaGroupsBuilt: { [weak self] in
+                self?.searchState.diagnostics.areaGroupBuilds += 1
+            }
+        )
         searchState.queryCache = built
         return built
     }
@@ -286,6 +276,7 @@ extension FeedbackRequestsModel {
             return committed.matchingIDs
         }
         let index = syncSearchIndex(for: corpus)
+        searchState.diagnostics.syncMainActorQueryScans += 1
         let ids = (try? index.matchingIDs(for: normalizedQuery, checkCancellation: false)) ?? nil
         searchState.committedResult = FeedbackSearchResult(
             revision: corpus.revision,
@@ -299,6 +290,7 @@ extension FeedbackRequestsModel {
         if let existing = searchState.fallbackSyncIndex, existing.revision == corpus.revision {
             return existing
         }
+        searchState.diagnostics.syncMainActorIndexBuilds += 1
         let built = (try? FeedbackSearchIndex.build(
             from: corpus.feedbackThreads,
             revision: corpus.revision,
@@ -306,6 +298,66 @@ extension FeedbackRequestsModel {
         )) ?? FeedbackSearchIndex(revision: corpus.revision, entries: [])
         searchState.fallbackSyncIndex = built
         return built
+    }
+
+    /// Updates a single thread in `list.threads` while preserving any active `committedResult` in O(1) so live replies
+    /// or status updates inside an open thread never trigger a synchronous `@MainActor` search index rebuild.
+    func applyIncrementalThreadUpdate(at index: Int, previous: FeedbackThread, updated: FeedbackThread) {
+        guard previous != updated else { return }
+        let nextRevision = searchState.corpusRevision &+ 1
+        let textUnchanged = previous.title == updated.title
+            && previous.area == updated.area
+            && previous.initialMessage == updated.initialMessage
+        if textUnchanged {
+            searchState.prewarmedCorpusRevision = nextRevision
+        }
+        if let committed = searchState.committedResult, committed.revision == searchState.corpusRevision {
+            let nextMatchingIDs: Set<String>?
+            if textUnchanged {
+                nextMatchingIDs = committed.matchingIDs
+            } else if var ids = committed.matchingIDs {
+                if FeedbackSearch.matches(updated, query: committed.normalizedQuery) {
+                    ids.insert(updated.id)
+                } else {
+                    ids.remove(updated.id)
+                }
+                nextMatchingIDs = ids
+            } else {
+                nextMatchingIDs = nil
+            }
+            searchState.committedResult = FeedbackSearchResult(
+                revision: nextRevision,
+                normalizedQuery: committed.normalizedQuery,
+                matchingIDs: nextMatchingIDs
+            )
+        }
+        list.threads[index] = updated
+    }
+
+    /// Updates `archived` while carrying any active `committedResult` forward in O(1) for the single changed thread.
+    func applyArchiveMutation(nextArchived: Set<String>, changedThreadID: String, isArchiving: Bool) {
+        guard nextArchived != archived else { return }
+        let nextRevision = searchState.corpusRevision &+ 1
+        if let committed = searchState.committedResult, committed.revision == searchState.corpusRevision {
+            var nextIDs = committed.matchingIDs
+            if isArchiving {
+                nextIDs?.remove(changedThreadID)
+            } else if let thread = listedThread(id: changedThreadID),
+                      FeedbackSearch.matches(thread, query: committed.normalizedQuery) {
+                nextIDs?.insert(changedThreadID)
+            }
+            searchState.committedResult = FeedbackSearchResult(
+                revision: nextRevision,
+                normalizedQuery: committed.normalizedQuery,
+                matchingIDs: nextIDs
+            )
+        }
+        archived = nextArchived
+    }
+
+    /// O(1) lookup for a listed thread from the memoized corpus snapshot.
+    func listedThread(id: String) -> FeedbackThread? {
+        derivedCorpusSnapshot().threadByID[id]
     }
 
     /// O(1) active-search membership test against the memoized query snapshot.

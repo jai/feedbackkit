@@ -174,6 +174,7 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
         private weak var attachedWindow: UIWindow?
         private weak var observedScrollView: UIScrollView?
         private var scrollObservation: NSKeyValueObservation?
+        private var wasDraggingScroll = false
         private weak var capturedResponder: UIView?
 
         private lazy var recognizer: PassiveFeedbackKeyboardDismissRecognizer = {
@@ -214,6 +215,7 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
             scrollObservation?.invalidate()
             scrollObservation = nil
             observedScrollView = nil
+            wasDraggingScroll = false
             attachedWindow = nil
             marker = nil
             capturedResponder = nil
@@ -224,6 +226,7 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
                 scrollObservation?.invalidate()
                 scrollObservation = nil
                 observedScrollView = nil
+                wasDraggingScroll = false
                 return
             }
             guard let scrollView = FeedbackKeyboardDismissHitTest.findPrimaryScrollView(near: marker) else { return }
@@ -232,10 +235,16 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
             }
             guard observedScrollView !== scrollView else { return }
             observedScrollView = scrollView
+            wasDraggingScroll = scrollView.isDragging
             scrollObservation?.invalidate()
-            scrollObservation = scrollView.observe(\.contentOffset, options: [.new]) { scroll, _ in
+            scrollObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
                 MainActor.assumeIsolated {
-                    if scroll.isDragging, FeedbackKeyboard.activeTextInput(in: scroll.window) != nil {
+                    guard let self else { return }
+                    let isDragging = scroll.isDragging
+                    defer { self.wasDraggingScroll = isDragging }
+                    // Dismiss once on drag start instead of walking the window view tree on every 60-120 Hz scroll tick.
+                    guard isDragging, !self.wasDraggingScroll else { return }
+                    if FeedbackKeyboard.activeTextInput(in: scroll.window) != nil {
                         FeedbackKeyboard.dismiss(in: scroll.window)
                     }
                 }
@@ -284,6 +293,15 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
             }
             let location = touch.location(in: window)
             let hostRect = marker.convert(marker.bounds, to: window)
+            // Reject touches outside this container's bounds (e.g., an open detail thread beside a split list) or on
+            // interactive controls before walking the full UIWindow hierarchy for the active first responder.
+            guard hostRect.contains(location),
+                  !FeedbackKeyboardDismissHitTest.isInteractiveView(touch.view),
+                  !FeedbackKeyboardDismissExclusionRegistry.shared.contains(location, in: window)
+            else {
+                capturedResponder = nil
+                return false
+            }
             let activeInput = FeedbackKeyboard.activeTextInput(in: window)
             let inputRect = activeInput.map { view -> FeedbackKeyboardRect in
                 let rect = view.convert(view.bounds, to: window)
@@ -294,9 +312,9 @@ struct FeedbackKeyboardDismissTapInstaller: UIViewRepresentable {
             }
             let allowed = FeedbackKeyboardDismissTapGate.shouldReceive(.init(
                 hasActiveTextInput: activeInput != nil,
-                isTouchInsideHostBounds: hostRect.contains(location),
-                isInteractiveTouch: FeedbackKeyboardDismissHitTest.isInteractiveView(touch.view),
-                isInExcludedRegion: FeedbackKeyboardDismissExclusionRegistry.shared.contains(location, in: window),
+                isTouchInsideHostBounds: true,
+                isInteractiveTouch: false,
+                isInExcludedRegion: false,
                 touchLocation: FeedbackKeyboardPoint(x: Double(location.x), y: Double(location.y)),
                 activeInputFrame: inputRect
             ))

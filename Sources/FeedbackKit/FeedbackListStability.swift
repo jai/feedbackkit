@@ -334,7 +334,7 @@ extension FeedbackRequestsModel {
     func pinCurrentPresentation() {
         listPresentation.pinIfNeeded(
             flatThreads: filteredFeedbackThreads,
-            groups: groupedFeedbackThreads,
+            groups: groupByArea ? groupedFeedbackThreads : [],
             areas: availableAreas,
             needsYouThreads: needsYouFeedbackThreads
         )

@@ -223,7 +223,7 @@ extension FeedbackRequestsModel {
         if !list.threads.isEmpty {
             pinCurrentPresentation()
         }
-        list.threads[index] = changed
+        applyIncrementalThreadUpdate(at: index, previous: list.threads[index], updated: changed)
         listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
         listPresentation.syncPromotedNeedsYou(
             needsYouFeedbackThreads,
@@ -324,16 +324,16 @@ extension FeedbackRequestsModel {
     func archive(_ thread: String) {
         listPresentation.remove(thread)
         listOrderResetRevision += 1
-        setArchived(archived.union([thread]))
+        setArchived(archived.union([thread]), changedThreadID: thread, isArchiving: true)
     }
 
     func unarchive(_ thread: String) {
         applyPendingListOrder()
-        setArchived(archived.subtracting([thread]))
+        setArchived(archived.subtracting([thread]), changedThreadID: thread, isArchiving: false)
     }
 
-    private func setArchived(_ threads: Set<String>) {
-        archived = threads
+    private func setArchived(_ threads: Set<String>, changedThreadID: String, isArchiving: Bool) {
+        applyArchiveMutation(nextArchived: threads, changedThreadID: changedThreadID, isArchiving: isArchiving)
         defaults?.set(threads.sorted(), forKey: Self.archivedKey)
     }
 

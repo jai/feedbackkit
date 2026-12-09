@@ -49,7 +49,41 @@ enum FeedbackSearch {
     }
 }
 
+/// Lightweight `@MainActor` counters used by deterministic counting and performance tests to verify zero synchronous
+/// main-actor search index rebuilds, zero wasted area-group builds, and debounced interactive commits.
+struct FeedbackSearchDiagnostics: Equatable, Sendable {
+    var syncMainActorIndexBuilds = 0
+    var syncMainActorQueryScans = 0
+    var areaGroupBuilds = 0
+    var interactiveSearchCommits = 0
+}
+
+/// Mutable `@MainActor` search scheduling and cache storage owned by `FeedbackRequestsModel`.
+@MainActor
+struct FeedbackSearchState {
+    var corpusRevision: UInt64 = 1
+    let engine: FeedbackSearchEngine
+    var generation: UInt64 = 0
+    var activeTask: Task<Void, Never>?
+    var indexWarmTask: Task<Void, Never>?
+    var pendingInteractiveQuery: String?
+    var isCommittingResult = false
+    var committedResult: FeedbackSearchResult?
+    var prewarmedCorpusRevision: UInt64?
+    var fallbackSyncIndex: FeedbackSearchIndex?
+    var corpusCache: FeedbackListCorpusCache?
+    var queryCache: FeedbackListQueryCache?
+    var diagnostics = FeedbackSearchDiagnostics()
+
+    init(engine: FeedbackSearchEngine = FeedbackSearchEngine()) {
+        self.engine = engine
+    }
+}
+
 extension FeedbackRequestsModel {
+    /// Default interactive typing debounce for production models so rapid keystrokes coalesce before diffing the list.
+    static let defaultInteractiveSearchDebounce: Duration = .milliseconds(120)
+
     /// True when `searchQuery` contains non-whitespace text.
     public var hasActiveSearchQuery: Bool {
         FeedbackSearch.isActive(searchQuery)
@@ -57,6 +91,7 @@ extension FeedbackRequestsModel {
 
     /// Clears the active client-side search query.
     public func clearSearch() {
+        searchClearRevision &+= 1
         scheduleInteractiveSearch("")
     }
 
@@ -91,8 +126,29 @@ extension FeedbackRequestsView {
         return view
     }
 
-    var activeDrivenSearchQuery: String? {
-        switch searchMode {
+    /// Clears FeedbackKit's search state when leaving the Feedback screen without mutating a host-owned binding.
+    func clearScopedSearch() {
+        searchResetRevision &+= 1
+        model.clearSearch()
+    }
+}
+
+/// Conditionally attaches `.searchable` and owns the built-in search text `@State` directly around the list column so
+/// typing keystrokes never invalidate the outer `FeedbackRequestsView`, open `FeedbackChatView`, or `FeedbackListView`
+/// body before a debounced search commits.
+struct FeedbackSearchModifier: ViewModifier {
+    let model: FeedbackRequestsModel
+    let mode: FeedbackSearchMode
+    let isStacked: Bool
+    var isEmbeddedColumn = false
+    var resetRevision = 0
+    @State private var localSearchQuery = ""
+    #if os(iOS)
+    @State private var isSearchPresented = false
+    #endif
+
+    private var activeQuery: String? {
+        switch mode {
         case .automatic:
             localSearchQuery
         case .disabled:
@@ -102,77 +158,40 @@ extension FeedbackRequestsView {
         }
     }
 
-    var builtInSearchBinding: Binding<String>? {
-        guard case .automatic = searchMode else { return nil }
-        return $localSearchQuery
-    }
-
-    var builtInSearchPresented: Binding<Bool>? {
-        #if os(iOS)
-        guard case .automatic = searchMode else { return nil }
-        return $isSearchPresented
-        #else
-        return nil
-        #endif
-    }
-
-    /// Clears FeedbackKit's search state when leaving the Feedback screen without mutating a host-owned binding.
-    func clearScopedSearch() {
-        if case .automatic = searchMode {
-            localSearchQuery = ""
-            #if os(iOS)
-            isSearchPresented = false
-            #endif
-        }
-        model.clearSearch()
-    }
-
-    /// Clears the active search query from an explicit user action (such as the "Clear search" button).
-    func clearSearchFromUserAction() {
-        switch searchMode {
-        case .automatic:
-            localSearchQuery = ""
-            #if os(iOS)
-            isSearchPresented = false
-            #endif
-        case .disabled:
-            break
-        case .external(let binding):
-            binding.wrappedValue = ""
-        }
-        model.clearSearch()
-    }
-}
-
-/// Conditionally attaches `.searchable` only when FeedbackKit owns the search field, using host-friendly placement
-/// that stays scoped to the Feedback navigation stack or split sidebar.
-struct FeedbackSearchModifier: ViewModifier {
-    let text: Binding<String>?
-    let isPresented: Binding<Bool>?
-    let isStacked: Bool
-    var isEmbeddedColumn = false
-
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let text {
-            #if os(iOS)
-            if let isPresented {
-                content.searchable(
-                    text: text,
-                    isPresented: isPresented,
-                    placement: isStacked ? .navigationBarDrawer(displayMode: .always) : .sidebar,
-                    prompt: "Search feedback"
-                )
-            } else {
-                content.searchable(
-                    text: text,
-                    placement: isStacked ? .navigationBarDrawer(displayMode: .always) : .sidebar,
-                    prompt: "Search feedback"
-                )
+        searchableContent(content)
+            .onChange(of: activeQuery, initial: true) { _, next in
+                if let next {
+                    model.scheduleInteractiveSearch(next)
+                }
             }
+            .onChange(of: ObjectIdentifier(model)) { _, _ in
+                if let next = activeQuery {
+                    model.scheduleInteractiveSearch(next)
+                }
+            }
+            .onChange(of: resetRevision) { _, _ in
+                resetLocalField()
+            }
+            .onChange(of: model.searchClearRevision) { _, _ in
+                resetLocalField()
+            }
+    }
+
+    @ViewBuilder
+    private func searchableContent(_ content: Content) -> some View {
+        if case .automatic = mode {
+            #if os(iOS)
+            content.searchable(
+                text: $localSearchQuery,
+                isPresented: $isSearchPresented,
+                placement: isStacked ? .navigationBarDrawer(displayMode: .always) : .sidebar,
+                prompt: "Search feedback"
+            )
             #else
             content.searchable(
-                text: text,
+                text: $localSearchQuery,
                 placement: .automatic,
                 prompt: "Search feedback"
             )
@@ -180,5 +199,13 @@ struct FeedbackSearchModifier: ViewModifier {
         } else {
             content
         }
+    }
+
+    private func resetLocalField() {
+        guard case .automatic = mode else { return }
+        localSearchQuery = ""
+        #if os(iOS)
+        isSearchPresented = false
+        #endif
     }
 }

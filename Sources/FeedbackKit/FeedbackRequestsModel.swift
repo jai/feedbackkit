@@ -92,10 +92,10 @@ public final class FeedbackRequestsModel {
     public var collapsedAreas: Set<String> = []
     /// Active client-side search query filtering threads by title, Feature Area, or initial message preview.
     public var searchQuery = "" { didSet { handleSearchQueryChange(from: oldValue) } }
-    /// Monotonic revision bumped whenever an off-main interactive search result commits to `@MainActor`.
     var committedSearchRevision: UInt64 = 0
-    /// Off-main search engine, generation tracking, and memoized corpus/query projections.
+    var searchClearRevision = 0
     @ObservationIgnored var searchState: FeedbackSearchState
+    @ObservationIgnored let searchDebounce: Duration
     var modelChooserState = FeedbackModelChooserState()
     /// Keeps displayed row/section order steady across background refreshes while status badges update live.
     var listPresentation = FeedbackListPresentation()
@@ -154,7 +154,7 @@ public final class FeedbackRequestsModel {
     @ObservationIgnored let unreadStore: FeedbackUnreadStore
     @ObservationIgnored private let build: String?
     @ObservationIgnored let now: @Sendable () -> Date
-    @ObservationIgnored private let wait: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored let wait: @Sendable (Duration) async throws -> Void
     static let archivedKey = "FeedbackKit.archivedThreads"
 
     public convenience init(client: FeedbackClient) { self.init(client: client, keep: .standard()) }
@@ -170,6 +170,7 @@ public final class FeedbackRequestsModel {
         appKey: String? = nil, keepScope: String? = nil, selectionStore: FeedbackSelectionStore? = nil,
         unreadStore: FeedbackUnreadStore? = nil,
         searchEngine: FeedbackSearchEngine? = nil,
+        searchDebounce: Duration = .zero,
         now: @escaping @Sendable () -> Date = Date.init,
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
@@ -181,6 +182,7 @@ public final class FeedbackRequestsModel {
         self.unreadStore = resolvedUnreadStore
         unreadState = resolvedUnreadStore.load()
         searchState = FeedbackSearchState(engine: searchEngine ?? FeedbackSearchEngine())
+        self.searchDebounce = searchDebounce
         self.build = build
         self.now = now
         self.wait = wait

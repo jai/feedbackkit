@@ -40,12 +40,12 @@ struct FeedbackChatView: View {
 
     /// The chat's own, else its row's: a hosted chat stops reading its chat at handoff, and the list reads on.
     private var shipped: FeedbackShipped? {
-        chat?.shipped ?? thread.flatMap { id in model.list.threads.first { $0.id == id }?.shipped }
+        chat?.shipped ?? thread.flatMap { model.listedThread(id: $0)?.shipped }
     }
 
     /// Its agent's chat was tidied away, by the chat or else its row: a reply can't reach it, so there is no box.
     private var isEnded: Bool {
-        chat?.ended ?? thread.flatMap { id in model.list.threads.first { $0.id == id }?.ended } ?? false
+        chat?.ended ?? thread.flatMap { model.listedThread(id: $0)?.ended } ?? false
     }
 
     /// Its first message made the feedback chat, and neither the host's coding thread nor an answer without one has come.
@@ -104,7 +104,7 @@ struct FeedbackChatView: View {
                 isWriting = true
             }
         }
-        .onChange(of: thread.flatMap { id in model.list.threads.first(where: { $0.id == id })?.lastAgentAt }) { _, _ in
+        .onChange(of: thread.flatMap { model.listedThread(id: $0)?.lastAgentAt }) { _, _ in
             if let thread, isForeground {
                 model.markRead(thread)
             }

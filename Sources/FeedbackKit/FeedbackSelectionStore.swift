@@ -84,7 +84,8 @@ extension FeedbackRequestsModel {
             build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
             keep: client.samples == nil ? keep : nil,
             appKey: appKey,
-            keepScope: keep?.scopeName
+            keepScope: keep?.scopeName,
+            searchDebounce: Self.defaultInteractiveSearchDebounce
         )
     }
 

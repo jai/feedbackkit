@@ -167,7 +167,7 @@ extension FeedbackListPresentation {
     mutating func syncPromotedNeedsYou(
         _ needsYou: [FeedbackThread],
         canonicalFlat: [FeedbackThread],
-        canonicalGroups: [FeedbackAreaGroup]
+        canonicalGroups: @autoclosure () -> [FeedbackAreaGroup]
     ) {
         guard isPinned, !needsYou.isEmpty else { return }
         if var ids = pinnedThreadIDs {
@@ -179,7 +179,7 @@ extension FeedbackListPresentation {
             pinnedNeedsYouIDs = pinnedNeeds
         }
         if var groups = pinnedGroups {
-            Self.insertMissingThreads(needsYou, into: &groups, canonicalGroups: canonicalGroups)
+            Self.insertMissingThreads(needsYou, into: &groups, canonicalGroups: canonicalGroups())
             pinnedGroups = groups
         }
     }

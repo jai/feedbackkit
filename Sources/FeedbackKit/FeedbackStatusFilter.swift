@@ -315,7 +315,7 @@ extension FeedbackRequestsModel {
         guard let id = thread(for: route) else {
             return nil
         }
-        return list.threads.first { $0.id == id }?.title
+        return listedThread(id: id)?.title
             ?? chats[id]?.messages.first { $0.isJai }?.text
             ?? pending[route.box]?.text
     }

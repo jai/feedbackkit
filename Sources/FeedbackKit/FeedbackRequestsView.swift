@@ -22,11 +22,8 @@ public struct FeedbackRequestsView: View {
     var searchMode: FeedbackSearchMode = .automatic
     /// The chat the host asked for (`opening`, FeedbackPush.swift).
     var openRequest: FeedbackOpenRequest?
-    /// Built-in search text scoped strictly to this Feedback screen (cleared on disappear).
-    @State var localSearchQuery = ""
-    #if os(iOS)
-    @State var isSearchPresented = false
-    #endif
+    /// Incremented only on screen leave so built-in search state stays isolated inside `FeedbackSearchModifier`.
+    @State var searchResetRevision = 0
     /// Unified selection and split-column state driven exclusively by `FeedbackSelectionPolicy`.
     @State var selectionState = FeedbackSelectionPolicy.State.initial
     /// Defers new-composer keyboard focus while an overlay sidebar is dismissing.
@@ -105,13 +102,9 @@ public struct FeedbackRequestsView: View {
             .onChange(of: configuredDefaultModelOption, initial: true) { _, option in
                 if let option { model.defaultModelOption = option }
             }
-            .onChange(of: activeDrivenSearchQuery, initial: true) { _, next in
-                if let next { model.scheduleInteractiveSearch(next) }
-            }
             .task(id: ObjectIdentifier(model)) {
                 if let options = configuredModelOptions { model.modelOptions = options }
                 if let option = configuredDefaultModelOption { model.defaultModelOption = option }
-                if let next = activeDrivenSearchQuery { model.scheduleInteractiveSearch(next) }
                 await model.refresh()
             }
             .onDisappear { clearScopedSearch() }
@@ -167,8 +160,8 @@ public struct FeedbackRequestsView: View {
         NavigationStack(path: $path) {
             FeedbackListView(
                 model: model, selected: nil, isStacked: true, isConversationPushed: !path.isEmpty,
-                searchText: builtInSearchBinding, searchPresented: builtInSearchPresented,
-                clearSearch: clearSearchFromUserAction, onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
+                searchMode: searchMode, searchResetRevision: searchResetRevision,
+                onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
             ) { applySelection(.userSelect($0)) }
                 .inlineNavigationTitle()
                 .featureTitle("Feedback")
@@ -202,8 +195,8 @@ public struct FeedbackRequestsView: View {
         NavigationSplitView(columnVisibility: splitColumnVisibility) {
             FeedbackListView(
                 model: model, selected: selection, routeSelection: splitSelection, isStacked: false,
-                searchText: builtInSearchBinding, searchPresented: builtInSearchPresented,
-                clearSearch: clearSearchFromUserAction, onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
+                searchMode: searchMode, searchResetRevision: searchResetRevision,
+                onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
             ) { applySelection(.userSelect($0), animation: ChatMotion.swap) }
                 .environment(\.feedbackCardHorizontalInset, ChatSpace.md)
                 // The app's readable width is the window's; this column is narrower than it.

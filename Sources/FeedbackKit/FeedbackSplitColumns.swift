@@ -70,10 +70,7 @@ public struct FeedbackListColumn: View {
     private var openRequest: FeedbackOpenRequest?
     private var showsComposeButton = true
     @State private var selectionOrigin: FeedbackSelectionPolicy.SelectionOrigin = .none
-    @State private var localSearchQuery = ""
-    #if os(iOS)
-    @State private var isSearchPresented = false
-    #endif
+    @State private var searchResetRevision = 0
 
     private var currentResolvedThreadID: String? {
         selection.flatMap { model.thread(for: $0.route) }
@@ -134,9 +131,8 @@ public struct FeedbackListColumn: View {
             routeSelection: routeBinding,
             isStacked: false,
             isEmbeddedColumn: true,
-            searchText: builtInSearchBinding,
-            searchPresented: builtInSearchPresented,
-            clearSearch: clearSearchFromUserAction,
+            searchMode: searchMode,
+            searchResetRevision: searchResetRevision,
             customLabel: rowLabel,
             actions: rowActions
         ) { route in
@@ -163,13 +159,9 @@ public struct FeedbackListColumn: View {
         .onChange(of: configuredDefaultModelOption, initial: true) { _, option in
             if let option { model.defaultModelOption = option }
         }
-        .onChange(of: activeDrivenSearchQuery, initial: true) { _, next in
-            if let next { model.scheduleInteractiveSearch(next) }
-        }
         .task(id: ObjectIdentifier(model)) {
             if let options = configuredModelOptions { model.modelOptions = options }
             if let option = configuredDefaultModelOption { model.defaultModelOption = option }
-            if let next = activeDrivenSearchQuery { model.scheduleInteractiveSearch(next) }
             await model.refresh()
         }
         .onDisappear { clearScopedSearch() }
@@ -241,53 +233,8 @@ public struct FeedbackListColumn: View {
         }
     }
 
-    private var activeDrivenSearchQuery: String? {
-        switch searchMode {
-        case .automatic:
-            localSearchQuery
-        case .disabled:
-            nil
-        case .external(let binding):
-            binding.wrappedValue
-        }
-    }
-
-    private var builtInSearchBinding: Binding<String>? {
-        guard case .automatic = searchMode else { return nil }
-        return $localSearchQuery
-    }
-
-    private var builtInSearchPresented: Binding<Bool>? {
-        #if os(iOS)
-        guard case .automatic = searchMode else { return nil }
-        return $isSearchPresented
-        #else
-        return nil
-        #endif
-    }
-
     private func clearScopedSearch() {
-        if case .automatic = searchMode {
-            localSearchQuery = ""
-            #if os(iOS)
-            isSearchPresented = false
-            #endif
-        }
-        model.clearSearch()
-    }
-
-    private func clearSearchFromUserAction() {
-        switch searchMode {
-        case .automatic:
-            localSearchQuery = ""
-            #if os(iOS)
-            isSearchPresented = false
-            #endif
-        case .disabled:
-            break
-        case .external(let binding):
-            binding.wrappedValue = ""
-        }
+        searchResetRevision &+= 1
         model.clearSearch()
     }
 }

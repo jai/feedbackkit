@@ -22,12 +22,10 @@ struct FeedbackListView: View {
     var isConversationPushed = false
     /// True when hosted inside a parent split view's content column rather than FeedbackKit's own sidebar column.
     var isEmbeddedColumn = false
-    /// Non-nil when FeedbackKit attaches its built-in `.searchable` field.
-    var searchText: Binding<String>? = nil
-    /// Non-nil on iOS when FeedbackKit tracks search presentation so leaving the screen dismisses focus cleanly.
-    var searchPresented: Binding<Bool>? = nil
-    /// Clears the active search query (local, external host binding, and model state).
-    var clearSearch: () -> Void = {}
+    /// Controls built-in, disabled, or host-driven search attached around the list column.
+    var searchMode: FeedbackSearchMode = .disabled
+    /// Incremented by the host container when leaving the Feedback screen to clear built-in search state.
+    var searchResetRevision = 0
     /// Clears FeedbackKit-scoped search state when leaving the Feedback screen (without mutating host bindings).
     var onLeaveScreen: () -> Void = {}
     let customLabel: ((FeedbackThread) -> AnyView?)?
@@ -126,20 +124,22 @@ struct FeedbackListView: View {
                 }
         }
         .modifier(FeedbackSearchModifier(
-            text: searchText,
-            isPresented: searchPresented,
+            model: model,
+            mode: searchMode,
             isStacked: isStacked,
-            isEmbeddedColumn: isEmbeddedColumn
+            isEmbeddedColumn: isEmbeddedColumn,
+            resetRevision: searchResetRevision
         ))
         .background(theme.groundPage.ignoresSafeArea())
         .feedbackTopBarScrollBoundary(enabled: showsFilterBar)
         #else
         listContent
             .modifier(FeedbackSearchModifier(
-                text: searchText,
-                isPresented: searchPresented,
+                model: model,
+                mode: searchMode,
                 isStacked: isStacked,
-                isEmbeddedColumn: isEmbeddedColumn
+                isEmbeddedColumn: isEmbeddedColumn,
+                resetRevision: searchResetRevision
             ))
             .overlay(alignment: .top) {
                 pendingOrderPill

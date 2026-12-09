@@ -114,6 +114,63 @@ struct FeedbackSearchPerformanceTests {
         #expect(avgMain < .milliseconds(50), "Average MainActor time per keystroke exceeded 50 ms: \(avgMain)")
         #expect(worstMainActor < .milliseconds(100), "Worst MainActor keystroke exceeded 100 ms: \(worstMainActor)")
     }
+
+    @Test func activeSearchDuringOpenThreadUpdatesAndRapidTypingStaysOffMainActor() async {
+        let clock = ContinuousClock()
+        let model = FeedbackRequestsModel(
+            client: FeedbackHTTP().client,
+            defaults: nil,
+            searchDebounce: FeedbackRequestsModel.defaultInteractiveSearchDebounce
+        )
+        model.list = Self.makeSyntheticList(count: 1_000)
+        await model.waitForSearchIndexWarm()
+
+        // 1. Activate a search query and simulate opening a thread while search stays active.
+        model.scheduleInteractiveSearch("detail-group-5")
+        await model.waitForActiveSearch()
+        model.isConversationPushed = true
+
+        // Reset counters after initial search commits.
+        model.searchState.diagnostics = FeedbackSearchDiagnostics()
+
+        // 2. Simulate 5 live replies / thread status mutations while the thread is open and search stays active.
+        let updateDuration = clock.measure {
+            for step in 0..<5 {
+                let targetID = "fb_\(step * 5)"
+                _ = model.change(targetID) { current in
+                    FeedbackListPartition.needsYou(current) ? current.answered() : current
+                }
+            }
+        }
+        let afterUpdates = model.searchState.diagnostics
+        #expect(afterUpdates.syncMainActorIndexBuilds == 0)
+        #expect(afterUpdates.syncMainActorQueryScans == 0)
+        #expect(afterUpdates.areaGroupBuilds == 0)
+        #expect(updateDuration < .milliseconds(100), "5 open-thread updates took \(updateDuration) on MainActor")
+
+        // 3. Simulate a rapid 12-char typing burst (35 ms/keystroke < 120 ms debounce): must coalesce to 1 commit/diff.
+        model.isConversationPushed = false
+        model.searchState.diagnostics = FeedbackSearchDiagnostics()
+        let phrase = "detail-group"
+        let startOrderRev = model.listOrderResetRevision
+        for len in 1...phrase.count {
+            model.scheduleInteractiveSearch(String(phrase.prefix(len)))
+            try? await Task.sleep(for: .milliseconds(35))
+        }
+        await model.waitForActiveSearch()
+        let afterTyping = model.searchState.diagnostics
+        let listDiffs = model.listOrderResetRevision - startOrderRev
+        #expect(model.searchQuery == phrase)
+        #expect(afterTyping.interactiveSearchCommits == 1)
+        #expect(listDiffs == 1)
+        #expect(afterTyping.syncMainActorIndexBuilds == 0)
+        #expect(afterTyping.syncMainActorQueryScans == 0)
+
+        // 4. Clearing search must take effect immediately with zero debounce delay.
+        model.clearSearch()
+        #expect(!model.hasActiveSearchQuery)
+        #expect(model.filteredFeedbackThreads.count == 1_000)
+    }
 }
 
 private actor MainThreadFlag {

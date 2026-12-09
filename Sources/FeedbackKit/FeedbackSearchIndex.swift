@@ -32,9 +32,16 @@ struct FeedbackSearchIndex: Sendable {
 
     struct Entry: Sendable {
         let id: String
+        let rawArea: String?
         let title: Field
         let area: Field?
         let initialMessage: Field?
+
+        func matchesRawText(of thread: FeedbackThread) -> Bool {
+            title.raw == thread.title
+                && rawArea == thread.area
+                && initialMessage?.raw == thread.initialMessage
+        }
     }
 
     struct PreparedToken: Sendable {
@@ -57,17 +64,28 @@ struct FeedbackSearchIndex: Sendable {
     static func build(
         from threads: [FeedbackThread],
         revision: UInt64,
+        reusing previous: Self? = nil,
         checkCancellation: Bool = false
     ) throws -> Self {
+        let previousByID: [String: Entry] = if let previous, !previous.entries.isEmpty {
+            Dictionary(uniqueKeysWithValues: previous.entries.map { ($0.id, $0) })
+        } else {
+            [:]
+        }
         var entries: [Entry] = []
         entries.reserveCapacity(threads.count)
         for (index, thread) in threads.enumerated() {
             if checkCancellation, index & 0x3F == 0 {
                 try Task.checkCancellation()
             }
+            if let reused = previousByID[thread.id], reused.matchesRawText(of: thread) {
+                entries.append(reused)
+                continue
+            }
             let normalizedArea = FeedbackArea.normalized(thread.area) ?? thread.area
             entries.append(Entry(
                 id: thread.id,
+                rawArea: thread.area,
                 title: Field(thread.title),
                 area: normalizedArea.map(Field.init),
                 initialMessage: thread.initialMessage.map(Field.init)
@@ -211,13 +229,19 @@ actor FeedbackSearchEngine {
         self.beforeFilter = beforeFilter
     }
 
-    /// Builds and caches the pre-normalized search index off `@MainActor` for `revision` if not already cached.
+    /// Builds and caches the pre-normalized search index off `@MainActor` for `revision`, reusing unchanged entries
+    /// from the prior revision so single-thread status or metadata updates do not re-fold the entire corpus.
     @discardableResult
     func warmIndex(threads: [FeedbackThread], revision: UInt64) throws -> FeedbackSearchIndex {
         if let cachedIndex, cachedIndex.revision == revision {
             return cachedIndex
         }
-        let built = try FeedbackSearchIndex.build(from: threads, revision: revision, checkCancellation: true)
+        let built = try FeedbackSearchIndex.build(
+            from: threads,
+            revision: revision,
+            reusing: cachedIndex,
+            checkCancellation: true
+        )
         cachedIndex = built
         return built
     }

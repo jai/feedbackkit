@@ -9,6 +9,7 @@ struct FeedbackListCorpusCache {
     let feedbackThreads: [FeedbackThread]
     let archivedThreads: [FeedbackThread]
     let availableAreas: [FeedbackAreaSummary]
+    let threadByID: [String: FeedbackThread]
     let areaByThreadID: [String: FeedbackArea?]
     let areaKeyByThreadID: [String: String]
     let statusByThreadID: [String: FeedbackStatus?]
@@ -57,6 +58,7 @@ private struct CorpusBuilder {
     private var visible: [FeedbackThread] = []
     private var feedback: [FeedbackThread] = []
     private var archivedList: [FeedbackThread] = []
+    private var threadByID: [String: FeedbackThread] = [:]
     private var areaByID: [String: FeedbackArea?] = [:]
     private var areaKeyByID: [String: String] = [:]
     private var statusByID: [String: FeedbackStatus?] = [:]
@@ -66,12 +68,16 @@ private struct CorpusBuilder {
     init(capacity: Int) {
         visible.reserveCapacity(capacity)
         feedback.reserveCapacity(capacity)
+        threadByID.reserveCapacity(capacity)
         areaByID.reserveCapacity(capacity)
         areaKeyByID.reserveCapacity(capacity)
         statusByID.reserveCapacity(capacity)
     }
 
     mutating func append(_ thread: FeedbackThread, archived: Set<String>, coordinatorID: String?) {
+        if threadByID[thread.id] == nil {
+            threadByID[thread.id] = thread
+        }
         if archived.contains(thread.id) {
             archivedList.append(thread)
             return
@@ -120,6 +126,7 @@ private struct CorpusBuilder {
             feedbackThreads: feedback,
             archivedThreads: archivedList,
             availableAreas: areas,
+            threadByID: threadByID,
             areaByThreadID: areaByID,
             areaKeyByThreadID: areaKeyByID,
             statusByThreadID: statusByID
@@ -145,6 +152,7 @@ final class FeedbackListQueryCache {
     let partition: FeedbackListPartition
     private let areaByThreadID: [String: FeedbackArea?]
     private let statusByThreadID: [String: FeedbackStatus?]
+    private let onAreaGroupsBuilt: (() -> Void)?
     private var cachedGrouped: [FeedbackAreaGroup]?
     private var cachedRemainingGrouped: [FeedbackAreaGroup]?
 
@@ -155,7 +163,8 @@ final class FeedbackListQueryCache {
         filteredFeedbackThreads: [FeedbackThread],
         partition: FeedbackListPartition,
         areaByThreadID: [String: FeedbackArea?],
-        statusByThreadID: [String: FeedbackStatus?]
+        statusByThreadID: [String: FeedbackStatus?],
+        onAreaGroupsBuilt: (() -> Void)? = nil
     ) {
         self.key = key
         self.matchingSearchIDs = matchingSearchIDs
@@ -164,12 +173,14 @@ final class FeedbackListQueryCache {
         self.partition = partition
         self.areaByThreadID = areaByThreadID
         self.statusByThreadID = statusByThreadID
+        self.onAreaGroupsBuilt = onAreaGroupsBuilt
     }
 
     var groupedFeedbackThreads: [FeedbackAreaGroup] {
         if let cachedGrouped {
             return cachedGrouped
         }
+        onAreaGroupsBuilt?()
         let built = Self.buildGroups(
             from: filteredFeedbackThreads,
             areaByID: areaByThreadID,
@@ -198,7 +209,8 @@ final class FeedbackListQueryCache {
     static func build(
         key: Key,
         corpus: FeedbackListCorpusCache,
-        matchingSearchIDs: Set<String>?
+        matchingSearchIDs: Set<String>?,
+        onAreaGroupsBuilt: (() -> Void)? = nil
     ) -> FeedbackListQueryCache {
         var accumulator = QueryAccumulator(
             key: key,
@@ -214,7 +226,11 @@ final class FeedbackListQueryCache {
             )
             accumulator.append(thread, status: status)
         }
-        return accumulator.finish(corpus: corpus, matchingSearchIDs: matchingSearchIDs)
+        return accumulator.finish(
+            corpus: corpus,
+            matchingSearchIDs: matchingSearchIDs,
+            onAreaGroupsBuilt: onAreaGroupsBuilt
+        )
     }
 
     private static func matchesScope(
@@ -334,7 +350,8 @@ private struct QueryAccumulator {
     @MainActor
     func finish(
         corpus: FeedbackListCorpusCache,
-        matchingSearchIDs: Set<String>?
+        matchingSearchIDs: Set<String>?,
+        onAreaGroupsBuilt: (() -> Void)? = nil
     ) -> FeedbackListQueryCache {
         FeedbackListQueryCache(
             key: key,
@@ -348,7 +365,8 @@ private struct QueryAccumulator {
             filteredFeedbackThreads: filtered,
             partition: FeedbackListPartition(needsYou: needsYou, remaining: remaining),
             areaByThreadID: corpus.areaByThreadID,
-            statusByThreadID: corpus.statusByThreadID
+            statusByThreadID: corpus.statusByThreadID,
+            onAreaGroupsBuilt: onAreaGroupsBuilt
         )
     }
 

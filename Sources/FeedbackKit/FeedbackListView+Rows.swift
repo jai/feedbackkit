@@ -198,14 +198,14 @@ extension FeedbackListView {
             }
             HStack(spacing: ChatSpace.md) {
                 Button("Clear search") {
-                    clearSearch()
+                    clearSearchFromUserAction()
                 }
                 .buttonStyle(.borderless)
                 .chatTextStyle(.control)
                 .accessibilityIdentifier("feedback-search-clear")
                 if model.statusFilter != .all || model.areaFilter != nil {
                     Button("Show all") {
-                        clearSearch()
+                        clearSearchFromUserAction()
                         model.statusFilter = .all
                         model.areaFilter = nil
                     }
@@ -225,6 +225,13 @@ extension FeedbackListView {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedback-search-empty")
         .onPage()
+    }
+
+    private func clearSearchFromUserAction() {
+        if case .external(let binding) = searchMode {
+            binding.wrappedValue = ""
+        }
+        model.clearSearch()
     }
 
     private var searchEmptyMessage: String {
