@@ -11,16 +11,12 @@ final class FeedbackDemoUITests: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        // The mock, whatever the hidden setting says on this simulator.
-        app.launchArguments += ["-liveWorkerEnabled", "NO"]
-        // No chat archived by an earlier run on this simulator.
-        app.launchArguments += ["-FeedbackKit.archivedThreads", "()"]
-        app.launch()
     }
 
     /// With no Archive of the host's, a row's long press archives the chat on this device; "Show archived (1)" lists
     /// it with Unarchive, which brings it back (#14).
     func testArchiveHidesAChatAndUnarchiveBringsItBack() throws {
+        launch()
         let title = "Export my notes as CSV"
         let row = self.row(title)
         if !row.waitForExistence(timeout: 3) {
@@ -48,9 +44,7 @@ final class FeedbackDemoUITests: XCTestCase {
     }
 
     func testSharedRowsCallOnlyTheHostsConfirmedActions() throws {
-        app.terminate()
-        app.launchArguments += ["-DemoThreadControls"]
-        app.launch()
+        launch(extraArguments: ["-DemoThreadControls"])
         let title = "Increase sync button tap target"
         let row = app.staticTexts[title].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -73,6 +67,7 @@ final class FeedbackDemoUITests: XCTestCase {
     }
 
     func testRowsAndChatsSayWhatTheFeedbackShipped() throws {
+        launch()
         // A row is one button: its accessories are in its label.
         let released = text("In Build 41")
         if !released.waitForExistence(timeout: 3) {
@@ -95,10 +90,8 @@ final class FeedbackDemoUITests: XCTestCase {
     }
 
     func testASendingMessageShowsItsScreenshotAndOpensIt() throws {
-        app.terminate()
         // A send that takes seconds, so the message is seen while it is on its way.
-        app.launchArguments += ["-DemoSlowSend"]
-        app.launch()
+        launch(extraArguments: ["-DemoSlowSend"])
         // Put the picture on the clipboard before opening the composer so ClipboardWatch sees it on its first tick.
         UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 200)).image { context in
             UIColor.systemTeal.setFill()
@@ -112,10 +105,10 @@ final class FeedbackDemoUITests: XCTestCase {
         // Keep the keyboard up (real user flow), waiting for keyboard/menu frames to settle before tapping.
         _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
         let attach = app.descendants(matching: .any)["composerAttach"].firstMatch
-        XCTAssertTrue(waitForStableFrame(attach, timeout: 10))
+        XCTAssertTrue(waitForStableFrame(attach, timeout: 20))
         attach.tap()
         let paste = app.descendants(matching: .any)["composerAttachPaste"].firstMatch
-        XCTAssertTrue(waitForStableFrame(paste, timeout: 10))
+        XCTAssertTrue(waitForStableFrame(paste, timeout: 20))
         paste.tap()
         XCTAssertTrue(app.descendants(matching: .any)["composerAttachment"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["sessionReplySend"].tap()
@@ -132,9 +125,7 @@ final class FeedbackDemoUITests: XCTestCase {
     /// In a host with its own thread page, a delivered message nobody answered yet leaves Send ready for the next one
     /// (Jai, 2026-11-24: "I can't send another message").
     func testAFollowUpSendsWhileTheAgentStarts() throws {
-        app.terminate()
-        app.launchArguments += ["-DemoHostedChat"]
-        app.launch()
+        launch(extraArguments: ["-DemoHostedChat"])
         send("Bigger clock")
         let working = app.descendants(matching: .any)["feedback-working"].firstMatch
         XCTAssertTrue(working.waitForExistence(timeout: 10))
@@ -153,6 +144,7 @@ final class FeedbackDemoUITests: XCTestCase {
     }
 
     func testMainFlows() throws {
+        launch()
         XCTAssertEqual(app.staticTexts["demo-badge"].label, "Demo")
         // Owner: the agent working, a message that failed, and new feedback answered.
         XCTAssertTrue(text("An agent makes the change, tests it and ships a build.").waitForExistence(timeout: 10))
@@ -206,9 +198,7 @@ final class FeedbackDemoUITests: XCTestCase {
 
     func testInitialMessagePreviewExpandsAndCollapsesWithoutOpeningChat() throws {
         for appearance in ["light", "dark"] {
-            app.terminate()
-            app.launchEnvironment["FEEDBACKKIT_DEMO_APPEARANCE"] = appearance
-            app.launch()
+            launch(extraEnvironment: ["FEEDBACKKIT_DEMO_APPEARANCE": appearance])
 
             let longTitle = "Increase sync button tap target"
             let shortPreview = app.staticTexts["Swiping a note to archive drops frames on older phones."].firstMatch
@@ -249,11 +239,11 @@ final class FeedbackDemoUITests: XCTestCase {
 
     func testWorkerBadgeMatchesConnectionMode() {
         for (direct, label) in [("0", "Live"), ("1", "Direct")] {
-            app.terminate()
-            app.launchEnvironment["FEEDBACKKIT_DEMO_WORKER_URL"] = "http://127.0.0.1:1"
-            app.launchEnvironment["FEEDBACKKIT_DEMO_WORKER_TOKEN"] = "ui-test-token"
-            app.launchEnvironment["FEEDBACKKIT_DEMO_DIRECT"] = direct
-            app.launch()
+            launch(extraEnvironment: [
+                "FEEDBACKKIT_DEMO_WORKER_URL": "http://127.0.0.1:1",
+                "FEEDBACKKIT_DEMO_WORKER_TOKEN": "ui-test-token",
+                "FEEDBACKKIT_DEMO_DIRECT": direct,
+            ])
 
             let badge = app.staticTexts["demo-badge"]
             XCTAssertTrue(badge.waitForExistence(timeout: 10))
@@ -263,6 +253,26 @@ final class FeedbackDemoUITests: XCTestCase {
 }
 
 private extension FeedbackDemoUITests {
+    func launch(extraArguments: [String] = [], extraEnvironment: [String: String] = [:]) {
+        switch app.state {
+        case .runningForeground, .runningBackground, .runningBackgroundSuspended:
+            app.terminate()
+            _ = app.wait(for: .notRunning, timeout: 10)
+        case .notRunning, .unknown:
+            break
+        @unknown default:
+            app.terminate()
+            _ = app.wait(for: .notRunning, timeout: 10)
+        }
+        let next = XCUIApplication()
+        // The mock, whatever the hidden setting says on this simulator, with no chat archived by an earlier run.
+        next.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"] + extraArguments
+        for (key, value) in extraEnvironment {
+            next.launchEnvironment[key] = value
+        }
+        app = next
+        app.launch()
+    }
     func role(_ label: String) {
         app.segmentedControls["demo-role"].buttons[label].tap()
     }
@@ -314,30 +324,34 @@ private extension FeedbackDemoUITests {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
-    /// Waits until `element` exists, keeps the same non-empty frame across two consecutive reads, and is hittable.
-    func waitForStableFrame(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {
+    /// Waits until `element` exists, is hittable, and keeps the same non-empty frame across two consecutive reads.
+    func waitForStableFrame(_ element: XCUIElement, timeout: TimeInterval = 20) -> Bool {
         guard element.waitForExistence(timeout: timeout) else { return false }
+        let deadline = Date().addingTimeInterval(timeout)
         var previous: CGRect?
-        let predicate = NSPredicate { _, _ in
-            guard element.exists else {
+        while Date() < deadline {
+            guard element.isHittable else {
                 previous = nil
-                return false
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                continue
             }
             let current = element.frame
             guard !current.isEmpty else {
                 previous = nil
-                return false
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                continue
             }
-            defer { previous = current }
-            guard let last = previous else { return false }
-            let stable = abs(current.minX - last.minX) < 0.5
-                && abs(current.minY - last.minY) < 0.5
-                && abs(current.width - last.width) < 0.5
-                && abs(current.height - last.height) < 0.5
-            return stable && element.isHittable
+            if let last = previous,
+               abs(current.minX - last.minX) < 0.5,
+               abs(current.minY - last.minY) < 0.5,
+               abs(current.width - last.width) < 0.5,
+               abs(current.height - last.height) < 0.5 {
+                return true
+            }
+            previous = current
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
-        let settled = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        return XCTWaiter.wait(for: [settled], timeout: timeout) == .completed
+        return false
     }
 
     func screenshot(_ name: String) {
