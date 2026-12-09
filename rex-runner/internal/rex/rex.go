@@ -280,6 +280,12 @@ func (c *Client) SendPrompt(ctx context.Context, sessionID, blockID, text string
 	return err
 }
 
+// SendText types text into a Rex block without pressing Enter.
+func (c *Client) SendText(ctx context.Context, sessionID, blockID, text string) error {
+	_, err := c.Exec(ctx, []byte(text), c.Bin, "send", "-s", sessionID, "-b", blockID)
+	return err
+}
+
 // SendKey sends one named key (e.g. "escape", "enter") to a Rex block.
 func (c *Client) SendKey(ctx context.Context, sessionID, blockID, key string) error {
 	_, err := c.Exec(ctx, nil, c.Bin, "send-key", "-s", sessionID, "-b", blockID, key)

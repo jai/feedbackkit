@@ -22,8 +22,10 @@ type deliveryRex struct {
 	lastExit   string // JSON of `last_exit`, or "null"
 	screen     string
 	status     []rex.ProgramStatusRecord
-	onSend     func() // runs after the batch is typed (e.g. the agent starts its turn)
+	onSend     func() // runs after Enter (e.g. the agent starts its turn)
+	onText     func() // runs after text is typed, before Enter
 	sends      []string
+	keys       []string
 }
 
 func (d *deliveryRex) client() *rex.Client {
@@ -48,8 +50,12 @@ func (d *deliveryRex) client() *rex.Client {
 			return []byte(`{"records":[` + strings.Join(recs, ",") + `]}`), nil
 		case args[0] == "send":
 			d.sends = append(d.sends, string(stdin))
+			if d.onText != nil {
+				d.onText()
+			}
 			return nil, nil
 		case args[0] == "send-key":
+			d.keys = append(d.keys, args[len(args)-1])
 			if d.onSend != nil {
 				d.onSend()
 			}
@@ -78,7 +84,6 @@ func deliveryTestSetup(t *testing.T) (config.Config, *inbox.Queue, *time.Time) {
 	alertDelivery = func(string) {}
 	t.Cleanup(func() {
 		deliveryNow, deliveryWait, deliveryPoll, alertDelivery = origNow, origWait, origPoll, origAlert
-		setPending(inbox.TargetMain, nil)
 	})
 	q := inbox.ForTarget(cfg.StateDir, inbox.TargetMain)
 	if _, err := q.Append(inbox.Event{Kind: "user_reply", ChatID: "fb_1", Summary: "hello"}); err != nil {
@@ -163,6 +168,9 @@ func TestDrainLeavesUnconfirmedBatchPendingThenAcksOnLateTurn(t *testing.T) {
 	if pendingCount(t, q) != 1 {
 		t.Fatal("unconfirmed batch was acked")
 	}
+	if p := getPending(q); p == nil || p.Sends != 1 || p.Count != 1 {
+		t.Fatalf("pending batch not saved for the next process: %+v", p)
+	}
 	// A drain before the resend delay neither types again nor acks.
 	*now = now.Add(30 * time.Second)
 	if n, _ := drainInbox(context.Background(), cfg, rc); n != 0 || len(fake.sends) != 1 {
@@ -176,8 +184,49 @@ func TestDrainLeavesUnconfirmedBatchPendingThenAcksOnLateTurn(t *testing.T) {
 	if n, err := drainInbox(context.Background(), cfg, rc); err != nil || n != 1 || len(fake.sends) != 1 {
 		t.Fatalf("late ack: n=%d err=%v sends=%d", n, err, len(fake.sends))
 	}
-	if pendingCount(t, q) != 0 {
-		t.Fatal("batch still queued after the agent took it")
+	if pendingCount(t, q) != 0 || getPending(q) != nil {
+		t.Fatal("batch still queued or pending after the agent took it")
+	}
+}
+
+func TestDrainWaitsWhileTheAgentIsMidTurn(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n",
+		status: []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(-time.Second)}}}
+	if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 0 || err != nil {
+		t.Fatalf("n=%d err=%v, want 0 and no error", n, err)
+	}
+	if len(fake.sends) != 0 || pendingCount(t, q) != 1 {
+		t.Fatalf("typed into a busy agent: sends=%q pending=%d", fake.sends, pendingCount(t, q))
+	}
+}
+
+func TestDrainClearsTheLineWhenTheAgentExitsBeforeEnter(t *testing.T) {
+	cfg, q, _ := deliveryTestSetup(t)
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n"}
+	fake.onText = func() { fake.foreground = `{"pid":9,"name":"zsh","argv0":"-zsh"}` }
+	n, err := drainInbox(context.Background(), cfg, fake.client())
+	if n != 0 || !errors.Is(err, errAgentNotLive) {
+		t.Fatalf("n=%d err=%v, want 0 and errAgentNotLive", n, err)
+	}
+	if len(fake.keys) != 0 {
+		t.Fatalf("pressed %q after the agent exited", fake.keys)
+	}
+	if len(fake.sends) != 2 || fake.sends[1] != clearLine || pendingCount(t, q) != 1 {
+		t.Fatalf("sends=%q pending=%d, want the batch, then Ctrl-U, and the event kept", fake.sends, pendingCount(t, q))
+	}
+}
+
+func TestDrainSkipsWhileAnotherProcessDelivers(t *testing.T) {
+	cfg, q, _ := deliveryTestSetup(t)
+	unlock, ok, err := lockDelivery(q)
+	if err != nil || !ok {
+		t.Fatalf("lock: ok=%v err=%v", ok, err)
+	}
+	defer unlock()
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n"}
+	if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 0 || err != nil || len(fake.sends) != 0 {
+		t.Fatalf("n=%d err=%v sends=%d, want nothing done", n, err, len(fake.sends))
 	}
 }
 

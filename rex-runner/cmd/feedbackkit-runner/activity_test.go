@@ -79,8 +79,8 @@ func testWorkerServer(t *testing.T) (config.Config, *[]recordedAgentPost, *sync.
 	return cfg, &posts, &mu
 }
 
-// fakeLiveAgentBlockCall answers `rex block call` for a pane whose agent is up and takes every batch:
-// the agent is in the foreground and its OSC 7501 status shows a turn that started after the send.
+// fakeLiveAgentBlockCall answers `rex block call` for a pane whose agent is up, at rest, and takes every
+// batch: the agent is in the foreground and its OSC 7501 status shows a finished turn stamped after the send.
 func fakeLiveAgentBlockCall(args []string) ([]byte, bool) {
 	if len(args) < 2 || args[0] != "block" || args[1] != "call" {
 		return nil, false
@@ -99,7 +99,7 @@ func fakeLiveAgentBlockCall(args []string) ([]byte, bool) {
 		}
 		return []byte(`{"foreground":{"pid":1,"name":"2.1.337","argv0":"claude"},"last_exit":null}`), true
 	case "program_status":
-		return []byte(`{"records":[{"state":"working","updated_at":"` + time.Now().Add(time.Minute).Format(time.RFC3339Nano) + `"}]}`), true
+		return []byte(`{"records":[{"state":"done","updated_at":"` + time.Now().Add(time.Minute).Format(time.RFC3339Nano) + `"}]}`), true
 	}
 	return nil, false
 }
