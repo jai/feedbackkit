@@ -1,0 +1,227 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/rex"
+)
+
+// deliveryRex is a fake Rex pane: its foreground program, screen and OSC 7501 status are set by the test.
+type deliveryRex struct {
+	mu         sync.Mutex
+	foreground string // JSON of the `foreground` object, or "null"
+	lastExit   string // JSON of `last_exit`, or "null"
+	screen     string
+	status     []rex.ProgramStatusRecord
+	onSend     func() // runs after the batch is typed (e.g. the agent starts its turn)
+	sends      []string
+}
+
+func (d *deliveryRex) client() *rex.Client {
+	return &rex.Client{Bin: "rex", Exec: func(_ context.Context, stdin []byte, _ string, args ...string) ([]byte, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		joined := strings.Join(args, " ")
+		switch {
+		case joined == "ls --json":
+			return []byte(`{"sessions":[{"session_id":"sess-1","label":"feedback-loop"}]}`), nil
+		case strings.HasPrefix(joined, "window ls"):
+			return []byte(`{"windows":[{"window_id":"win-main","label":"fable-coordinator","focused_block_id":"blk-main"}]}`), nil
+		case strings.HasPrefix(joined, "capture "):
+			return []byte(d.screen), nil
+		case strings.HasPrefix(joined, "block call") && strings.HasSuffix(joined, " process"):
+			return []byte(fmt.Sprintf(`{"foreground":%s,"last_exit":%s}`, d.foreground, d.lastExit)), nil
+		case strings.HasPrefix(joined, "block call") && strings.HasSuffix(joined, " program_status"):
+			recs := make([]string, 0, len(d.status))
+			for _, r := range d.status {
+				recs = append(recs, fmt.Sprintf(`{"state":%q,"updated_at":%q}`, r.State, r.UpdatedAt.Format(time.RFC3339Nano)))
+			}
+			return []byte(`{"records":[` + strings.Join(recs, ",") + `]}`), nil
+		case args[0] == "send":
+			d.sends = append(d.sends, string(stdin))
+			return nil, nil
+		case args[0] == "send-key":
+			if d.onSend != nil {
+				d.onSend()
+			}
+			return nil, nil
+		}
+		return nil, fmt.Errorf("unexpected rex call: %v", args)
+	}}
+}
+
+const claudeFG = `{"pid":10,"name":"2.1.337","argv0":"claude"}`
+
+func deliveryTestSetup(t *testing.T) (config.Config, *inbox.Queue, *time.Time) {
+	t.Helper()
+	tmp := t.TempDir()
+	cfg := config.Config{
+		SessionName: "feedback-loop",
+		CoordWindow: "fable-coordinator",
+		CoordDir:    filepath.Join(tmp, "coord"),
+		StateDir:    filepath.Join(tmp, "state"),
+		RunsDir:     filepath.Join(tmp, "runs"),
+	}
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	origNow, origWait, origPoll, origAlert := deliveryNow, deliveryWait, deliveryPoll, alertDelivery
+	deliveryNow = func() time.Time { return now }
+	deliveryWait, deliveryPoll = 0, time.Millisecond
+	alertDelivery = func(string) {}
+	t.Cleanup(func() {
+		deliveryNow, deliveryWait, deliveryPoll, alertDelivery = origNow, origWait, origPoll, origAlert
+		setPending(inbox.TargetMain, nil)
+	})
+	q := inbox.ForTarget(cfg.StateDir, inbox.TargetMain)
+	if _, err := q.Append(inbox.Event{Kind: "user_reply", ChatID: "fb_1", Summary: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, q, &now
+}
+
+func pendingCount(t *testing.T, q *inbox.Queue) int {
+	t.Helper()
+	evs, _, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(evs)
+}
+
+func TestAgentLiveReason(t *testing.T) {
+	fg := func(name, argv0 string) *rex.BlockProcessInfo {
+		return &rex.BlockProcessInfo{Foreground: &rex.BlockForeground{Name: name, Argv0: argv0}}
+	}
+	cases := []struct {
+		name   string
+		proc   *rex.BlockProcessInfo
+		screen string
+		agent  string
+		live   bool
+	}{
+		{"claude by argv0", fg("2.1.337", "claude"), "> \n", "", true},
+		{"claude-switch parent", fg("claude-switch", "/x/claude-switch"), "> \n", "claude", true},
+		{"antigravity for agy", fg("antigravity", "/opt/homebrew/Caskroom/a/antigravity"), "> \n", "agy", true},
+		{"login shell", fg("zsh", "-zsh"), "jai@borg-cube-03 ~ %\n", "agy", false},
+		{"exited pane", &rex.BlockProcessInfo{LastExit: &rex.BlockExitInfo{ExitCode: 0}}, "", "claude", false},
+		{"wrong program", fg("antigravity", "antigravity"), "> \n", "claude", false},
+		{"rate limited screen", fg("2.1.337", "claude"), "You've hit your limit\n", "claude", false},
+	}
+	for _, c := range cases {
+		got := agentLiveReason(c.proc, c.screen, c.agent) == ""
+		if got != c.live {
+			t.Errorf("%s: live=%v, want %v (%q)", c.name, got, c.live, agentLiveReason(c.proc, c.screen, c.agent))
+		}
+	}
+}
+
+func TestDrainKeepsEventsWhenTabRunsAShell(t *testing.T) {
+	cfg, q, _ := deliveryTestSetup(t)
+	fake := &deliveryRex{foreground: `{"pid":9,"name":"zsh","argv0":"-zsh"}`, lastExit: "null", screen: "jai@borg-cube-03 ~ %\n"}
+	n, err := drainInbox(context.Background(), cfg, fake.client())
+	if n != 0 || !errors.Is(err, errAgentNotLive) {
+		t.Fatalf("n=%d err=%v, want 0 and errAgentNotLive", n, err)
+	}
+	if len(fake.sends) != 0 {
+		t.Fatalf("typed into a shell: %q", fake.sends)
+	}
+	if pendingCount(t, q) != 1 {
+		t.Fatal("event was not kept queued")
+	}
+}
+
+func TestDrainAcksOnlyAfterTheAgentStartsItsTurn(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n",
+		status: []rex.ProgramStatusRecord{{State: "idle", UpdatedAt: now.Add(-time.Minute)}}}
+	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+	n, err := drainInbox(context.Background(), cfg, fake.client())
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v, want 1 acked", n, err)
+	}
+	if len(fake.sends) != 1 || !strings.Contains(fake.sends[0], "[user_reply]") || pendingCount(t, q) != 0 {
+		t.Fatalf("sends=%q pending=%d", fake.sends, pendingCount(t, q))
+	}
+}
+
+func TestDrainLeavesUnconfirmedBatchPendingThenAcksOnLateTurn(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n",
+		status: []rex.ProgramStatusRecord{{State: "done", UpdatedAt: now.Add(-time.Minute)}}}
+	rc := fake.client()
+	if n, err := drainInbox(context.Background(), cfg, rc); err != nil || n != 0 {
+		t.Fatalf("first drain: n=%d err=%v, want 0 (not taken yet)", n, err)
+	}
+	if pendingCount(t, q) != 1 {
+		t.Fatal("unconfirmed batch was acked")
+	}
+	// A drain before the resend delay neither types again nor acks.
+	*now = now.Add(30 * time.Second)
+	if n, _ := drainInbox(context.Background(), cfg, rc); n != 0 || len(fake.sends) != 1 {
+		t.Fatalf("second drain: n=%d sends=%d, want 0 and 1", n, len(fake.sends))
+	}
+	// The agent's turn starts late: the next drain acks without typing again.
+	fake.mu.Lock()
+	fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
+	fake.mu.Unlock()
+	*now = now.Add(5 * time.Second)
+	if n, err := drainInbox(context.Background(), cfg, rc); err != nil || n != 1 || len(fake.sends) != 1 {
+		t.Fatalf("late ack: n=%d err=%v sends=%d", n, err, len(fake.sends))
+	}
+	if pendingCount(t, q) != 0 {
+		t.Fatal("batch still queued after the agent took it")
+	}
+}
+
+func TestDrainResendsAfterDelayAndStopsAtCap(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	var alerts []string
+	alertDelivery = func(m string) { alerts = append(alerts, m) }
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n"}
+	rc := fake.client()
+	for i := 0; i < deliveryMaxSends+2; i++ {
+		if _, err := drainInbox(context.Background(), cfg, rc); err != nil {
+			t.Fatalf("drain %d: %v", i, err)
+		}
+		*now = now.Add(deliveryResendAfter + time.Second)
+	}
+	if len(fake.sends) != deliveryMaxSends {
+		t.Fatalf("typed %d times, want %d", len(fake.sends), deliveryMaxSends)
+	}
+	if len(alerts) != 1 || pendingCount(t, q) != 1 {
+		t.Fatalf("alerts=%q pending=%d, want 1 alert and the event kept", alerts, pendingCount(t, q))
+	}
+}
+
+func TestWatchdogRelaunchesOnlyAfterShellPersists(t *testing.T) {
+	fake := &deliveryRex{foreground: `{"pid":9,"name":"zsh","argv0":"-zsh"}`, lastExit: "null"}
+	rc := fake.client()
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	w := newCoordWatchdog()
+	w.now = func() time.Time { return now }
+	tab := rex.CreatedWindow{SessionID: "sess-1", WindowID: "win-main", BlockID: "blk-main"}
+	if r := w.processDownReason(context.Background(), rc, tab); r != "" {
+		t.Fatalf("first sighting: %q, want grace", r)
+	}
+	now = now.Add(processDownGrace - time.Second)
+	if r := w.processDownReason(context.Background(), rc, tab); r != "" {
+		t.Fatalf("inside grace: %q", r)
+	}
+	now = now.Add(2 * time.Second)
+	if r := w.processDownReason(context.Background(), rc, tab); r != "exited" {
+		t.Fatalf("after grace: %q, want exited", r)
+	}
+	// An agent in the foreground clears the clock.
+	fake.foreground = claudeFG
+	if r := w.processDownReason(context.Background(), rc, tab); r != "" {
+		t.Fatalf("live agent: %q", r)
+	}
+}

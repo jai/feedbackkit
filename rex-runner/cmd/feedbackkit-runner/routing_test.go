@@ -23,6 +23,9 @@ func fakeThreeLayerRexClient(t *testing.T, onSend func(blockID, prompt string)) 
 			if len(args) == 0 {
 				return nil, nil
 			}
+			if out, ok := fakeLiveAgentBlockCall(args); ok {
+				return out, nil
+			}
 			switch args[0] {
 			case "ls":
 				return []byte(`{"sessions":[{"session_id":"session:1","label":"feedback-loop"}]}`), nil
@@ -252,6 +255,9 @@ func TestEnsureOrchestratorAndWatchdogAndStatus(t *testing.T) {
 				return []byte(`{"window_id":"win-orch","block_id":"blk-orch"}`), nil
 			case strings.HasPrefix(joined, "capture "):
 				return []byte("auto · Gemini 4 Neon · high\n>\n"), nil
+			case strings.HasPrefix(joined, "block call "):
+				out, _ := fakeLiveAgentBlockCall(args)
+				return out, nil
 			default:
 				t.Fatalf("unexpected rex call: %v", args)
 				return nil, nil

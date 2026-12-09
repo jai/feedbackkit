@@ -417,6 +417,7 @@ var alertCoordinatorDown = func(reason string) {
 // It enforces restart cooldown + sliding-window caps so a broken account never thrash-loops.
 type coordWatchdog struct {
 	mu          sync.Mutex
+	shellSince  map[string]time.Time // block ID -> first check that found no agent in the foreground
 	restarts    []time.Time
 	lastRestart time.Time
 	now         func() time.Time
@@ -454,6 +455,41 @@ func (w *coordWatchdog) allowRestart() (bool, string) {
 	w.lastRestart = now
 	w.restarts = append(w.restarts, now)
 	return true, ""
+}
+
+// processDownGrace is how long a tab may show a shell or no program before the watchdog relaunches its agent.
+// After a reboot Rex resumes the agent from the user's shell, so the shell is briefly in the foreground.
+const processDownGrace = 45 * time.Second
+
+// processDownReason returns "exited" once the tab has shown a shell, or no program at all, for
+// processDownGrace; the screen check alone misses a shell whose prompt does not end in % or $.
+func (w *coordWatchdog) processDownReason(ctx context.Context, rc *rex.Client, tab rex.CreatedWindow) string {
+	proc, err := rc.BlockProcess(ctx, tab.SessionID, tab.BlockID)
+	if err != nil || proc == nil {
+		return ""
+	}
+	fg := proc.Foreground
+	down := fg.IsShell() || ((fg == nil || (fg.Name == "" && fg.Argv0 == "")) && proc.LastExit != nil)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.shellSince == nil {
+		w.shellSince = map[string]time.Time{}
+	}
+	if !down {
+		delete(w.shellSince, tab.BlockID)
+		return ""
+	}
+	now := w.now()
+	first, seen := w.shellSince[tab.BlockID]
+	if !seen {
+		w.shellSince[tab.BlockID] = now
+		return ""
+	}
+	if now.Sub(first) < processDownGrace {
+		return ""
+	}
+	delete(w.shellSince, tab.BlockID)
+	return "exited"
 }
 
 // check verifies that the Tab 1 coordinator window exists and its agent is healthy inside it.
@@ -520,6 +556,9 @@ func (w *coordWatchdog) checkTab(ctx context.Context, cfg config.Config, rc *rex
 		return updated, rebound, nil
 	}
 	reason := coordinatorDownReason(screen)
+	if reason == "" {
+		reason = w.processDownReason(ctx, rc, updated)
+	}
 	if reason == "" {
 		return updated, rebound, nil
 	}
