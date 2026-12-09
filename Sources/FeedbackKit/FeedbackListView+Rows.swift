@@ -211,6 +211,7 @@ extension FeedbackListView {
                     .accessibilityIdentifier("feedback-search-reset-all")
                 }
             }
+            .feedbackKeyboardDismissExcluded()
         }
         .padding(FeedbackCardMetrics.inlineInsets)
         .frame(maxWidth: .infinity, alignment: .leading)

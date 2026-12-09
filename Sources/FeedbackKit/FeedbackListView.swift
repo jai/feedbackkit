@@ -261,17 +261,20 @@ extension FeedbackListView {
             }
         }
         #if os(iOS)
-        base.background(
-            FeedbackListScrollStabilizer(
-                contentRevision: model.listContentRevision,
-                resetRevision: model.listOrderResetRevision,
-                isCovered: isConversationPushed,
-                isScrolling: isScrolling,
-                sectionLayout: listSectionLayout
+        base
+            .feedbackKeyboardDismissal()
+            .background(
+                FeedbackListScrollStabilizer(
+                    contentRevision: model.listContentRevision,
+                    resetRevision: model.listOrderResetRevision,
+                    isCovered: isConversationPushed,
+                    isScrolling: isScrolling,
+                    sectionLayout: listSectionLayout
+                )
             )
-        )
         #else
         base
+            .feedbackKeyboardDismissal()
             .onKeyPress(.return) {
                 guard let id = selectedThread,
                       let thread = model.displayedFeedbackThreads.first(where: { $0.id == id }),

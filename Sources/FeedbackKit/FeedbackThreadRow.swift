@@ -95,6 +95,7 @@ struct FeedbackThreadRow: View {
             }
         }
         .accessibilityAddTraits(isSelected && !isStacked ? .isSelected : [])
+        .feedbackKeyboardDismissExcluded()
     }
 
     private var rowLabel: some View {

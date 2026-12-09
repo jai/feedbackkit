@@ -49,6 +49,7 @@ struct FeedbackCoordinatorRow: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("feedback-coordinator-row")
         .accessibilityAddTraits(isSelected && !isStacked ? .isSelected : [])
+        .feedbackKeyboardDismissExcluded()
         .feedbackListCard(
             .coordinator,
             insets: FeedbackCardMetrics.rowInsets,

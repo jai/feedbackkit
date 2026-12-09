@@ -168,6 +168,7 @@ struct FeedbackChatView: View {
             },
             composer: { composer }
         )
+        .feedbackKeyboardDismissal()
     }
 
     private var displayedMessages: [ChatMessage] {
@@ -277,6 +278,7 @@ struct FeedbackChatView: View {
         }
         .animation(ChatMotion.fold, value: model.error)
         .composerBar()
+        .feedbackKeyboardDismissExcluded()
     }
 
     private func send() {
