@@ -117,13 +117,15 @@ func TestAgentLiveReason(t *testing.T) {
 		{"antigravity for agy", fg("antigravity", "/opt/homebrew/Caskroom/a/antigravity"), "> \n", "agy", true},
 		{"login shell", fg("zsh", "-zsh"), "jai@borg-cube-03 ~ %\n", "agy", false},
 		{"exited pane", &rex.BlockProcessInfo{LastExit: &rex.BlockExitInfo{ExitCode: 0}}, "", "claude", false},
-		{"wrong program", fg("antigravity", "antigravity"), "> \n", "claude", false},
+		{"another agent than configured", fg("2.1.337", "claude"), "> \n", "agy", true},
+		{"codex", fg("codex", "codex"), "> \n", "claude", true},
+		{"other program", fg("vim", "vim"), "~\n", "claude", false},
 		{"rate limited screen", fg("2.1.337", "claude"), "You've hit your limit\n", "claude", false},
 	}
 	for _, c := range cases {
-		got := agentLiveReason(c.proc, c.screen, c.agent) == ""
+		got := agentLiveReason(c.proc, c.screen) == ""
 		if got != c.live {
-			t.Errorf("%s: live=%v, want %v (%q)", c.name, got, c.live, agentLiveReason(c.proc, c.screen, c.agent))
+			t.Errorf("%s: live=%v, want %v (%q)", c.name, got, c.live, agentLiveReason(c.proc, c.screen))
 		}
 	}
 }

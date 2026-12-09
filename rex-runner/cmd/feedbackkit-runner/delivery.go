@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -45,21 +44,14 @@ var (
 	deliveryNow = time.Now
 )
 
-// agentProgramNames lists the foreground program names that count as the tab's agent.
-func agentProgramNames(agent string) []string {
-	switch strings.ToLower(strings.TrimSpace(agent)) {
-	case "agy", "antigravity":
-		return []string{"antigravity", "agy"}
-	case "codex":
-		return []string{"codex"}
-	default:
-		// Claude Code renames its process to its version, so argv[0] (`claude`) is what matches.
-		return []string{"claude", "claude-switch"}
-	}
-}
+// agentProgramNames lists the foreground program names that count as a coding agent. Any of them can
+// take the batch, not only the configured one: the tab may run a different agent than the config names
+// (an operator switched it by hand), and the check only has to keep text out of shells and other programs.
+// Claude Code renames its process to its version, so argv[0] (`claude`) is what matches it.
+var agentProgramNames = []string{"claude", "claude-switch", "antigravity", "agy", "codex"}
 
 // agentLiveReason returns "" when the agent runs in the tab and can take input, otherwise why not.
-func agentLiveReason(proc *rex.BlockProcessInfo, screen, agent string) string {
+func agentLiveReason(proc *rex.BlockProcessInfo, screen string) string {
 	if proc == nil || proc.Foreground == nil || (proc.Foreground.Name == "" && proc.Foreground.Argv0 == "") {
 		return "no program in the tab (exited)"
 	}
@@ -67,8 +59,8 @@ func agentLiveReason(proc *rex.BlockProcessInfo, screen, agent string) string {
 	if fg.IsShell() {
 		return fmt.Sprintf("a shell (%s) is in the foreground, not the agent", fg.Name)
 	}
-	if !fg.Is(agentProgramNames(agent)...) {
-		return fmt.Sprintf("%q is in the foreground, not the agent", fg.Name)
+	if !fg.Is(agentProgramNames...) {
+		return fmt.Sprintf("%q is in the foreground, not a coding agent", fg.Name)
 	}
 	if reason := coordinatorDownReason(screen); reason != "" {
 		return "the agent's screen shows " + reason
@@ -200,7 +192,7 @@ func liveReason(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab
 	if err != nil {
 		return "", fmt.Errorf("read %s process before drain: %w", spec.Role, err)
 	}
-	return agentLiveReason(proc, screen, spec.Agent), nil
+	return agentLiveReason(proc, screen), nil
 }
 
 // clearLine is Ctrl-U: it erases a typed line in a shell prompt and in the agents' input boxes.
