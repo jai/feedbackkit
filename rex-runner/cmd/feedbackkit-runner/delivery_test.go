@@ -148,9 +148,14 @@ func TestDrainAcksOnlyAfterTheAgentStartsItsTurn(t *testing.T) {
 	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n",
 		status: []rex.ProgramStatusRecord{{State: "idle", UpdatedAt: now.Add(-time.Minute)}}}
 	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+	recordedBeforeTyping := false
+	fake.onText = func() { recordedBeforeTyping = getPending(q) != nil }
 	n, err := drainInbox(context.Background(), cfg, fake.client())
 	if err != nil || n != 1 {
 		t.Fatalf("n=%d err=%v, want 1 acked", n, err)
+	}
+	if !recordedBeforeTyping || getPending(q) != nil {
+		t.Fatal("the batch must be recorded as pending before it is typed, and cleared once taken")
 	}
 	if len(fake.sends) != 1 || !strings.Contains(fake.sends[0], "[user_reply]") || pendingCount(t, q) != 0 {
 		t.Fatalf("sends=%q pending=%d", fake.sends, pendingCount(t, q))
@@ -211,6 +216,9 @@ func TestDrainClearsTheLineWhenTheAgentExitsBeforeEnter(t *testing.T) {
 	}
 	if len(fake.keys) != 0 {
 		t.Fatalf("pressed %q after the agent exited", fake.keys)
+	}
+	if getPending(q) != nil {
+		t.Fatal("a batch whose Enter was never pressed must not stay pending")
 	}
 	if len(fake.sends) != 2 || fake.sends[1] != clearLine || pendingCount(t, q) != 1 {
 		t.Fatalf("sends=%q pending=%d, want the batch, then Ctrl-U, and the event kept", fake.sends, pendingCount(t, q))

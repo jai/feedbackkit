@@ -206,17 +206,8 @@ const clearLine = "\x15"
 var alertDelivery = func(msg string) { alertCoordinatorDown(msg) }
 
 // deliverBatch types the pending events into a live agent at rest and acks them once the agent has
-// taken them. It returns how many events were acked.
+// taken them. It returns how many events were acked. The caller holds the target's delivery lock.
 func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, q *inbox.Queue, events []inbox.Event, nextLine int, screen string) (int, error) {
-	unlock, ok, err := lockDelivery(q)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return 0, nil
-	}
-	defer unlock()
-
 	// A batch typed earlier: ack it if the agent has taken it since; otherwise wait or re-send.
 	p := getPending(q)
 	if p != nil && p.BlockID == tab.BlockID {
@@ -263,30 +254,34 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	}
 	msg := inbox.FormatBatchFor(spec.Target, events)
 	sentAt := deliveryNow()
+	np := &pendingDelivery{BlockID: tab.BlockID, NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends}
+	// Recorded before typing: a runner that dies mid-delivery comes back to a pending batch, which it acks on
+	// the turn's evidence or re-sends after deliveryResendAfter, instead of typing it again at once.
+	if err := setPending(q, np); err != nil {
+		return 0, err
+	}
+	restore := func() { _ = setPending(q, p) }
 	if err := rc.SendText(ctx, tab.SessionID, tab.BlockID, msg); err != nil {
+		restore()
 		return 0, err
 	}
 	// Check again before Enter: an agent that exited meanwhile must not have a shell run the text.
 	if reason, err := liveReason(ctx, rc, spec, tab, ""); err != nil || reason != "" {
 		_ = rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine)
+		restore()
 		if err != nil {
 			return 0, err
 		}
 		return 0, fmt.Errorf("%w (%s: %s before Enter); %d event(s) kept", errAgentNotLive, spec.Role, reason, len(events))
 	}
 	if err := rc.SendKey(ctx, tab.SessionID, tab.BlockID, "enter"); err != nil {
-		return 0, err
+		return 0, err // Enter may have gone through; the batch stays pending
 	}
-	np := &pendingDelivery{BlockID: tab.BlockID, NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends}
 	if !waitTaken(ctx, rc, tab.SessionID, tab.BlockID, sentAt, deliveryWait) {
-		if err := setPending(q, np); err != nil {
-			return 0, err
-		}
 		log.Printf("%s has not taken the batch of %d event(s) yet (send %d); kept queued", spec.Role, len(events), sends)
 		return 0, nil
 	}
 	if err := q.Ack(nextLine); err != nil {
-		_ = setPending(q, np)
 		return 0, err
 	}
 	_ = setPending(q, nil)

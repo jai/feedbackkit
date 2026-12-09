@@ -1258,6 +1258,13 @@ func drainOrchestratorInbox(ctx context.Context, cfg config.Config, rc *rex.Clie
 
 func drainInboxForTarget(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec) (int, error) {
 	q := inbox.ForTarget(cfg.StateDir, spec.Target)
+	// One delivery per tab at a time, across the daemon and `drain`: the queue is read under the lock, so a
+	// batch another process just delivered and acked is not read stale and typed again.
+	unlock, ok, err := lockDelivery(q)
+	if err != nil || !ok {
+		return 0, err
+	}
+	defer unlock()
 	events, nextLine, err := q.Pending()
 	if err != nil || len(events) == 0 {
 		return 0, err
