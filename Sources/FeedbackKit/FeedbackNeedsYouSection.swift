@@ -62,34 +62,34 @@ extension FeedbackRequestsModel {
     /// Canonical partition of `filteredFeedbackThreads` into "Needs you" and remaining rows.
     /// Public issue lists have no agent status, so all rows remain in `remaining`.
     public var feedbackListPartition: FeedbackListPartition {
-        guard !isIssueMode else {
-            return FeedbackListPartition(needsYou: [], remaining: filteredFeedbackThreads)
-        }
-        return FeedbackListPartition.partition(filteredFeedbackThreads)
+        derivedQuerySnapshot().partition
     }
 
     /// Filtered feedback threads matching `FeedbackListPartition.needsYou(_:)`, preserving their canonical
     /// newest-first relative order.
     public var needsYouFeedbackThreads: [FeedbackThread] {
-        feedbackListPartition.needsYou
+        derivedQuerySnapshot().partition.needsYou
     }
 
     /// Filtered feedback threads excluding items already surfaced in `needsYouFeedbackThreads`, so rows never duplicate
     /// between the top "Needs you" section and the lower list.
     public var remainingFeedbackThreads: [FeedbackThread] {
-        feedbackListPartition.remaining
+        derivedQuerySnapshot().partition.remaining
     }
 
     /// Area-grouped feedback sections excluding items already surfaced in `needsYouFeedbackThreads`, recomputing active
     /// counts and omitting any area section that becomes empty.
     public var remainingGroupedFeedbackThreads: [FeedbackAreaGroup] {
-        Self.groupsExcluding(Set(needsYouFeedbackThreads.map(\.id)), from: groupedFeedbackThreads)
+        derivedQuerySnapshot().remainingGroupedFeedbackThreads
     }
 
     /// Displayed threads inside the highlighted "Needs you" top section: promotes newly-matching rows immediately and
     /// demotes resolved rows immediately while preserving relative order among surviving pinned "Needs you" rows.
     var displayedNeedsYouThreads: [FeedbackThread] {
-        listPresentation.displayedNeedsYou(
+        guard listPresentation.pinnedNeedsYouIDs != nil else {
+            return needsYouFeedbackThreads
+        }
+        return listPresentation.displayedNeedsYou(
             canonical: needsYouFeedbackThreads,
             allAvailable: feedbackThreads,
             isEligible: pinnedThreadSurvivesInList
@@ -99,6 +99,9 @@ extension FeedbackRequestsModel {
     /// Displayed flat feedback threads below the "Needs you" top section, guaranteed disjoint from
     /// `displayedNeedsYouThreads`.
     var displayedRemainingFeedbackThreads: [FeedbackThread] {
+        if listPresentation.pinnedThreadIDs == nil, listPresentation.pinnedNeedsYouIDs == nil {
+            return remainingFeedbackThreads
+        }
         let highlighted = Set(displayedNeedsYouThreads.map(\.id))
         return displayedFeedbackThreads.filter { !highlighted.contains($0.id) }
     }
@@ -106,6 +109,9 @@ extension FeedbackRequestsModel {
     /// Displayed Feature Area sections below the "Needs you" top section, guaranteed disjoint from
     /// `displayedNeedsYouThreads`.
     var displayedRemainingGroupedFeedbackThreads: [FeedbackAreaGroup] {
+        if listPresentation.pinnedGroups == nil, listPresentation.pinnedNeedsYouIDs == nil {
+            return remainingGroupedFeedbackThreads
+        }
         let highlighted = Set(displayedNeedsYouThreads.map(\.id))
         return Self.groupsExcluding(highlighted, from: displayedGroupedFeedbackThreads)
     }
@@ -115,7 +121,7 @@ extension FeedbackRequestsModel {
         !isIssueMode && !displayedNeedsYouThreads.isEmpty
     }
 
-    static func groupsExcluding(
+    nonisolated static func groupsExcluding(
         _ excludedIDs: Set<String>,
         from groups: [FeedbackAreaGroup]
     ) -> [FeedbackAreaGroup] {

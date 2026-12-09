@@ -46,7 +46,9 @@ public final class FeedbackRequestsModel {
     /// way, else slower.
     static func pollDelay(working: Bool) -> Duration { working ? pollInterval : idlePollInterval }
 
-    var list = FeedbackList(threads: [], builderOnline: false)
+    var list = FeedbackList(threads: [], builderOnline: false) {
+        didSet { if list != oldValue { handleThreadsCorpusChanged() } }
+    }
     /// The list has been read since launch. Until then it is what the device kept, or nothing: whether the builder is
     /// taking work is not known yet, so the list does not say it is offline.
     var hasReadList = false
@@ -66,15 +68,18 @@ public final class FeedbackRequestsModel {
     /// The thread each new conversation became with its first message.
     private(set) var started: [UUID: String] = [:]
     /// The persistent Coordinator thread started from this launch before the next list read returns it.
-    private(set) var startedCoordinatorID: String?
+    private(set) var startedCoordinatorID: String? {
+        didSet { if startedCoordinatorID != oldValue { handleThreadsCorpusChanged() } }
+    }
     /// Active status filter on the individual feedback threads below the pinned Coordinator entry.
     public var statusFilter: FeedbackStatusFilter = .all {
-        didSet { if statusFilter != oldValue { applyPendingListOrder() } }
+        didSet { if statusFilter != oldValue { invalidateQueryCache(); applyPendingListOrder() } }
     }
     /// Active Feature Area filter (nil shows all areas).
     public var areaFilter: String? = nil {
         didSet {
             if FeedbackArea.normalized(areaFilter)?.lowercased() != FeedbackArea.normalized(oldValue)?.lowercased() {
+                invalidateQueryCache()
                 applyPendingListOrder()
             }
         }
@@ -87,6 +92,10 @@ public final class FeedbackRequestsModel {
     public var collapsedAreas: Set<String> = []
     /// Active client-side search query filtering threads by title, Feature Area, or initial message preview.
     public var searchQuery = "" { didSet { handleSearchQueryChange(from: oldValue) } }
+    /// Monotonic revision bumped whenever an off-main interactive search result commits to `@MainActor`.
+    var committedSearchRevision: UInt64 = 0
+    /// Off-main search engine, generation tracking, and memoized corpus/query projections.
+    @ObservationIgnored var searchState: FeedbackSearchState
     var modelChooserState = FeedbackModelChooserState()
     /// Keeps displayed row/section order steady across background refreshes while status badges update live.
     var listPresentation = FeedbackListPresentation()
@@ -135,7 +144,9 @@ public final class FeedbackRequestsModel {
     }
 
     /// The chats archived on this device (#14): out of the list until unarchived. Nothing changes on the Worker.
-    var archived: Set<String>
+    var archived: Set<String> {
+        didSet { if archived != oldValue { handleThreadsCorpusChanged() } }
+    }
     var expandedThreads: Set<String> = []
     @ObservationIgnored let defaults: UserDefaults?
     @ObservationIgnored let selectionStore: FeedbackSelectionStore
@@ -155,12 +166,14 @@ public final class FeedbackRequestsModel {
     init(
         client: FeedbackClient, defaults: UserDefaults?, build: String? = nil, keep: FeedbackKeep? = nil,
         appKey: String? = nil, keepScope: String? = nil, selectionStore: FeedbackSelectionStore? = nil,
+        searchEngine: FeedbackSearchEngine? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.client = client
         self.defaults = defaults
         self.selectionStore = selectionStore ?? .make(defaults: defaults, appKey: appKey, keepScope: keepScope ?? keep?.scopeName)
+        searchState = FeedbackSearchState(engine: searchEngine ?? FeedbackSearchEngine())
         self.build = build
         self.now = now
         self.wait = wait
@@ -168,6 +181,9 @@ public final class FeedbackRequestsModel {
         archived = Set(defaults?.stringArray(forKey: Self.archivedKey) ?? [])
         // The requests it last had, on screen at once; `refresh` reads again behind them.
         if let kept = keep?.list() { list = kept }
+        if !list.threads.isEmpty {
+            scheduleSearchIndexWarm()
+        }
     }
 
     func draft(for box: String) -> String { drafts[box] ?? "" }
@@ -192,9 +208,7 @@ public final class FeedbackRequestsModel {
         let thread = thread(for: route)
         let text = draft(for: box).trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = attachments(for: box)
-        guard !text.isEmpty || !attachments.isEmpty, !sending.contains(box) else {
-            return
-        }
+        guard !text.isEmpty || !attachments.isEmpty, !sending.contains(box) else { return }
         sending.insert(box)
         error = nil
         let taken = attachments.take()
@@ -235,44 +249,19 @@ public final class FeedbackRequestsModel {
         }
     }
 
-    private func recordSent(
-        _ chat: FeedbackChat, route: FeedbackRoute, existingThread: String?,
-        taken: [ComposerImage], message: FeedbackMessage
-    ) async {
-        // Once ACP has a snapshot, REST writes must not replace the visible transcript.
-        if liveChats[chat.id]?.chat.cursor == nil { chats[chat.id] = chat }
-        attempted[route.box] = nil
-        videosSent(route.box, taken, in: chat, message)
-        if case .new(let id) = route, existingThread == nil {
-            started[id] = chat.id
-            carryModelSelection(from: route, to: chat.id)
-            await refresh(applyingOrder: true)
-        } else if case .coordinator = route, existingThread == nil {
-            startedCoordinatorID = chat.id
-            carryModelSelection(from: route, to: chat.id)
-            await refresh(applyingOrder: false)
-        } else {
-            answered(chat.id)
-        }
-    }
-
     /// Direct/v2 follows ACP while visible, including idle; legacy connections keep their original read behavior.
     func follow(
         _ route: FeedbackRoute, mode: FeedbackFollowMode = .whileWorking,
         isForeground: Bool = true, isHosted: Bool = false
     ) async {
-        guard let thread = thread(for: route) else {
-            return
-        }
+        guard let thread = thread(for: route) else { return }
         if let direct = client.direct {
             await followLive(thread, configuration: direct, active: isForeground && !isHosted)
             return
         }
         guard isForeground, !isHosted else { return }
         if let samples = client.samples {
-            if chats[thread] == nil {
-                chats[thread] = samples.chat(thread)
-            }
+            if chats[thread] == nil { chats[thread] = samples.chat(thread) }
             return
         }
         while !Task.isCancelled {
@@ -331,21 +320,40 @@ public final class FeedbackRequestsModel {
         await task.value
         if followers[thread]?.id == id { followers[thread] = nil }
     }
+}
+
+extension FeedbackRequestsModel {
+    func recordSent(
+        _ chat: FeedbackChat, route: FeedbackRoute, existingThread: String?,
+        taken: [ComposerImage], message: FeedbackMessage
+    ) async {
+        // Once ACP has a snapshot, REST writes must not replace the visible transcript.
+        if liveChats[chat.id]?.chat.cursor == nil { chats[chat.id] = chat }
+        attempted[route.box] = nil
+        videosSent(route.box, taken, in: chat, message)
+        if case .new(let id) = route, existingThread == nil {
+            started[id] = chat.id
+            carryModelSelection(from: route, to: chat.id)
+            await refresh(applyingOrder: true)
+        } else if case .coordinator = route, existingThread == nil {
+            startedCoordinatorID = chat.id
+            carryModelSelection(from: route, to: chat.id)
+            await refresh(applyingOrder: false)
+        } else {
+            answered(chat.id)
+        }
+    }
 
     /// `FeedbackSamples.screenshot`: a box starts with it in its tray, once.
     func seedScreenshot(in box: String) async {
-        guard let screenshot = client.samples?.screenshot else {
-            return
-        }
+        guard let screenshot = client.samples?.screenshot else { return }
         let attachments = attachments(for: box)
         if attachments.isEmpty, !seeded.contains(box) {
             seeded.insert(box)
             await attachments.add(screenshot)
         }
     }
-}
 
-extension FeedbackRequestsModel {
     /// `FeedbackSamples`: a send the agent answers a moment later, so a test and a recording see the whole round.
     private func sendSample(_ message: FeedbackMessage, thread: String?, route: FeedbackRoute, answer: String)
         async throws {
@@ -369,20 +377,16 @@ extension FeedbackRequestsModel {
         } else if case .coordinator = route, thread == nil {
             startedCoordinatorID = id
             carryModelSelection(from: route, to: id)
-            list.threads.insert(
-                FeedbackThread(
-                    id: id, title: "Coordinator", createdAt: now().ISO8601Format(),
-                    agent: FeedbackThreadAgent(state: .working, activity: "Reading the app"),
-                    initialMessage: message.text, isCoordinator: true
-                ),
-                at: 0
+            let coordinator = FeedbackThread(
+                id: id, title: "Coordinator", createdAt: now().ISO8601Format(),
+                agent: FeedbackThreadAgent(state: .working, activity: "Reading the app"),
+                initialMessage: message.text, isCoordinator: true
             )
+            list.threads.insert(coordinator, at: 0)
         }
         Task {
             try? await wait(.seconds(3))
-            guard var chat = chats[id] else {
-                return
-            }
+            guard var chat = chats[id] else { return }
             chat.messages.append(.init(id: "\(chat.messages.count + 1)", role: "agent", text: answer, anchor: nil))
             chat.isWorking = false
             chat.activity = nil

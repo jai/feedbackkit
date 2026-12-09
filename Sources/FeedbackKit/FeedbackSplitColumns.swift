@@ -163,12 +163,12 @@ public struct FeedbackListColumn: View {
             if let option { model.defaultModelOption = option }
         }
         .onChange(of: activeDrivenSearchQuery, initial: true) { _, next in
-            if let next { model.searchQuery = next }
+            if let next { model.scheduleInteractiveSearch(next) }
         }
         .task(id: ObjectIdentifier(model)) {
             if let options = configuredModelOptions { model.modelOptions = options }
             if let option = configuredDefaultModelOption { model.defaultModelOption = option }
-            if let next = activeDrivenSearchQuery { model.searchQuery = next }
+            if let next = activeDrivenSearchQuery { model.scheduleInteractiveSearch(next) }
             await model.refresh()
         }
         .onDisappear { clearScopedSearch() }

@@ -150,6 +150,7 @@ extension FeedbackRequestsModel {
         }
         do {
             let read = try await client.list()
+            let prepared = await prepareSearchForRefresh(read)
             let applyingOrder = active.applyingOrder
             let hadDisplayedRows = hasDisplayedFeedbackRows
             let beforeNeedsYouIDs = displayedNeedsYouThreads.map(\.id)
@@ -162,7 +163,7 @@ extension FeedbackRequestsModel {
             } else if !list.threads.isEmpty {
                 pinCurrentPresentation()
             }
-            list = read
+            applyPreparedList(read, prepared: prepared)
             listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
             listPresentation.syncPromotedNeedsYou(
                 needsYouFeedbackThreads,

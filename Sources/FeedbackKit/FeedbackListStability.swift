@@ -260,39 +260,31 @@ extension FeedbackRequestsModel {
     /// - Under `.working` or `.shipped` (with matching area/search), background status transitions stay pinned in place
     ///   with live badges and the update pill so remaining rows do not jump under the reader's finger.
     func pinnedThreadSurvivesInList(_ thread: FeedbackThread) -> Bool {
-        if statusFilter == .needsYou, !statusFilter.matches(thread) {
+        if statusFilter == .needsYou, !statusFilter.matches(thread) { return false }
+        if let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased(),
+           normalizedAreaKey(for: thread) != selectedAreaKey {
             return false
         }
-        if let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased() {
-            let liveKey = (FeedbackArea.normalized(thread.area) ?? FeedbackArea.otherName).lowercased()
-            if liveKey != selectedAreaKey {
-                return false
-            }
-        }
-        if hasActiveSearchQuery, !FeedbackSearch.matches(thread, query: searchQuery) {
-            return false
-        }
+        if hasActiveSearchQuery, !matchesActiveSearch(thread) { return false }
         return true
     }
 
     /// Flat feedback threads currently displayed, keeping pinned order and membership steady during background refreshes
     /// while projecting live status, title, shipped, and area updates in place.
     var displayedFeedbackThreads: [FeedbackThread] {
-        listPresentation.displayedThreads(
-            canonical: filteredFeedbackThreads,
-            allAvailable: feedbackThreads,
-            promotedNeedsYou: displayedNeedsYouThreads,
-            isEligible: pinnedThreadSurvivesInList
+        guard let pinned = listPresentation.pinnedThreadIDs, !pinned.isEmpty else { return filteredFeedbackThreads }
+        return listPresentation.displayedThreads(
+            canonical: filteredFeedbackThreads, allAvailable: feedbackThreads,
+            promotedNeedsYou: displayedNeedsYouThreads, isEligible: pinnedThreadSurvivesInList
         )
     }
 
     /// Area-grouped feedback sections currently displayed, keeping section order and thread placement steady during
     /// background refreshes while updating each row's status and each section's active count live.
     var displayedGroupedFeedbackThreads: [FeedbackAreaGroup] {
-        listPresentation.displayedGroups(
-            canonical: groupedFeedbackThreads,
-            allAvailable: feedbackThreads,
-            isEligible: pinnedThreadSurvivesInList
+        guard let pinned = listPresentation.pinnedGroups, !pinned.isEmpty else { return groupedFeedbackThreads }
+        return listPresentation.displayedGroups(
+            canonical: groupedFeedbackThreads, allAvailable: feedbackThreads, isEligible: pinnedThreadSurvivesInList
         )
     }
 
@@ -303,6 +295,7 @@ extension FeedbackRequestsModel {
 
     /// Number of newly arrived matching threads not yet shown in the pinned list.
     var pendingNewThreadCount: Int {
+        guard listPresentation.isPinned || listPresentation.pinnedNeedsYouIDs != nil else { return 0 }
         let displayedIDs: Set<String> = if groupByArea {
             Set(displayedNeedsYouThreads.map(\.id))
                 .union(displayedRemainingGroupedFeedbackThreads.flatMap { $0.threads.map(\.id) })
@@ -315,16 +308,15 @@ extension FeedbackRequestsModel {
     /// True when canonical sort order, "Needs you" top-section membership, section order, or filter membership differs
     /// from the currently pinned display.
     var hasPendingListOrderChanges: Bool {
-        if displayedNeedsYouThreads.map(\.id) != needsYouFeedbackThreads.map(\.id) {
-            return true
+        guard listPresentation.pinnedThreadIDs != nil || listPresentation.pinnedNeedsYouIDs != nil || listPresentation.pinnedGroups != nil else {
+            return false
         }
+        if displayedNeedsYouThreads.map(\.id) != needsYouFeedbackThreads.map(\.id) { return true }
         if groupByArea {
             let displayed = displayedRemainingGroupedFeedbackThreads
             let canonical = remainingGroupedFeedbackThreads
             guard displayed.count == canonical.count else { return true }
-            return zip(displayed, canonical).contains { lhs, rhs in
-                lhs.id != rhs.id || lhs.threads.map(\.id) != rhs.threads.map(\.id)
-            }
+            return zip(displayed, canonical).contains { $0.id != $1.id || $0.threads.map(\.id) != $1.threads.map(\.id) }
         }
         return displayedRemainingFeedbackThreads.map(\.id) != remainingFeedbackThreads.map(\.id)
     }

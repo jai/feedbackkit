@@ -202,102 +202,40 @@ extension FeedbackRequestsModel {
 
     /// The app's active persistent Coordinator conversation, if one exists.
     public var coordinatorThread: FeedbackThread? {
-        if let active = list.threads.first(where: { $0.isCoordinator && !$0.ended }) {
-            return active
-        }
-        if let id = startedCoordinatorID, let match = list.threads.first(where: { $0.id == id && !$0.ended }) {
-            return match
-        }
-        return nil
+        derivedCorpusSnapshot().coordinatorThread
     }
 
     /// The list's chats less the archived ones, newest first.
-    var visibleThreads: [FeedbackThread] { list.threads.filter { !archived.contains($0.id) } }
+    var visibleThreads: [FeedbackThread] {
+        derivedCorpusSnapshot().visibleThreads
+    }
 
     /// Individual non-archived feedback threads (excluding the pinned Coordinator chat).
     public var feedbackThreads: [FeedbackThread] {
-        let coordinatorID = coordinatorThread?.id
-        return visibleThreads.filter { !$0.isCoordinator && $0.id != coordinatorID }
+        derivedCorpusSnapshot().feedbackThreads
     }
 
     /// Individual feedback threads matching the currently selected `statusFilter`, optional `areaFilter`, and
     /// client-side `searchQuery`.
     public var filteredFeedbackThreads: [FeedbackThread] {
-        let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
-        let query = searchQuery
-        return feedbackThreads.filter { thread in
-            guard statusFilter.matches(thread) else { return false }
-            guard Self.matchesArea(thread.area, selectedKey: selectedAreaKey) else { return false }
-            return FeedbackSearch.matches(thread, query: query)
-        }
+        derivedQuerySnapshot().filteredFeedbackThreads
     }
 
     /// Live count of individual feedback threads matching `filter` (scoped by `areaFilter` and `searchQuery` when set).
     public func count(for filter: FeedbackStatusFilter) -> Int {
-        let selectedAreaKey = FeedbackArea.normalized(areaFilter)?.lowercased()
-        let query = searchQuery
-        return feedbackThreads.count { thread in
-            guard filter.matches(thread) else { return false }
-            guard Self.matchesArea(thread.area, selectedKey: selectedAreaKey) else { return false }
-            return FeedbackSearch.matches(thread, query: query)
-        }
+        derivedQuerySnapshot().countsByStatus[filter] ?? 0
     }
 
     /// Distinct coarse Feature Areas present across individual feedback threads, sorted alphabetically with `Other`
     /// placed last. Returns empty when no feedback thread carries an area tag.
     public var availableAreas: [FeedbackAreaSummary] {
-        guard feedbackThreads.contains(where: { FeedbackArea.normalized($0.area) != nil }) else {
-            return []
-        }
-        var counts: [String: (area: FeedbackArea, total: Int, active: Int)] = [:]
-        for thread in feedbackThreads {
-            let area = FeedbackArea(name: FeedbackArea.normalized(thread.area) ?? FeedbackArea.otherName)
-            let isActive = FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped)?.isActiveWork == true
-            if var entry = counts[area.id] {
-                entry.total += 1
-                if isActive { entry.active += 1 }
-                counts[area.id] = entry
-            } else {
-                counts[area.id] = (area: area, total: 1, active: isActive ? 1 : 0)
-            }
-        }
-        return counts.values
-            .sorted { FeedbackArea.sortsBefore($0.area, $1.area) }
-            .map { FeedbackAreaSummary(area: $0.area, totalCount: $0.total, activeCount: $0.active) }
+        derivedCorpusSnapshot().availableAreas
     }
 
     /// Filtered feedback threads grouped by coarse Feature Area, sorted alphabetically (case-insensitive) with
     /// uncategorized and `"Other"` threads placed cleanly at the end.
     public var groupedFeedbackThreads: [FeedbackAreaGroup] {
-        var buckets: [String: (area: FeedbackArea, threads: [FeedbackThread], active: Int)] = [:]
-        var otherThreads: [FeedbackThread] = []
-        var otherActive = 0
-        for thread in filteredFeedbackThreads {
-            let isActive = FeedbackStatus(agent: thread.ended ? nil : thread.agent, shipped: thread.shipped)?.isActiveWork == true
-            if let normalized = FeedbackArea.normalized(thread.area) {
-                let area = FeedbackArea(name: normalized)
-                if area.isOther {
-                    otherThreads.append(thread)
-                    if isActive { otherActive += 1 }
-                } else if var bucket = buckets[area.id] {
-                    bucket.threads.append(thread)
-                    if isActive { bucket.active += 1 }
-                    buckets[area.id] = bucket
-                } else {
-                    buckets[area.id] = (area: area, threads: [thread], active: isActive ? 1 : 0)
-                }
-            } else {
-                otherThreads.append(thread)
-                if isActive { otherActive += 1 }
-            }
-        }
-        var groups = buckets.values
-            .sorted { FeedbackArea.sortsBefore($0.area, $1.area) }
-            .map { FeedbackAreaGroup(area: $0.area, threads: $0.threads, activeCount: $0.active) }
-        if !otherThreads.isEmpty {
-            groups.append(FeedbackAreaGroup(area: nil, threads: otherThreads, activeCount: otherActive))
-        }
-        return groups
+        derivedQuerySnapshot().groupedFeedbackThreads
     }
 
     /// Returns whether the given Feature Area section (`FeedbackAreaGroup.id` or area name) is currently collapsed.
@@ -327,14 +265,10 @@ extension FeedbackRequestsModel {
         (FeedbackArea.normalized(areaID) ?? FeedbackArea.otherName).lowercased()
     }
 
-    private static func matchesArea(_ threadArea: String?, selectedKey: String?) -> Bool {
-        guard let selectedKey else { return true }
-        let effectiveKey = (FeedbackArea.normalized(threadArea) ?? FeedbackArea.otherName).lowercased()
-        return effectiveKey == selectedKey
-    }
-
     /// The archived chats the list still has, newest first.
-    var archivedThreads: [FeedbackThread] { list.threads.filter { archived.contains($0.id) } }
+    var archivedThreads: [FeedbackThread] {
+        derivedCorpusSnapshot().archivedThreads
+    }
 
     /// The thread a conversation is, once it is one.
     func thread(for route: FeedbackRoute) -> String? {

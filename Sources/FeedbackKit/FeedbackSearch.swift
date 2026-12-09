@@ -57,10 +57,21 @@ extension FeedbackRequestsModel {
 
     /// Clears the active client-side search query.
     public func clearSearch() {
-        searchQuery = ""
+        scheduleInteractiveSearch("")
     }
 
     func handleSearchQueryChange(from oldValue: String) {
+        guard !searchState.isCommittingResult else {
+            return
+        }
+        searchState.activeTask?.cancel()
+        searchState.activeTask = nil
+        searchState.generation &+= 1
+        searchState.pendingInteractiveQuery = nil
+        if FeedbackSearch.normalizedQuery(searchQuery) != searchState.committedResult?.normalizedQuery {
+            searchState.committedResult = nil
+        }
+        invalidateQueryCache()
         if FeedbackSearch.normalizedQuery(searchQuery) != FeedbackSearch.normalizedQuery(oldValue) {
             applyPendingListOrder()
         }
