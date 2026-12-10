@@ -184,12 +184,16 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	if err != nil {
 		return err
 	}
+	configDirs := claudeConfigDirs()
 	runs := make([]worker.RexRunSummary, 0, len(snap.Runs))
 	for _, r := range snap.Runs {
+		model := sessionReportedModel(configDirs, r.Agent, r.Dir, r.SessionID, r.Model)
 		runs = append(runs, worker.RexRunSummary{
 			ChatID:      r.ChatID,
 			App:         r.App,
 			Agent:       r.Agent,
+			Model:       model.Model,
+			ModelSource: string(model.Source),
 			Status:      string(r.Status),
 			UpdatedAtMs: r.UpdatedAt.UnixMilli(),
 		})
@@ -200,10 +204,11 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	if cfg.OrchestratorEnabled && orchState == "" {
 		orchState = "idle"
 	}
-	coordAgent, coordModel := tabAgentModel(mainTabSpec(cfg))
-	var orchAgent, orchModel string
+	coordAgent, coordModel := tabReportedModel(configDirs, mainTabSpec(cfg))
+	var orchAgent string
+	var orchModel reportedModel
 	if cfg.OrchestratorEnabled {
-		orchAgent, orchModel = tabAgentModel(orchestratorTabSpec(cfg))
+		orchAgent, orchModel = tabReportedModel(configDirs, orchestratorTabSpec(cfg))
 	}
 	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 	if err := wc.PushRexStatus(ctx, worker.RexStatusPayload{
@@ -212,13 +217,15 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 		CoordinatorActive:        snap.CoordBlockID != "",
 		CoordinatorState:         coordState,
 		CoordinatorAgent:         coordAgent,
-		CoordinatorModel:         coordModel,
+		CoordinatorModel:         coordModel.Model,
+		CoordinatorModelSource:   string(coordModel.Source),
 		InboxPending:             snap.InboxPending,
 		OrchestratorEnabled:      cfg.OrchestratorEnabled,
 		OrchestratorActive:       snap.OrchestratorBlockID != "",
 		OrchestratorState:        orchState,
 		OrchestratorAgent:        orchAgent,
-		OrchestratorModel:        orchModel,
+		OrchestratorModel:        orchModel.Model,
+		OrchestratorModelSource:  string(orchModel.Source),
 		OrchestratorInboxPending: snap.OrchestratorInboxPending,
 		DaemonRunning:            daemon,
 		ClaimApps:                snap.ClaimApps,

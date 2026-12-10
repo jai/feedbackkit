@@ -238,8 +238,8 @@ func coordinatorCommand(cfg config.Config, sessionID string, hasTranscript bool)
 	return tabCommand(cfg, mainTabSpec(cfg), sessionID, hasTranscript)
 }
 
-// tabAgentModel returns the agent and model a persistent tab launches with. The launch command and the status push
-// both use it, so the dashboard names the model the configuration starts.
+// tabAgentModel returns the agent and model a persistent tab launches with. The status push names this model only when
+// it cannot read the model the tab's session runs (tabReportedModel).
 func tabAgentModel(spec persistentTabSpec) (agent, model string) {
 	model = strings.TrimSpace(spec.Model)
 	if strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {

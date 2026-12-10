@@ -158,13 +158,15 @@ test("GET /about serves the live architecture dashboard HTML and sanitized statu
         coordinator_active: true,
         coordinator_state: "idle",
         coordinator_agent: "claude",
-        coordinator_model: "claude-opus-5-5",
+        coordinator_model: "claude-fable-5-2",
+        coordinator_model_source: "session",
         inbox_pending: 2,
         orchestrator_enabled: true,
         orchestrator_active: true,
         orchestrator_state: "working",
         orchestrator_agent: "agy",
         orchestrator_model: "gemini-4-neon-high",
+        orchestrator_model_source: "guessed",
         orchestrator_inbox_pending: 3,
         claim_apps: [],
         runs: [
@@ -175,7 +177,15 @@ test("GET /about serves the live architecture dashboard HTML and sanitized statu
             status: "reaped",
             updated_at_ms: 1000 + i,
           })),
-          { chat_id: "fb-1a2b", app: "prhub", agent: "claude", status: "active", updated_at_ms: 5000 },
+          {
+            chat_id: "fb-1a2b",
+            app: "prhub",
+            agent: "claude",
+            model: "claude-opus-5-5",
+            model_source: "configured",
+            status: "active",
+            updated_at_ms: 5000,
+          },
         ],
       }),
     }),
@@ -199,13 +209,19 @@ test("GET /about serves the live architecture dashboard HTML and sanitized statu
   assert.equal(status.rex.orchestrator_state, "working");
   assert.equal(status.rex.orchestrator_inbox_pending, 3);
   assert.equal(status.rex.coordinator_agent, "claude");
-  assert.equal(status.rex.coordinator_model, "claude-opus-5-5");
-  assert.equal(status.rex.coordinator_label, "Opus 5.5");
+  assert.equal(status.rex.coordinator_model, "claude-fable-5-2");
+  assert.equal(status.rex.coordinator_label, "Fable 5.2");
+  assert.equal(status.rex.coordinator_model_source, "session");
   assert.equal(status.rex.orchestrator_agent, "agy");
   assert.equal(status.rex.orchestrator_model, "gemini-4-neon-high");
   assert.equal(status.rex.orchestrator_label, "Gemini 4 Neon High");
+  assert.equal(status.rex.orchestrator_model_source, "");
   assert.equal(status.rex.runs.length, 31);
   assert.equal(status.rex.runs[0].chat_id, "fb-1a2b");
+  assert.equal(status.rex.runs[0].model_label, "Opus 5.5");
+  assert.equal(status.rex.runs[0].model_source, "configured");
+  assert.equal(status.rex.runs[1].model_label, "");
+  assert.equal(status.rex.runs[1].model_source, undefined);
   assert.equal(status.components.menubar_about, "unbuilt");
   assert.equal(status.components.go_runner, "live");
 

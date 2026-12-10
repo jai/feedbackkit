@@ -20,11 +20,17 @@ const REX_FRESH_MS = 120_000;
 const SLUG_RE = /^[a-zA-Z0-9._-]{1,48}$/;
 const STATE_RE = /^[a-z_]{1,24}$/;
 const MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}(?:\[[a-z0-9]{1,8}\])?$/;
+const MODEL_SOURCES = ["session", "configured"] as const;
+
+/** Where the runner read a model: the session's own transcript, or the configuration when the session can't be read. */
+export type ModelSource = (typeof MODEL_SOURCES)[number];
 
 export interface RexRunSnapshot {
   chat_id: string;
   app: string;
   agent: string;
+  model?: string;
+  model_source?: ModelSource;
   status: string;
   updated_at_ms: number;
 }
@@ -35,15 +41,17 @@ export interface StoredRexStatus {
   session_active: boolean;
   coordinator_active: boolean;
   coordinator_state: string;
-  /** Agent and model the runner's live configuration starts Tab 1 with. Absent from older runners. */
+  /** Agent and model Tab 1 runs, and where the runner read the model. Absent from older runners. */
   coordinator_agent?: string;
   coordinator_model?: string;
+  coordinator_model_source?: ModelSource;
   inbox_pending: number;
   orchestrator_enabled?: boolean;
   orchestrator_active?: boolean;
   orchestrator_state?: string;
   orchestrator_agent?: string;
   orchestrator_model?: string;
+  orchestrator_model_source?: ModelSource;
   orchestrator_inbox_pending?: number;
   daemon_running?: boolean;
   claim_apps: string[];
@@ -87,6 +95,10 @@ function safeState(v: unknown, fallback: string): string {
 
 function safeModel(v: unknown): string {
   return typeof v === "string" && MODEL_RE.test(v) ? v : "";
+}
+
+function parseModelSource(v: unknown): ModelSource | undefined {
+  return MODEL_SOURCES.find((source) => source === v);
 }
 
 /**
@@ -172,6 +184,8 @@ export async function putRexStatus(request: Request, env: FeatureKitEnv, now: nu
       chat_id: chatId,
       app: safeSlug(r.app, "unknown"),
       agent: safeSlug(r.agent, "claude"),
+      model: safeModel(r.model),
+      model_source: parseModelSource(r.model_source),
       status: safeState(r.status, "active"),
       updated_at_ms: typeof r.updated_at_ms === "number" && Number.isFinite(r.updated_at_ms) ? r.updated_at_ms : now,
     });
@@ -186,12 +200,14 @@ export async function putRexStatus(request: Request, env: FeatureKitEnv, now: nu
     coordinator_state: safeState(obj.coordinator_state, "idle"),
     coordinator_agent: safeSlug(obj.coordinator_agent),
     coordinator_model: safeModel(obj.coordinator_model),
+    coordinator_model_source: parseModelSource(obj.coordinator_model_source),
     inbox_pending: safeInt(obj.inbox_pending, 0, 10_000),
     orchestrator_enabled: obj.orchestrator_enabled === true,
     orchestrator_active: obj.orchestrator_active === true,
     orchestrator_state: safeState(obj.orchestrator_state, "offline"),
     orchestrator_agent: safeSlug(obj.orchestrator_agent),
     orchestrator_model: safeModel(obj.orchestrator_model),
+    orchestrator_model_source: parseModelSource(obj.orchestrator_model_source),
     orchestrator_inbox_pending: safeInt(obj.orchestrator_inbox_pending, 0, 10_000),
     daemon_running: obj.daemon_running === true,
     claim_apps: claimApps,
@@ -418,6 +434,7 @@ export async function aboutStatusResponse(
             coordinator_agent: rex.coordinator_agent ?? "",
             coordinator_model: rex.coordinator_model ?? "",
             coordinator_label: modelLabel(rex.coordinator_model),
+            coordinator_model_source: rex.coordinator_model_source ?? "",
             inbox_pending: rex.inbox_pending,
             orchestrator_enabled: rex.orchestrator_enabled === true,
             orchestrator_active: rex.orchestrator_active === true,
@@ -425,9 +442,10 @@ export async function aboutStatusResponse(
             orchestrator_agent: rex.orchestrator_agent ?? "",
             orchestrator_model: rex.orchestrator_model ?? "",
             orchestrator_label: modelLabel(rex.orchestrator_model),
+            orchestrator_model_source: rex.orchestrator_model_source ?? "",
             orchestrator_inbox_pending: rex.orchestrator_inbox_pending ?? 0,
             claim_apps: rex.claim_apps,
-            runs: sortedRuns,
+            runs: sortedRuns.map((run) => ({ ...run, model_label: modelLabel(run.model) })),
           }
         : {
             connected: false,
@@ -440,6 +458,7 @@ export async function aboutStatusResponse(
             coordinator_agent: "",
             coordinator_model: "",
             coordinator_label: "",
+            coordinator_model_source: "",
             inbox_pending: 0,
             orchestrator_enabled: false,
             orchestrator_active: false,
@@ -447,6 +466,7 @@ export async function aboutStatusResponse(
             orchestrator_agent: "",
             orchestrator_model: "",
             orchestrator_label: "",
+            orchestrator_model_source: "",
             orchestrator_inbox_pending: 0,
             claim_apps: [],
             runs: [],

@@ -236,6 +236,8 @@ type RexRunSummary struct {
 	ChatID      string `json:"chat_id"`
 	App         string `json:"app"`
 	Agent       string `json:"agent"`
+	Model       string `json:"model,omitempty"`
+	ModelSource string `json:"model_source,omitempty"`
 	Status      string `json:"status"`
 	UpdatedAtMs int64  `json:"updated_at_ms"`
 }
@@ -248,12 +250,14 @@ type RexStatusPayload struct {
 	CoordinatorState         string          `json:"coordinator_state"`
 	CoordinatorAgent         string          `json:"coordinator_agent,omitempty"`
 	CoordinatorModel         string          `json:"coordinator_model,omitempty"`
+	CoordinatorModelSource   string          `json:"coordinator_model_source,omitempty"`
 	InboxPending             int             `json:"inbox_pending"`
 	OrchestratorEnabled      bool            `json:"orchestrator_enabled,omitempty"`
 	OrchestratorActive       bool            `json:"orchestrator_active,omitempty"`
 	OrchestratorState        string          `json:"orchestrator_state,omitempty"`
 	OrchestratorAgent        string          `json:"orchestrator_agent,omitempty"`
 	OrchestratorModel        string          `json:"orchestrator_model,omitempty"`
+	OrchestratorModelSource  string          `json:"orchestrator_model_source,omitempty"`
 	OrchestratorInboxPending int             `json:"orchestrator_inbox_pending,omitempty"`
 	DaemonRunning            bool            `json:"daemon_running"`
 	ClaimApps                []string        `json:"claim_apps"`

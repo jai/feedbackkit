@@ -16,7 +16,8 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
 
-// Invariant: the model the status names for a tab is the model its launch command passes, for every configuration.
+// Invariant: the configured model the status falls back to for a tab is the model its launch command passes, for every
+// configuration.
 func TestTabAgentModelIsWhatTheTabLaunchesWith(t *testing.T) {
 	for _, agent := range []string{"", "claude", "agy", " AGY "} {
 		for _, model := range []string{"", "claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon-medium"} {
@@ -77,6 +78,7 @@ func TestPushLiveStatusSendsTheConfiguredModels(t *testing.T) {
 			}))
 			defer srv.Close()
 
+			stubClaudeConfigDirs(t, t.TempDir())
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(tc.file), 0o600); err != nil {
 				t.Fatal(err)
@@ -90,11 +92,17 @@ func TestPushLiveStatusSendsTheConfiguredModels(t *testing.T) {
 			if err := pushLiveStatus(context.Background(), cfg, rc, "idle", "idle", true); err != nil {
 				t.Fatal(err)
 			}
-			if got.CoordinatorAgent != tc.coordAgent || got.CoordinatorModel != tc.coordModel {
-				t.Errorf("coordinator = %q %q", got.CoordinatorAgent, got.CoordinatorModel)
+			if got.CoordinatorAgent != tc.coordAgent || got.CoordinatorModel != tc.coordModel ||
+				got.CoordinatorModelSource != "configured" {
+				t.Errorf("coordinator = %q %q %q", got.CoordinatorAgent, got.CoordinatorModel, got.CoordinatorModelSource)
 			}
-			if got.OrchestratorAgent != tc.orchestAgent || got.OrchestratorModel != tc.orchestModel {
-				t.Errorf("orchestrator = %q %q", got.OrchestratorAgent, got.OrchestratorModel)
+			wantOrchestSource := ""
+			if tc.orchestModel != "" {
+				wantOrchestSource = "configured"
+			}
+			if got.OrchestratorAgent != tc.orchestAgent || got.OrchestratorModel != tc.orchestModel ||
+				got.OrchestratorModelSource != wantOrchestSource {
+				t.Errorf("orchestrator = %q %q %q", got.OrchestratorAgent, got.OrchestratorModel, got.OrchestratorModelSource)
 			}
 		})
 	}
