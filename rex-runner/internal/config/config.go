@@ -509,3 +509,25 @@ func parseBool(raw string, fallback bool) bool {
 		return fallback
 	}
 }
+
+// LoadRuntimeGitIncludes reads optional `git_includes` from `<stateDir>/config.json`: a GitHub owner to the full path of a
+// git config file that builders use in their clones of that owner's repos, such as one with the commit address.
+func LoadRuntimeGitIncludes(stateDir string) map[string]string {
+	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
+	if err != nil {
+		return nil
+	}
+	var file struct {
+		GitIncludes map[string]string `json:"git_includes"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for owner, path := range file.GitIncludes {
+		if path = strings.TrimSpace(path); path != "" {
+			out[owner] = path
+		}
+	}
+	return out
+}

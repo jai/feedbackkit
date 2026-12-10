@@ -743,6 +743,7 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 			log.Printf("skip resume %s: %v", m.ChatID, err)
 			continue
 		}
+		cmdArgs = withGitIncludes(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir))
 		label := m.RexWindowLabel
 		if label == "" {
 			label = m.ChatID
@@ -966,6 +967,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
+	cmdArgs = withGitIncludes(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir))
 	if *dryRun {
 		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s overridden=%v cmd=%q\n",
 			*chatID, runDir, sel.ActualAgent, sel.ActualModel, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
