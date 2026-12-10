@@ -8,6 +8,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,8 +24,8 @@ import (
 //   - before typing, the tab's foreground program must be the agent (not a shell, not an exited pane)
 //     and its screen must not show an exit or a usage limit; otherwise the events stay queued and the
 //     watchdog relaunches the agent;
-//   - a batch is typed only into an agent at rest (no working or blocked status), and the foreground is
-//     checked again between the text and Enter;
+//   - a batch is typed only into an agent at rest (no turn in progress; a shell it left running is not one),
+//     and the foreground is checked again between the text and Enter;
 //   - after typing, the batch is acked only when the tab's OSC 7501 status moves to working, blocked
 //     or done after the send (the turn the batch started). Until then the batch stays pending, in a
 //     file next to the inbox: later drains, also from a restarted runner, look for that evidence again
@@ -143,22 +145,70 @@ func lockDelivery(q *inbox.Queue) (unlock func(), ok bool, err error) {
 	}, true, nil
 }
 
-// busy reports whether the tab's status shows a turn in progress. A batch is typed only into an agent
-// at rest, so any status change after the send belongs to the turn the batch started.
+// shellStillRunning is Claude Code's own status while its turn is over and shells it started run on. It says "working",
+// but the agent is at rest and takes input.
+var shellStillRunning = regexp.MustCompile(`^\d+ shells? still running$`)
+
+// agentState is a program's own status as delivery reads it: "idle" for an agent that only has shells running.
+func agentState(state, msg string) string {
+	if state == "working" && shellStillRunning.MatchString(strings.TrimSpace(msg)) {
+		return "idle"
+	}
+	return state
+}
+
+// readyForInbox reports whether an agent in this state may be sent its inbox.
+func readyForInbox(state string) bool {
+	return state == "idle" || state == "done" || state == "clear"
+}
+
+// agentStateOf is the tab's new state after a status event. ok is false for a background task's event, which says
+// nothing of the agent's own turn.
+func agentStateOf(ev rex.ProgramStatusEvent) (state string, ok bool) {
+	if ev.ID != "" {
+		return "", false
+	}
+	return agentState(ev.State, ev.Msg), true
+}
+
+// ownRecords are the agent's own status records, without its background tasks' (those have an ID). An agent that
+// names every record has no such split: all of them are its own.
+func ownRecords(records []rex.ProgramStatusRecord) []rex.ProgramStatusRecord {
+	var own []rex.ProgramStatusRecord
+	for _, r := range records {
+		if r.ID == "" {
+			own = append(own, r)
+		}
+	}
+	if own == nil {
+		return records
+	}
+	return own
+}
+
+// busy reports whether the tab's status shows a turn in progress, or a background task that asks for something. A
+// batch is typed only into an agent at rest, so any status change of its own after the send belongs to the turn the
+// batch started.
 func busy(records []rex.ProgramStatusRecord) bool {
 	for _, r := range records {
-		if r.State == "working" || r.State == "blocked" {
+		if r.State == "blocked" {
+			return true
+		}
+	}
+	for _, r := range ownRecords(records) {
+		if agentState(r.State, r.Msg) == "working" {
 			return true
 		}
 	}
 	return false
 }
 
-// takenSince reports whether the tab's status changed to working, blocked or done after since. Because
-// a batch is only typed into an agent at rest (see busy), such a change is the turn the batch started.
+// takenSince reports whether the agent's own status changed to working, blocked or done after since. Because a batch
+// is only typed into an agent at rest (see busy), such a change is the turn the batch started. "1 shell still running"
+// is no such change: it also moves when a shell ends, so it never acks a batch.
 func takenSince(records []rex.ProgramStatusRecord, since time.Time) bool {
-	for _, r := range records {
-		switch r.State {
+	for _, r := range ownRecords(records) {
+		switch agentState(r.State, r.Msg) {
 		case "working", "blocked", "done":
 			if r.UpdatedAt.After(since) {
 				return true

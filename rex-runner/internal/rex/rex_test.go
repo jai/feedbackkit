@@ -3,6 +3,7 @@ package rex
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -95,5 +96,16 @@ func TestDialogMarker(t *testing.T) {
 	quoted := "the dialog said Esc not now\n" + strings.Repeat("more talk\n", 8) + "> \n"
 	if got := DialogMarker(quoted); got != "" {
 		t.Fatalf("words above the footer: got %q", got)
+	}
+}
+
+// The agent's own status has an empty id; each background task's has its own.
+func TestAStatusEventSaysWhoseItIs(t *testing.T) {
+	line := `{"event":{"type":"block_event","payload":{"block_id":"block:1","name":"program_status_changed","payload":{"id":%q,"record":{"state":"working","msg":"1 shell still running"}}}}}`
+	for _, id := range []string{"", "b4f43i2o6"} {
+		ev, ok := ParseProgramStatusEvent(fmt.Appendf(nil, line, id))
+		if !ok || ev.ID != id || ev.Msg != "1 shell still running" {
+			t.Fatalf("id %q: %+v %v", id, ev, ok)
+		}
 	}
 }

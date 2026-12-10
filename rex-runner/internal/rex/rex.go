@@ -36,6 +36,7 @@ type CreatedWindow struct {
 // ProgramStatusEvent represents a Rex OSC 7501 `program_status_changed` event.
 type ProgramStatusEvent struct {
 	BlockID   string
+	ID        string // empty: the program's own status; else one background task's
 	State     string // idle | working | done | blocked | error | clear
 	Kind      string // permission | question | auth
 	App       string
@@ -386,6 +387,7 @@ func ParseProgramStatusEvent(line []byte) (*ProgramStatusEvent, bool) {
 				BlockID string `json:"block_id"`
 				Name    string `json:"name"`
 				Payload struct {
+					ID     string `json:"id"`
 					Record struct {
 						State     string `json:"state"`
 						Kind      string `json:"kind"`
@@ -414,6 +416,7 @@ func ParseProgramStatusEvent(line []byte) (*ProgramStatusEvent, bool) {
 	}
 	return &ProgramStatusEvent{
 		BlockID:   ev.Payload.BlockID,
+		ID:        ev.Payload.Payload.ID,
 		State:     rec.State,
 		Kind:      rec.Kind,
 		App:       rec.App,

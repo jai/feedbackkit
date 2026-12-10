@@ -1562,7 +1562,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 
 	tryDrainMain := func() {
 		mu.Lock()
-		ready := coordState == "idle" || coordState == "done" || coordState == "clear"
+		ready := readyForInbox(coordState)
 		mu.Unlock()
 		if !ready {
 			return
@@ -1583,7 +1583,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			return
 		}
 		mu.Lock()
-		ready := orchState == "idle" || orchState == "done" || orchState == "clear"
+		ready := readyForInbox(orchState)
 		mu.Unlock()
 		if !ready {
 			return
@@ -1618,11 +1618,15 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			for sctx.Err() == nil {
 				err := rc.StreamProgramStatus(sctx, c.SessionID, func(ev rex.ProgramStatusEvent) {
 					if ev.BlockID == c.BlockID {
+						next, ok := agentStateOf(ev)
+						if !ok {
+							return
+						}
 						mu.Lock()
-						coordState = ev.State
+						coordState = next
 						mu.Unlock()
-						log.Printf("coordinator status: state=%s kind=%s", ev.State, ev.Kind)
-						if ev.State == "idle" || ev.State == "done" || ev.State == "clear" {
+						log.Printf("coordinator status: state=%s kind=%s", next, ev.Kind)
+						if readyForInbox(next) {
 							tryDrainMain()
 						}
 						return
@@ -1632,11 +1636,15 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 					mu.Unlock()
 					cur := getCfg()
 					if cur.OrchestratorEnabled && orchBlk != "" && ev.BlockID == orchBlk {
+						next, ok := agentStateOf(ev)
+						if !ok {
+							return
+						}
 						mu.Lock()
-						orchState = ev.State
+						orchState = next
 						mu.Unlock()
-						log.Printf("orchestrator status: state=%s kind=%s", ev.State, ev.Kind)
-						if ev.State == "idle" || ev.State == "done" || ev.State == "clear" {
+						log.Printf("orchestrator status: state=%s kind=%s", next, ev.Kind)
+						if readyForInbox(next) {
 							tryDrainOrch()
 						}
 						return

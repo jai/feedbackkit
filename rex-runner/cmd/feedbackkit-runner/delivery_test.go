@@ -45,7 +45,7 @@ func (d *deliveryRex) client() *rex.Client {
 		case strings.HasPrefix(joined, "block call") && strings.HasSuffix(joined, " program_status"):
 			recs := make([]string, 0, len(d.status))
 			for _, r := range d.status {
-				recs = append(recs, fmt.Sprintf(`{"state":%q,"updated_at":%q}`, r.State, r.UpdatedAt.Format(time.RFC3339Nano)))
+				recs = append(recs, fmt.Sprintf(`{"id":%q,"state":%q,"msg":%q,"updated_at":%q}`, r.ID, r.State, r.Msg, r.UpdatedAt.Format(time.RFC3339Nano)))
 			}
 			return []byte(`{"records":[` + strings.Join(recs, ",") + `]}`), nil
 		case args[0] == "send":
@@ -309,5 +309,97 @@ func TestDrainRetypesABatchThatNeverReachedEnter(t *testing.T) {
 	}
 	if pendingCount(t, q) != 0 {
 		t.Fatal("event still queued")
+	}
+}
+
+// Every pairing of the agent's own status with a background task's, against what delivery may do with it.
+func TestOnlyTheAgentsOwnTurnHoldsTheInbox(t *testing.T) {
+	sent := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	own := []struct {
+		state, msg  string
+		busy, taken bool
+	}{
+		{"idle", "", false, false},
+		{"clear", "", false, false},
+		{"error", "no such model", false, false},
+		{"done", "", false, true},
+		{"working", "", true, true},
+		{"working", "Running tests", true, true},
+		{"working", "Checking why 1 shell still running", true, true},
+		{"working", "1 shell still running for the build", true, true},
+		{"working", "1 shell still running", false, false},
+		{"working", "12 shells still running", false, false},
+		{"blocked", "1 shell still running", true, true},
+	}
+	for _, o := range own {
+		for _, task := range []string{"", "idle", "working", "done", "error", "blocked"} {
+			records := []rex.ProgramStatusRecord{{State: o.state, Msg: o.msg, UpdatedAt: sent.Add(time.Second)}}
+			if task != "" {
+				records = append([]rex.ProgramStatusRecord{{ID: "b1", State: task, Title: "Wait", UpdatedAt: sent.Add(time.Second)}}, records...)
+			}
+			if got, want := busy(records), o.busy || task == "blocked"; got != want {
+				t.Errorf("busy(%s %q, task %q) = %v, want %v", o.state, o.msg, task, got, want)
+			}
+			if got := takenSince(records, sent); got != o.taken {
+				t.Errorf("takenSince(%s %q, task %q) = %v, want %v", o.state, o.msg, task, got, o.taken)
+			}
+			if takenSince(records, sent.Add(time.Second)) {
+				t.Errorf("a status from before the send counts as the batch's turn (%s %q)", o.state, o.msg)
+			}
+		}
+		state, ok := agentStateOf(rex.ProgramStatusEvent{State: o.state, Msg: o.msg})
+		if !ok || (o.state != "error" && readyForInbox(state) == o.busy) {
+			t.Errorf("the stream and the tab disagree on %s %q: %q", o.state, o.msg, state)
+		}
+		if _, ok := agentStateOf(rex.ProgramStatusEvent{ID: "b1", State: o.state, Msg: o.msg}); ok {
+			t.Errorf("a background task's %s counts as the agent's", o.state)
+		}
+	}
+	// An agent that names every record: they are all its own.
+	if named := []rex.ProgramStatusRecord{{ID: "main", State: "working", UpdatedAt: sent.Add(time.Second)}}; !busy(named) || !takenSince(named, sent) {
+		t.Error("a working agent with only named records reads as resting")
+	}
+}
+
+// A resting agent whose timer shell runs on gets its events, and they are acked on the turn they start.
+func TestDrainDeliversWhileOnlyAShellRuns(t *testing.T) {
+	for name, resting := range map[string]rex.ProgramStatusRecord{
+		"shell in the agent's status": {State: "working", Msg: "1 shell still running"},
+		"turn done":                   {State: "done"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, q, now := deliveryTestSetup(t)
+			resting.UpdatedAt = now.Add(-time.Minute)
+			shell := rex.ProgramStatusRecord{ID: "b1", State: "working", Title: "Wait 25 minutes", UpdatedAt: now.Add(-time.Minute)}
+			fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n", status: []rex.ProgramStatusRecord{resting, shell}}
+			fake.onSend = func() {
+				fake.status = []rex.ProgramStatusRecord{{State: "working", Msg: "Reading", UpdatedAt: now.Add(time.Second)}, shell}
+			}
+			if n, err := drainInbox(context.Background(), cfg, fake.client()); err != nil || n != 1 {
+				t.Fatalf("n=%d err=%v, want 1 acked", n, err)
+			}
+			if len(fake.sends) != 1 || pendingCount(t, q) != 0 {
+				t.Fatalf("sends=%q pending=%d", fake.sends, pendingCount(t, q))
+			}
+		})
+	}
+}
+
+// A shell that ends after the send changes the resting status without a turn: the batch must stay queued.
+func TestAShellEndingDoesNotAckABatch(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n",
+		status: []rex.ProgramStatusRecord{{State: "working", Msg: "2 shells still running", UpdatedAt: now.Add(-time.Minute)}}}
+	fake.onSend = func() {
+		fake.status = []rex.ProgramStatusRecord{
+			{State: "working", Msg: "1 shell still running", UpdatedAt: now.Add(time.Second)},
+			{ID: "b1", State: "done", UpdatedAt: now.Add(time.Second)},
+		}
+	}
+	if n, err := drainInbox(context.Background(), cfg, fake.client()); err != nil || n != 0 {
+		t.Fatalf("n=%d err=%v, want 0 acked", n, err)
+	}
+	if pendingCount(t, q) != 1 || getPending(q) == nil {
+		t.Fatal("the batch was dropped without a turn")
 	}
 }
