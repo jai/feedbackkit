@@ -37,9 +37,13 @@ export type ChangelogMediaKind = "image" | "video" | "contact_sheet";
 export const MAX_CHANGELOG_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_CHANGELOG_VIDEO_BYTES = 50 * 1024 * 1024;
 export const MEDIA_SIG_TTL_SEC = 6 * 3600;
+const MEDIA_SIG_BUCKET_SEC = 3600;
 const UNRELEASED_SORT_KEY = 9_999_999_999_999;
 const DEFAULT_PAGE_LIMIT = 40;
 const MAX_PAGE_LIMIT = 100;
+/** Bound parameters per `IN (...)` lookup, under D1's 100-per-statement limit. */
+const MEDIA_LOOKUP_CHUNK = 90;
+const FOCUS_ID_RE = /^[\w-]{1,80}$/;
 
 const APP_SLUG_RE = /^[a-z][a-z0-9-]{0,39}$/;
 const REPO_SLUG_RE = /^[\w.-]+\/[\w.-]+$/;
@@ -471,7 +475,11 @@ export function mediaSigningSecret(env: FeatureKitEnv): string {
   return env.ACP_SECRET || env.RUNNER_TOKEN;
 }
 
-/** Signs a scoped media path with a 6h WebCrypto HMAC-SHA256 signature (`?exp=<unix>&sig=<b64url>`). */
+/**
+ * Signs a scoped media path with a WebCrypto HMAC-SHA256 signature (`?exp=<unix>&sig=<b64url>`) valid for 6-7h. The
+ * expiry is rounded up to the next whole hour so a media URL stays the same for an hour and browsers reuse their
+ * cached copy across page loads.
+ */
 export async function signMediaUrl(
   path: string,
   resourceKey: string,
@@ -479,7 +487,7 @@ export async function signMediaUrl(
   nowMs: number,
   ttlSec = MEDIA_SIG_TTL_SEC,
 ): Promise<string> {
-  const exp = Math.floor(nowMs / 1000) + ttlSec;
+  const exp = Math.ceil((Math.floor(nowMs / 1000) + ttlSec) / MEDIA_SIG_BUCKET_SEC) * MEDIA_SIG_BUCKET_SEC;
   const key = await importHmacKey(secret);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${resourceKey}:${exp}`));
   return `${path}?exp=${exp}&sig=${toBase64Url(new Uint8Array(sig))}`;
@@ -1384,6 +1392,8 @@ interface ChangelogEntryRow {
   chat_created_at?: number | null;
   chat_area?: string | null;
   agent?: string | null;
+  /** `chats.agent.shipped` only, as JSON text: the agent JSON also holds the whole transcript. */
+  shipped_json?: string | null;
 }
 
 interface ChatImageRow {
@@ -1421,6 +1431,54 @@ function parseStoredAgent(raw: string | null | undefined): AgentSide | null {
   }
 }
 
+function parseStoredShipped(raw: string | null | undefined): Shipped | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    return parseShipped(JSON.parse(raw)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+interface MediaCountRow {
+  chat: string;
+  n: number;
+}
+
+/** Loads full media rows for just these chats, in chunks that stay under D1's bound-parameter limit. */
+async function loadMediaForChats(
+  env: FeatureKitEnv,
+  chatIds: string[],
+): Promise<{ chatImgs: ChatImageRow[]; clMedia: ChangelogMediaRow[] }> {
+  const chatImgs: ChatImageRow[] = [];
+  const clMedia: ChangelogMediaRow[] = [];
+  for (let i = 0; i < chatIds.length; i += MEDIA_LOOKUP_CHUNK) {
+    const ids = chatIds.slice(i, i + MEDIA_LOOKUP_CHUNK);
+    const marks = ids.map(() => "?").join(",");
+    const [imgRes, clRes] = await Promise.all([
+      env.DB.prepare(
+        "SELECT m.chat AS chat, i.message AS message, i.idx AS idx, i.media_type AS media_type, i.size AS size, i.duration_ms AS duration_ms" +
+          " FROM images i JOIN messages m ON m.id = i.message" +
+          ` WHERE m.chat IN (${marks}) AND (m.status IS NULL OR m.status != 'removed')` +
+          " ORDER BY m.at ASC, i.idx ASC",
+      )
+        .bind(...ids)
+        .all<ChatImageRow>(),
+      env.DB.prepare(
+        "SELECT id, chat_id, side, kind, media_type, size, width, height, duration_ms, caption, idx, created_at" +
+          ` FROM changelog_media WHERE chat_id IN (${marks}) ORDER BY idx ASC, created_at ASC`,
+      )
+        .bind(...ids)
+        .all<ChangelogMediaRow>(),
+    ]);
+    chatImgs.push(...(imgRes.results ?? []));
+    clMedia.push(...(clRes.results ?? []));
+  }
+  return { chatImgs, clMedia };
+}
+
 /** Serves cursor-paginated changelog entries, sticky release rail counts, facets, and 6h pre-signed media URLs. */
 export async function changelogJsonResponse(
   request: Request,
@@ -1441,6 +1499,9 @@ export async function changelogJsonResponse(
   const includeOps = url.searchParams.get("include_ops") === "1" || url.searchParams.get("include_ops") === "true";
   const searchQuery = (url.searchParams.get("q") ?? "").trim().toLowerCase();
   const cursor = decodeChangelogCursor(url.searchParams.get("cursor"));
+  // `focus`: a linked entry (`/changelog#<chat>`) the page wants on first load, wherever it falls in the list.
+  const rawFocus = url.searchParams.get("focus");
+  const focusId = rawFocus && FOCUS_ID_RE.test(rawFocus) ? rawFocus : null;
   const rawLimit = Number(url.searchParams.get("limit") ?? DEFAULT_PAGE_LIMIT);
   const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_PAGE_LIMIT) : DEFAULT_PAGE_LIMIT;
 
@@ -1462,44 +1523,34 @@ export async function changelogJsonResponse(
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
-  const [entryRes, chatImgRes, clMediaRes] = await Promise.all([
+  // Only counts for every entry (facets, the media filter, card layout); full media rows are loaded below for the
+  // page alone. `shipped` is pulled out in SQL: the agent JSON also carries the whole transcript.
+  const [entryRes, chatImgCountRes, clMediaCountRes] = await Promise.all([
     env.DB.prepare(
-      "SELECT ce.*, c.created_at AS chat_created_at, c.area AS chat_area, c.agent AS agent" +
+      "SELECT ce.*, c.created_at AS chat_created_at, c.area AS chat_area," +
+        " CASE WHEN json_valid(c.agent) THEN json_extract(c.agent, '$.shipped') END AS shipped_json" +
         ` FROM changelog_entries ce JOIN chats c ON c.id = ce.chat_id ${whereSql}` +
         ` ORDER BY COALESCE(ce.release_published_at, ${UNRELEASED_SORT_KEY}) DESC, ce.shipped_at DESC, ce.chat_id DESC`,
     )
       .bind(...binds)
       .all<ChangelogEntryRow>(),
     env.DB.prepare(
-      "SELECT m.chat AS chat, i.message AS message, i.idx AS idx, i.media_type AS media_type, i.size AS size, i.duration_ms AS duration_ms" +
+      "SELECT m.chat AS chat, COUNT(*) AS n" +
         " FROM images i JOIN messages m ON m.id = i.message" +
         " JOIN changelog_entries ce ON ce.chat_id = m.chat" +
         " WHERE (m.status IS NULL OR m.status != 'removed')" +
-        " ORDER BY m.at ASC, i.idx ASC",
-    ).all<ChatImageRow>(),
-    env.DB.prepare(
-      "SELECT id, chat_id, side, kind, media_type, size, width, height, duration_ms, caption, idx, created_at" +
-        " FROM changelog_media ORDER BY idx ASC, created_at ASC",
-    ).all<ChangelogMediaRow>(),
+        " GROUP BY m.chat",
+    ).all<MediaCountRow>(),
+    env.DB.prepare("SELECT chat_id AS chat, COUNT(*) AS n FROM changelog_media GROUP BY chat_id").all<MediaCountRow>(),
   ]);
 
-  const chatImgsByChat = new Map<string, ChatImageRow[]>();
-  for (const row of chatImgRes.results ?? []) {
-    const list = chatImgsByChat.get(row.chat);
-    if (list) {
-      list.push(row);
-    } else {
-      chatImgsByChat.set(row.chat, [row]);
-    }
+  const chatImgCount = new Map<string, number>();
+  for (const row of chatImgCountRes.results ?? []) {
+    chatImgCount.set(row.chat, Number(row.n));
   }
-  const clMediaByChat = new Map<string, ChangelogMediaRow[]>();
-  for (const row of clMediaRes.results ?? []) {
-    const list = clMediaByChat.get(row.chat_id);
-    if (list) {
-      list.push(row);
-    } else {
-      clMediaByChat.set(row.chat_id, [row]);
-    }
+  const clMediaCount = new Map<string, number>();
+  for (const row of clMediaCountRes.results ?? []) {
+    clMediaCount.set(row.chat, Number(row.n));
   }
 
   // Filter rows and compute facet + sticky release rail counts.
@@ -1523,13 +1574,12 @@ export async function changelogJsonResponse(
     if (echoApps.has(row.app) && appFilter !== row.app) {
       continue;
     }
-    const agent = parseStoredAgent(row.agent);
-    const shipped = agent?.shipped ? (parseShipped(agent.shipped) ?? null) : null;
+    const shipped = parseStoredShipped(row.shipped_json);
     const commits = shipped?.commits ?? [];
     const prs = shipped?.prs ?? [];
     const effectiveArea = normalizeArea(row.area) ?? normalizeArea(row.chat_area);
-    const beforeCount = chatImgsByChat.get(row.chat_id)?.length ?? 0;
-    const extraCount = clMediaByChat.get(row.chat_id)?.length ?? 0;
+    const beforeCount = chatImgCount.get(row.chat_id) ?? 0;
+    const extraCount = clMediaCount.get(row.chat_id) ?? 0;
     const hasMedia = beforeCount + extraCount > 0;
 
     // Facets before narrowing by track/category/area/media/q so filter pills stay discoverable.
@@ -1630,83 +1680,113 @@ export async function changelogJsonResponse(
       ? encodeChangelogCursor({ p: last.sortPublished, s: last.row.shipped_at, id: last.row.chat_id })
       : null;
 
+  // The linked entry, when it matches the filters but is not on this page.
+  const focusItem =
+    focusId && !pageSlice.some((item) => item.row.chat_id === focusId)
+      ? (matched.find((item) => item.row.chat_id === focusId) ?? null)
+      : null;
+
+  const mediaChats = pageSlice.map((item) => item.row.chat_id);
+  if (focusItem) {
+    mediaChats.push(focusItem.row.chat_id);
+  }
+  const { chatImgs: pageChatImgs, clMedia: pageClMedia } = await loadMediaForChats(env, mediaChats);
+  const chatImgsByChat = new Map<string, ChatImageRow[]>();
+  for (const row of pageChatImgs) {
+    const list = chatImgsByChat.get(row.chat);
+    if (list) {
+      list.push(row);
+    } else {
+      chatImgsByChat.set(row.chat, [row]);
+    }
+  }
+  const clMediaByChat = new Map<string, ChangelogMediaRow[]>();
+  for (const row of pageClMedia) {
+    const list = clMediaByChat.get(row.chat_id);
+    if (list) {
+      list.push(row);
+    } else {
+      clMediaByChat.set(row.chat_id, [row]);
+    }
+  }
+
   const secret = mediaSigningSecret(env);
-  const entries: ChangelogEntryDto[] = await Promise.all(
-    pageSlice.map(async (item) => {
-      const { row } = item;
-      const chatImgs = chatImgsByChat.get(row.chat_id) ?? [];
-      const extraMedia = clMediaByChat.get(row.chat_id) ?? [];
+  const toDto = async (item: PreparedRow): Promise<ChangelogEntryDto> => {
+    const { row } = item;
+    const chatImgs = chatImgsByChat.get(row.chat_id) ?? [];
+    const extraMedia = clMediaByChat.get(row.chat_id) ?? [];
 
-      const beforeFromChat: ChangelogMediaItem[] = await Promise.all(
-        chatImgs.map(async (img) => ({
-          id: `${img.message}-${img.idx}`,
-          side: "before" as const,
-          kind: isVideo(img.media_type) ? ("video" as const) : ("image" as const),
-          media_type: img.media_type,
-          size: img.size,
-          width: null,
-          height: null,
-          duration_ms: img.duration_ms,
-          caption: null,
-          url: await signMediaUrl(
-            `/changelog/media/chat/${encodeURIComponent(row.chat_id)}/${encodeURIComponent(img.message)}/${img.idx}`,
-            `chat:${row.chat_id}:${img.message}:${img.idx}`,
-            secret,
-            nowMs,
-          ),
-        })),
-      );
+    const beforeFromChat: ChangelogMediaItem[] = await Promise.all(
+      chatImgs.map(async (img) => ({
+        id: `${img.message}-${img.idx}`,
+        side: "before" as const,
+        kind: isVideo(img.media_type) ? ("video" as const) : ("image" as const),
+        media_type: img.media_type,
+        size: img.size,
+        width: null,
+        height: null,
+        duration_ms: img.duration_ms,
+        caption: null,
+        url: await signMediaUrl(
+          `/changelog/media/chat/${encodeURIComponent(row.chat_id)}/${encodeURIComponent(img.message)}/${img.idx}`,
+          `chat:${row.chat_id}:${img.message}:${img.idx}`,
+          secret,
+          nowMs,
+        ),
+      })),
+    );
 
-      const signedExtra = await Promise.all(
-        extraMedia.map(async (m) => ({
-          id: m.id,
-          side: m.side,
-          kind: m.kind,
-          media_type: m.media_type,
-          size: m.size,
-          width: m.width,
-          height: m.height,
-          duration_ms: m.duration_ms,
-          caption: m.caption,
-          url: await signMediaUrl(`/changelog/media/after/${encodeURIComponent(m.id)}`, `after:${m.id}`, secret, nowMs),
-        })),
-      );
+    const signedExtra = await Promise.all(
+      extraMedia.map(async (m) => ({
+        id: m.id,
+        side: m.side,
+        kind: m.kind,
+        media_type: m.media_type,
+        size: m.size,
+        width: m.width,
+        height: m.height,
+        duration_ms: m.duration_ms,
+        caption: m.caption,
+        url: await signMediaUrl(`/changelog/media/after/${encodeURIComponent(m.id)}`, `after:${m.id}`, secret, nowMs),
+      })),
+    );
 
-      const beforeMedia = [...beforeFromChat, ...signedExtra.filter((m) => m.side === "before")];
-      const afterMedia = signedExtra.filter((m) => m.side === "after");
+    const beforeMedia = [...beforeFromChat, ...signedExtra.filter((m) => m.side === "before")];
+    const afterMedia = signedExtra.filter((m) => m.side === "after");
 
-      return {
-        chat_id: row.chat_id,
-        app: row.app,
-        repo: apps[row.app]?.repo ?? null,
-        headline: row.headline,
-        summary: row.summary,
-        category: row.category,
-        area: item.effectiveArea,
-        release_tag: row.release_tag,
-        release_name: row.release_name,
-        release_url: row.release_url,
-        release_published_at: row.release_published_at,
-        track: row.track,
-        verified_sha: row.verified_sha,
-        platform: row.platform,
-        grade: row.grade,
-        hidden: row.hidden === 1,
-        shipped_at: row.shipped_at,
-        opened_at: row.opened_at ?? (row.chat_created_at ? Number(row.chat_created_at) : null),
-        merged_at: row.merged_at ?? row.shipped_at,
-        released_at: row.release_tag ? (row.released_at ?? row.release_published_at) : null,
-        builder_agent: row.builder_agent,
-        builder_model: row.builder_model,
-        updated_at: row.updated_at,
-        commits: item.commits,
-        prs: item.prs,
-        before_media: beforeMedia,
-        after_media: afterMedia,
-        has_media: beforeMedia.length > 0 || afterMedia.length > 0,
-      };
-    }),
-  );
+    return {
+      chat_id: row.chat_id,
+      app: row.app,
+      repo: apps[row.app]?.repo ?? null,
+      headline: row.headline,
+      summary: row.summary,
+      category: row.category,
+      area: item.effectiveArea,
+      release_tag: row.release_tag,
+      release_name: row.release_name,
+      release_url: row.release_url,
+      release_published_at: row.release_published_at,
+      track: row.track,
+      verified_sha: row.verified_sha,
+      platform: row.platform,
+      grade: row.grade,
+      hidden: row.hidden === 1,
+      shipped_at: row.shipped_at,
+      opened_at: row.opened_at ?? (row.chat_created_at ? Number(row.chat_created_at) : null),
+      merged_at: row.merged_at ?? row.shipped_at,
+      released_at: row.release_tag ? (row.released_at ?? row.release_published_at) : null,
+      builder_agent: row.builder_agent,
+      builder_model: row.builder_model,
+      updated_at: row.updated_at,
+      commits: item.commits,
+      prs: item.prs,
+      before_media: beforeMedia,
+      after_media: afterMedia,
+      has_media: beforeMedia.length > 0 || afterMedia.length > 0,
+    };
+  };
+  const entries: ChangelogEntryDto[] = await Promise.all(pageSlice.map(toDto));
+  const focusEntry = focusItem ? await toDto(focusItem) : null;
 
   const metricsInputs: MetricsSourceItem[] = matched.map(({ row, effectiveArea, commits }) => ({
     chat_id: row.chat_id,
@@ -1777,6 +1857,7 @@ export async function changelogJsonResponse(
       releases,
       entries,
       next_cursor: nextCursor,
+      focus_entry: focusEntry,
     },
     { headers: { "Cache-Control": "no-store" } },
   );
@@ -1971,6 +2052,8 @@ const CHANGELOG_HTML = `<!doctype html>
     padding: 1rem 1.15rem;
   }
   .auth-box.open { display: block; }
+  .auth-box a { color: var(--accent); font-weight: 600; }
+  .more-media { grid-column: 1 / -1; justify-self: start; }
   .auth-row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
   .auth-row input {
     flex: 1 1 14rem;
@@ -2233,6 +2316,7 @@ const CHANGELOG_HTML = `<!doctype html>
   .media-tile img {
     display: block;
     width: 100%;
+    height: auto;
     max-height: 22rem;
     object-fit: contain;
     background: var(--surface-2);
@@ -2356,7 +2440,7 @@ const CHANGELOG_HTML = `<!doctype html>
   }
 </style>
 </head>
-<body>
+<body data-signin-url="__SIGNIN_URL__">
 <div class="shell">
   <header>
     <div>
@@ -2386,7 +2470,7 @@ const CHANGELOG_HTML = `<!doctype html>
 
   <section class="auth-box" id="authBox" aria-label="Unlock changelog">
     <strong>Sign in required for changelog data</strong>
-    <p class="subtitle">Behind Cloudflare Access this unlocks automatically. Outside Access, enter your runner or admin token once (kept only in this browser).</p>
+    <p class="subtitle"><a id="signinLink" href="#" style="display:none">Sign in to view the changelog</a> <span id="signinText">Open this page through your sign-in link, or enter a runner or admin token once (kept only in this browser).</span></p>
     <div class="auth-row">
       <input type="password" id="tokenInput" placeholder="Runner or Admin token…"/>
       <button class="btn" id="unlockBtn" type="button">Unlock</button>
@@ -2458,6 +2542,11 @@ let LIGHTBOX_ITEMS = [];
 let LIGHTBOX_INDEX = 0;
 let ACTIVE_OBSERVER = null;
 let SEARCH_TIMER = null;
+// The entry a link points at (#<chat>), sent back by the server even when it is not on the first page.
+let FOCUS_ENTRY = null;
+// Media tiles a card shows before "+N more"; the rest load only when asked for.
+const MEDIA_INLINE = 3;
+const SIGNIN_URL = (document.body && document.body.dataset && document.body.dataset.signinUrl) || "";
 
 function getToken() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } }
 function authHeaders() { const t = getToken(); return t ? { Authorization: "Bearer " + t } : {}; }
@@ -2527,6 +2616,43 @@ function syncQueryUrl() {
   setOrDel("q", STATE.q);
   window.history.replaceState(null, "", url.toString());
 }
+function focusId() {
+  let raw = "";
+  try { raw = decodeURIComponent(window.location.hash.replace(/^#/, "")); } catch { return ""; }
+  return /^[\\w-]{1,80}$/.test(raw) && !raw.startsWith("rel-") ? raw : "";
+}
+function signInHref() {
+  if (!SIGNIN_URL) return "";
+  try {
+    const target = new URL(SIGNIN_URL);
+    if ((target.protocol !== "https:" && target.protocol !== "http:") || target.origin === window.location.origin) return "";
+    return target.origin + "/changelog" + window.location.search + window.location.hash;
+  } catch { return ""; }
+}
+function showSignIn() {
+  const badge = document.getElementById("summaryBadge");
+  badge.textContent = "Sign in required";
+  badge.className = "pill warn";
+  document.getElementById("countStatus").textContent = "Not signed in";
+  document.getElementById("loadMoreWrap").style.display = "none";
+  document.getElementById("timelineRoot").innerHTML = "";
+  const link = document.getElementById("signinLink");
+  const href = signInHref();
+  if (href) {
+    link.href = href;
+    link.style.display = "";
+    document.getElementById("signinText").textContent = "Or enter a runner or admin token once (kept only in this browser).";
+  } else {
+    link.style.display = "none";
+  }
+  document.getElementById("authBox").classList.add("open");
+}
+function showLoadError(message) {
+  const badge = document.getElementById("summaryBadge");
+  badge.textContent = "Couldn't load";
+  badge.className = "pill err";
+  document.getElementById("countStatus").textContent = "Error: " + message;
+}
 function buildApiUrl(cursor) {
   const qs = new URLSearchParams();
   if (STATE.app && STATE.app !== "all") qs.set("app", STATE.app);
@@ -2537,6 +2663,7 @@ function buildApiUrl(cursor) {
   if (STATE.includeOps) qs.set("include_ops", "1");
   if (STATE.q) qs.set("q", STATE.q);
   if (cursor) qs.set("cursor", cursor);
+  else if (focusId()) qs.set("focus", focusId());
   qs.set("limit", "40");
   return "/changelog.json?" + qs.toString();
 }
@@ -2629,16 +2756,25 @@ function renderMediaItem(m, groupIdx, itemIdx) {
   const cap = m.caption || (isSheet ? "10fps contact sheet" : (m.kind === "video" ? "Screen recording" : ""));
   if (m.kind === "video") {
     return '<div class="' + tileCls + '">' +
-      '<video controls playsinline preload="metadata" src="' + esc(m.url) + '"></video>' +
+      '<video controls playsinline preload="none" src="' + esc(m.url) + '"></video>' +
       '<div class="media-cap"><span>' + esc(cap || "Video") + '</span>' +
       (badge ? '<span class="pill muted">' + esc(badge) + '</span>' : '') + '</div></div>';
   }
   return '<div class="' + tileCls + '">' +
     '<button class="media-btn" type="button" data-lb-group="' + groupIdx + '" data-lb-idx="' + itemIdx + '">' +
-    '<img loading="lazy" src="' + esc(m.url) + '" alt="' + esc(cap || "Screenshot") + '"/>' +
+    '<img loading="lazy" decoding="async"' + (m.width && m.height ? ' width="' + Number(m.width) + '" height="' + Number(m.height) + '"' : '') +
+    ' src="' + esc(m.url) + '" alt="' + esc(cap || "Screenshot") + '"/>' +
     '</button>' +
     ((cap || badge) ? '<div class="media-cap"><span>' + esc(cap) + '</span>' + (badge ? '<span class="pill muted">' + esc(badge) + '</span>' : '') + '</div>' : '') +
     '</div>';
+}
+// The first MEDIA_INLINE tiles, then the rest in a <template> (inert: nothing in it loads) behind a "+N more" button.
+function renderMediaStrip(tiles) {
+  if (tiles.length <= MEDIA_INLINE) return tiles.join("");
+  const rest = tiles.slice(MEDIA_INLINE);
+  return tiles.slice(0, MEDIA_INLINE).join("") +
+    '<button class="btn more-media" type="button" data-more-media>+' + rest.length + ' more</button>' +
+    '<template>' + rest.join("") + '</template>';
 }
 function renderFooterLinks(entry) {
   const chips = [];
@@ -2654,6 +2790,69 @@ function renderFooterLinks(entry) {
   }
   chips.push('<button class="chip-link" type="button" data-copy-anchor="' + esc(entry.chat_id) + '">#' + esc(entry.chat_id.slice(0, 10)) + '</button>');
   return chips.join("");
+}
+function renderVisualCard(e) {
+  const [catCls, catLabel] = categoryStyle(e.category);
+  const lbGroupIdx = window.__LB_GROUPS.length;
+  const lbImgs = [];
+  const beforeItems = (e.before_media || []).map((m) => {
+    const idx = m.kind !== "video" ? lbImgs.push({ url: m.url, caption: "Before · " + (m.caption || e.headline) }) - 1 : -1;
+    return renderMediaItem(m, lbGroupIdx, idx);
+  });
+  const afterItems = (e.after_media || []).map((m) => {
+    const idx = m.kind !== "video" ? lbImgs.push({ url: m.url, caption: "After · " + (m.caption || e.headline) }) - 1 : -1;
+    return renderMediaItem(m, lbGroupIdx, idx);
+  });
+  window.__LB_GROUPS.push(lbImgs);
+
+  const hasBefore = (e.before_media || []).length > 0;
+  const hasAfter = (e.after_media || []).length > 0;
+  const builderLbl = fmtBuilder(e.builder_agent, e.builder_model);
+  let html = '<article class="entry-card" id="' + esc(e.chat_id) + '">';
+  html += '<div class="entry-top">' +
+    '<span class="pill muted">' + esc(formatAppName(e.app)) + '</span>' +
+    '<span class="pill ' + catCls + '">' + esc(catLabel) + '</span>' +
+    (e.area ? '<span class="pill purple">' + esc(e.area) + '</span>' : '') +
+    (e.grade === "verified" ? '<span class="pill live">Verified</span>' : e.grade === "partial" ? '<span class="pill warn">Partial</span>' : '') +
+    (e.platform ? '<span class="pill muted">' + esc(e.platform) + '</span>' : '') +
+    (builderLbl ? '<span class="pill muted" title="Built by ' + esc(builderLbl) + '">Built by ' + esc(builderLbl) + '</span>' : '') +
+    '<span class="entry-date">' + esc(fmtDate(e.shipped_at)) + '</span></div>';
+  html += '<h3 class="entry-headline">' + esc(e.headline) + '</h3>';
+  if (e.summary) html += '<p class="entry-summary">' + esc(e.summary) + '</p>';
+  html += '<div class="compare-grid' + (hasBefore && hasAfter ? '' : ' single') + '">';
+  if (hasBefore) {
+    html += '<div class="compare-pane"><div class="pane-eyebrow before">● Reported / Before</div><div class="media-strip">' + renderMediaStrip(beforeItems) + '</div></div>';
+  }
+  if (hasAfter) {
+    html += '<div class="compare-pane"><div class="pane-eyebrow after">● Verified / After</div><div class="media-strip">' + renderMediaStrip(afterItems) + '</div></div>';
+  }
+  html += '</div>';
+  html += '<div class="entry-foot">' + renderFooterLinks(e) + '</div>';
+  html += '</article>';
+  return html;
+}
+function renderCompactRow(e) {
+  const [catCls, catLabel] = categoryStyle(e.category);
+  const builderLbl = fmtBuilder(e.builder_agent, e.builder_model);
+  return '<div class="compact-row" id="' + esc(e.chat_id) + '">' +
+    '<span class="pill muted">' + esc(formatAppName(e.app)) + '</span>' +
+    '<span class="pill ' + catCls + '">' + esc(catLabel) + '</span>' +
+    (e.area ? '<span class="pill purple">' + esc(e.area) + '</span>' : '') +
+    '<span class="compact-headline">' + esc(e.headline) + '</span>' +
+    (e.summary ? '<span class="compact-summary">' + esc(e.summary) + '</span>' : '') +
+    (builderLbl ? '<span class="pill muted" title="Built by ' + esc(builderLbl) + '">' + esc(builderLbl) + '</span>' : '') +
+    '<span class="compact-links">' + renderFooterLinks(e) + '</span>' +
+    '</div>';
+}
+// The linked entry on top when it is not among the loaded entries, so a #<chat> link shows it on first load.
+function renderFocusSection() {
+  if (!FOCUS_ENTRY || ENTRIES.some((e) => e.chat_id === FOCUS_ENTRY.chat_id)) return "";
+  const e = FOCUS_ENTRY;
+  return '<section class="release-section focus-section" id="linked-entry">' +
+    '<div class="release-head"><h2><span class="pill accent">Linked entry</span>' +
+    '<span>' + esc(e.release_tag ? (formatAppName(e.app) + " · " + e.release_tag) : "Unreleased / On main") + '</span></h2></div>' +
+    (e.has_media ? renderVisualCard(e) : '<div class="compact-list">' + renderCompactRow(e) + '</div>') +
+    '</section>';
 }
 function renderTimeline() {
   const root = document.getElementById("timelineRoot");
@@ -2676,7 +2875,9 @@ function renderTimeline() {
   document.getElementById("countStatus").textContent = "Showing " + ENTRIES.length + " of " + total;
   document.getElementById("loadMoreWrap").style.display = NEXT_CURSOR ? "flex" : "none";
 
-  if (!ENTRIES.length) {
+  window.__LB_GROUPS = [];
+  const focusHtml = renderFocusSection();
+  if (!ENTRIES.length && !focusHtml) {
     root.innerHTML = '<div class="empty-box">No changelog entries match these filters.</div>';
     return;
   }
@@ -2705,8 +2906,7 @@ function renderTimeline() {
     else g.compact.push(e);
   }
 
-  window.__LB_GROUPS = [];
-  let html = "";
+  let html = focusHtml;
   for (const g of groups) {
     html += '<section class="release-section" id="' + esc(g.key) + '">';
     html += '<div class="release-head"><h2>' +
@@ -2718,67 +2918,27 @@ function renderTimeline() {
       (g.url ? '<a class="rel-link" href="' + esc(g.url) + '" target="_blank" rel="noopener noreferrer">GitHub Release ↗</a>' : '') +
       '</div></div>';
 
-    for (const e of g.visual) {
-      const [catCls, catLabel] = categoryStyle(e.category);
-      const lbGroupIdx = window.__LB_GROUPS.length;
-      const lbImgs = [];
-      const beforeItems = (e.before_media || []).map((m) => {
-        const idx = m.kind !== "video" ? lbImgs.push({ url: m.url, caption: "Before · " + (m.caption || e.headline) }) - 1 : -1;
-        return renderMediaItem(m, lbGroupIdx, idx);
-      }).join("");
-      const afterItems = (e.after_media || []).map((m) => {
-        const idx = m.kind !== "video" ? lbImgs.push({ url: m.url, caption: "After · " + (m.caption || e.headline) }) - 1 : -1;
-        return renderMediaItem(m, lbGroupIdx, idx);
-      }).join("");
-      window.__LB_GROUPS.push(lbImgs);
-
-      const hasBefore = (e.before_media || []).length > 0;
-      const hasAfter = (e.after_media || []).length > 0;
-      const builderLbl = fmtBuilder(e.builder_agent, e.builder_model);
-      html += '<article class="entry-card" id="' + esc(e.chat_id) + '">';
-      html += '<div class="entry-top">' +
-        '<span class="pill muted">' + esc(formatAppName(e.app)) + '</span>' +
-        '<span class="pill ' + catCls + '">' + esc(catLabel) + '</span>' +
-        (e.area ? '<span class="pill purple">' + esc(e.area) + '</span>' : '') +
-        (e.grade === "verified" ? '<span class="pill live">Verified</span>' : e.grade === "partial" ? '<span class="pill warn">Partial</span>' : '') +
-        (e.platform ? '<span class="pill muted">' + esc(e.platform) + '</span>' : '') +
-        (builderLbl ? '<span class="pill muted" title="Built by ' + esc(builderLbl) + '">Built by ' + esc(builderLbl) + '</span>' : '') +
-        '<span class="entry-date">' + esc(fmtDate(e.shipped_at)) + '</span></div>';
-      html += '<h3 class="entry-headline">' + esc(e.headline) + '</h3>';
-      if (e.summary) html += '<p class="entry-summary">' + esc(e.summary) + '</p>';
-      html += '<div class="compare-grid' + (hasBefore && hasAfter ? '' : ' single') + '">';
-      if (hasBefore) {
-        html += '<div class="compare-pane"><div class="pane-eyebrow before">● Reported / Before</div><div class="media-strip">' + beforeItems + '</div></div>';
-      }
-      if (hasAfter) {
-        html += '<div class="compare-pane"><div class="pane-eyebrow after">● Verified / After</div><div class="media-strip">' + afterItems + '</div></div>';
-      }
-      html += '</div>';
-      html += '<div class="entry-foot">' + renderFooterLinks(e) + '</div>';
-      html += '</article>';
-    }
-
+    for (const e of g.visual) html += renderVisualCard(e);
     if (g.compact.length > 0) {
-      html += '<div class="compact-list">';
-      for (const e of g.compact) {
-        const [catCls, catLabel] = categoryStyle(e.category);
-        const builderLbl = fmtBuilder(e.builder_agent, e.builder_model);
-        html += '<div class="compact-row" id="' + esc(e.chat_id) + '">' +
-          '<span class="pill muted">' + esc(formatAppName(e.app)) + '</span>' +
-          '<span class="pill ' + catCls + '">' + esc(catLabel) + '</span>' +
-          (e.area ? '<span class="pill purple">' + esc(e.area) + '</span>' : '') +
-          '<span class="compact-headline">' + esc(e.headline) + '</span>' +
-          (e.summary ? '<span class="compact-summary">' + esc(e.summary) + '</span>' : '') +
-          (builderLbl ? '<span class="pill muted" title="Built by ' + esc(builderLbl) + '">' + esc(builderLbl) + '</span>' : '') +
-          '<span class="compact-links">' + renderFooterLinks(e) + '</span>' +
-          '</div>';
-      }
-      html += '</div>';
+      html += '<div class="compact-list">' + g.compact.map(renderCompactRow).join("") + '</div>';
     }
     html += '</section>';
   }
   root.innerHTML = html;
 
+  root.querySelectorAll("button[data-more-media]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tpl = btn.nextElementSibling;
+      if (tpl && tpl.content) {
+        tpl.content.querySelectorAll("button[data-lb-group]").forEach((b) => {
+          b.addEventListener("click", () => openLightbox(Number(b.dataset.lbGroup), Number(b.dataset.lbIdx)));
+        });
+        btn.parentNode.insertBefore(tpl.content, tpl);
+        tpl.remove();
+      }
+      btn.remove();
+    });
+  });
   root.querySelectorAll("button[data-lb-group]").forEach((btn) => {
     btn.addEventListener("click", () => openLightbox(Number(btn.dataset.lbGroup), Number(btn.dataset.lbIdx)));
   });
@@ -2844,8 +3004,7 @@ async function load(append) {
   try {
     const res = await fetch(buildApiUrl(append ? NEXT_CURSOR : null), { headers: authHeaders(), cache: "no-store" });
     if (res.status === 401) {
-      document.getElementById("authBox").classList.add("open");
-      document.getElementById("countStatus").textContent = "Sign in or enter token to view changelog";
+      showSignIn();
       return;
     }
     if (!res.ok) throw new Error("HTTP " + res.status);
@@ -2854,13 +3013,19 @@ async function load(append) {
     PAYLOAD = data;
     ENTRIES = append ? ENTRIES.concat(data.entries || []) : (data.entries || []);
     NEXT_CURSOR = data.next_cursor || null;
+    if (!append) FOCUS_ENTRY = data.focus_entry || null;
     renderFilters();
     renderRail();
     renderTimeline();
   } catch (err) {
-    document.getElementById("countStatus").textContent = "Error: " + err.message;
+    showLoadError(err.message);
   }
 }
+window.addEventListener("hashchange", () => {
+  const id = focusId();
+  if (id && !document.getElementById(id)) load(false);
+  else highlightHashTarget();
+});
 
 document.getElementById("mediaOnlyBtn").addEventListener("click", () => {
   STATE.media = !STATE.media;
@@ -2930,9 +3095,27 @@ load(false);
 </html>
 `;
 
-/** Serves the public-safe self-contained `/changelog` HTML shell (zero embedded private chat data). */
-export function changelogHtmlResponse(): Response {
-  return new Response(CHANGELOG_HTML, {
+/** The sign-in origin the page links to on a 401, when it is an absolute http(s) URL; otherwise empty. */
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function changelogSigninUrl(raw: string | undefined): string {
+  try {
+    const url = new URL((raw ?? "").trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Serves the public-safe self-contained `/changelog` HTML shell (zero embedded private chat data). `signinUrl`
+ * (`SIGNIN_URL`, e.g. the same Worker behind an SSO proxy) is where the page sends a reader who gets a 401.
+ */
+export function changelogHtmlResponse(signinUrl?: string): Response {
+  const html = CHANGELOG_HTML.replace("__SIGNIN_URL__", escapeAttr(changelogSigninUrl(signinUrl)));
+  return new Response(html, {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "public, max-age=60",

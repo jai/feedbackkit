@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.."
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 : "${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}"
 PUBLIC_URL=${PUBLIC_URL:-https://featurekit.jai-f89.workers.dev}
+SIGNIN_URL=${SIGNIN_URL:-}
 DATABASE=feedbackkit
 config=deploy/wrangler.jsonc
 
@@ -35,6 +36,7 @@ database_id=$(npx wrangler d1 list --json | node -e '
     console.log(found.uuid);
   });' "$DATABASE")
 sed -e "s/__CLOUDFLARE_ACCOUNT_ID__/$CLOUDFLARE_ACCOUNT_ID/" -e "s#__PUBLIC_URL__#$PUBLIC_URL#" \
+  -e "s#__SIGNIN_URL__#$SIGNIN_URL#" \
   -e "s/__D1_DATABASE_ID__/$database_id/" ../deploy/wrangler.template.jsonc >"../$config"
 
 echo "deploy: tests"

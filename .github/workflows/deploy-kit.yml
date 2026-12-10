@@ -30,6 +30,8 @@ jobs:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.FEEDBACKKIT_CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.FEEDBACKKIT_CLOUDFLARE_ACCOUNT_ID }}
+      # Optional: the dashboards' sign-in origin (an SSO proxy in front of the Worker), linked from their 401 state.
+      SIGNIN_URL: ${{ vars.FEEDBACKKIT_SIGNIN_URL }}
     steps:
       - name: Secrets
         run: |

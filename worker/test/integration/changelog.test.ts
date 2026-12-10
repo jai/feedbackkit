@@ -457,3 +457,87 @@ test("worker normalizes free-form area tags into coarse buckets across /feedback
     assert.equal(card.area, samples[i].expected);
   }
 });
+
+test("changelog.json returns a focus entry beyond the first page, with media loaded only for the page", async () => {
+  const e = makeEnv();
+  const sqlite = (e.DB as unknown as { sqlite: import("node:sqlite").DatabaseSync }).sqlite;
+  const now = 1_796_000_000_000;
+  const ids: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    const id = `fb_${i.toString(16).padStart(16, "0")}`;
+    ids.push(id);
+    const sha = String(i % 10).repeat(40);
+    const agent = JSON.stringify({
+      messages: [{ text: "x".repeat(5000) }],
+      shipped: {
+        commits: [
+          {
+            sha,
+            title: `fix: ${i}`,
+            at: null,
+            url: `https://github.com/acme/notes/commit/${sha}`,
+            ci: null,
+            release: null,
+          },
+        ],
+        prs: [],
+      },
+    });
+    sqlite
+      .prepare("INSERT INTO chats (id, app, login, kind, title, created_at, agent) VALUES (?,?,?,?,?,?,?)")
+      .run(id, "notes", "octocat", "agent", `Chat ${i}`, now - i, agent);
+    sqlite
+      .prepare(
+        "INSERT INTO changelog_entries (chat_id, app, headline, category, shipped_at, updated_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run(id, "notes", `Entry ${i}`, "fix", now - i * 1000, now);
+    sqlite
+      .prepare(
+        "INSERT INTO changelog_media (id, chat_id, side, kind, r2_key, media_type, size, idx, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      )
+      .run(`cm_${i.toString(16).padStart(16, "0")}`, id, "after", "image", `k/${i}`, "image/png", 10, 0, now);
+  }
+  // A chat whose agent JSON is not valid must not break the listing.
+  sqlite.prepare("UPDATE chats SET agent = ? WHERE id = ?").run("{not json", ids[3]);
+
+  const get = async (query: string) => {
+    const res = await serveFeatureKit(
+      new Request(`https://kit.example/changelog.json?${query}`, { headers: { Authorization: "Bearer runner" } }),
+      e,
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as {
+      entries: Array<{ chat_id: string; commits: unknown[]; after_media: unknown[]; has_media: boolean }>;
+      focus_entry: { chat_id: string; after_media: unknown[]; commits: unknown[] } | null;
+      total_count: number;
+    };
+  };
+
+  const page = await get("limit=5");
+  assert.equal(page.total_count, 12);
+  assert.deepEqual(
+    page.entries.map((x) => x.chat_id),
+    ids.slice(0, 5),
+  );
+  assert.equal(page.focus_entry, null);
+  assert.ok(page.entries.every((x) => x.has_media && x.after_media.length === 1));
+  assert.equal(page.entries[0].commits.length, 1, "shipped commits still come from chats.agent");
+  assert.equal(page.entries[3].commits.length, 0, "invalid agent JSON yields no commits, not an error");
+
+  const focused = await get(`limit=5&focus=${ids[10]}`);
+  assert.deepEqual(
+    focused.entries.map((x) => x.chat_id),
+    ids.slice(0, 5),
+  );
+  assert.equal(focused.focus_entry?.chat_id, ids[10]);
+  assert.equal(focused.focus_entry?.after_media.length, 1);
+  assert.equal(focused.focus_entry?.commits.length, 1);
+
+  assert.equal(
+    (await get(`limit=5&focus=${ids[2]}`)).focus_entry,
+    null,
+    "an entry already on the page is not repeated",
+  );
+  assert.equal((await get("limit=5&focus=fb_ffffffffffffffff")).focus_entry, null);
+  assert.equal((await get("limit=5&focus=%3Cscript%3E")).focus_entry, null);
+});

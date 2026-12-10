@@ -86,6 +86,8 @@ export interface FeatureKitEnv {
   RUNNER_TOKEN: string;
   /** Where the screenshots are served, for issue links: a request through a service binding names no public host. */
   PUBLIC_URL?: string;
+  /** Browser origin people sign in through (an SSO proxy in front of this Worker); dashboards link there on a 401. */
+  SIGNIN_URL?: string;
   /** Opens the public issues: a token that can open issues on each app's repo. */
   ISSUES_TOKEN?: string;
   /** Each app's key for FeedbackKit tokens (token.ts): `{"<app>": "<key>"}`. Without one, an app has no /v2. */
@@ -549,7 +551,7 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
       : new Response("unauthorized\n", { status: 401 });
   }
   if (pathname === "/changelog" && request.method === "GET") {
-    return changelogHtmlResponse();
+    return changelogHtmlResponse(env.SIGNIN_URL);
   }
   if (pathname === "/changelog.json" && request.method === "GET") {
     return (await hasDashboardAuth(request, env, hasBearer))

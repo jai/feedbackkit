@@ -12,6 +12,8 @@
   "vars": {
     // Where screenshots are served (issue links): this Worker's own workers.dev URL.
     "PUBLIC_URL": "__PUBLIC_URL__",
+    // Where people sign in to the dashboards (this Worker behind an SSO proxy); empty: no sign-in link on a 401.
+    "SIGNIN_URL": "__SIGNIN_URL__",
     // Cloudflare dashboard links for the `/about` live architecture page (populated at deploy time).
     "CF_ACCOUNT_ID": "__CLOUDFLARE_ACCOUNT_ID__",
     "D1_DATABASE_ID": "__D1_DATABASE_ID__",

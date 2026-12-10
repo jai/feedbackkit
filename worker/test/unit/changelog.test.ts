@@ -163,3 +163,31 @@ test("changelog cursor round-trips cleanly and rejects malformed cursors", () =>
   assert.equal(decodeChangelogCursor("not-valid-json!"), null);
   assert.equal(decodeChangelogCursor(null), null);
 });
+
+test("signed media URLs stay the same within an hour so browsers can cache them", async () => {
+  const secret = "test-signing-secret";
+  const hour = 3_600_000;
+  const start = 1_796_000_000_000 - (1_796_000_000_000 % hour) + 1000;
+  const a = await signMediaUrl(
+    "/changelog/media/after/cm_0123456789abcdef",
+    "after:cm_0123456789abcdef",
+    secret,
+    start,
+  );
+  const b = await signMediaUrl(
+    "/changelog/media/after/cm_0123456789abcdef",
+    "after:cm_0123456789abcdef",
+    secret,
+    start + 30 * 60_000,
+  );
+  const c = await signMediaUrl(
+    "/changelog/media/after/cm_0123456789abcdef",
+    "after:cm_0123456789abcdef",
+    secret,
+    start + hour,
+  );
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  const exp = Number(new URL(`https://kit.example${a}`).searchParams.get("exp"));
+  assert.ok(exp * 1000 - start >= 6 * hour && exp * 1000 - start <= 7 * hour, "valid for 6-7h");
+});
