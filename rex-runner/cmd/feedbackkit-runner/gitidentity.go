@@ -19,11 +19,18 @@ var githubRemoteForms = []string{
 	"ssh://git@github.com/",
 }
 
-// withGitIncludes makes a builder's git read an extra config file in every clone of a GitHub owner's repos, such as one
-// with that owner's commit address. Builders make their own clones, so it goes in their environment, where it wins over the
-// machine's and the clone's config. includes maps an owner to the file's full path; other owners' clones are not affected.
-func withGitIncludes(command []string, includes map[string]string) []string {
+// withGitSettings adds git settings to a builder's environment, where they win over the machine's and the clone's config.
+// Builders make their own clones, so the settings cannot be put there.
+//
+// includes maps a GitHub owner to the full path of a config file that git also reads in every clone of that owner's repos,
+// such as one with the commit address; other owners' clones are not affected. templateDir is the full path of a folder
+// git copies into each new clone's .git, such as one with commit hooks; empty leaves git's own template.
+func withGitSettings(command []string, includes map[string]string, templateDir string) []string {
 	var settings []string
+	set := func(key, value string) {
+		n := strconv.Itoa(len(settings) / 2)
+		settings = append(settings, "GIT_CONFIG_KEY_"+n+"="+key, "GIT_CONFIG_VALUE_"+n+"="+value)
+	}
 	for _, owner := range sortedKeys(includes) {
 		file := includes[owner]
 		if !gitOwnerRe.MatchString(owner) || !filepath.IsAbs(file) {
@@ -36,10 +43,15 @@ func withGitIncludes(command []string, includes map[string]string) []string {
 			continue
 		}
 		for _, form := range githubRemoteForms {
-			n := strconv.Itoa(len(settings) / 2)
-			settings = append(settings,
-				"GIT_CONFIG_KEY_"+n+"=includeIf.hasconfig:remote.*.url:"+form+owner+"/**.path",
-				"GIT_CONFIG_VALUE_"+n+"="+file)
+			set("includeIf.hasconfig:remote.*.url:"+form+owner+"/**.path", file)
+		}
+	}
+	if templateDir != "" {
+		// git only warns about a missing template, so clones would silently come without their hooks.
+		if info, err := os.Stat(templateDir); !filepath.IsAbs(templateDir) || err != nil || !info.IsDir() {
+			log.Printf("git_template_dir: skipped %q: it needs the full path of a folder", templateDir)
+		} else {
+			set("init.templateDir", templateDir)
 		}
 	}
 	if len(settings) == 0 {

@@ -531,3 +531,9 @@ func LoadRuntimeGitIncludes(stateDir string) map[string]string {
 	}
 	return out
 }
+
+// LoadRuntimeGitTemplateDir reads optional `git_template_dir` from `<stateDir>/config.json`: the full path of a folder git
+// copies into the .git of each clone a builder makes, such as one with commit hooks. Empty when it is not set.
+func LoadRuntimeGitTemplateDir(stateDir string) string {
+	return loadRuntimeString(stateDir, "git_template_dir", "")
+}
