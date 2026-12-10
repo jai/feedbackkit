@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -662,7 +663,11 @@ func findCoordSession(ctx context.Context, cfg config.Config, rc *rex.Client) (*
 // builderCommand is the builder's command line. launch picks the account of a Claude builder: `claude-switch` with an
 // account, or the sign-in of its config dir. REX_SESSION_NAMING=false is read by the Rex
 // SessionStart hook in that home: builders share one Rex session, so they must not be told to name it.
-func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch, resume bool) ([]string, error) {
+func builderCommand(agent, model, effort, sessionID, prompt string, launch claudeLaunch, resume bool) ([]string, error) {
+	effortArgs, err := builderEffortArgs(agent, effort)
+	if err != nil {
+		return nil, err
+	}
 	switch agent {
 	case "claude":
 		args := []string{"env", "REX_SESSION_NAMING=false"}
@@ -684,6 +689,7 @@ func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch,
 		if model != "" {
 			args = append(args, "--model", model)
 		}
+		args = append(args, effortArgs...)
 		if resumed && launch.Account == "" {
 			args = append(args, "--resume", sessionID)
 		} else if !resumed && sessionID != "" {
@@ -695,12 +701,13 @@ func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch,
 		return args, nil
 	case "codex":
 		if resume && sessionID != "" {
-			return []string{"codex", "resume", sessionID}, nil
+			return append(append([]string{"codex", "resume"}, effortArgs...), sessionID), nil
 		}
 		args := []string{"codex", "--yolo"}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
+		args = append(args, effortArgs...)
 		if prompt != "" {
 			args = append(args, prompt)
 		}
@@ -710,6 +717,7 @@ func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch,
 		if model != "" {
 			args = append(args, "--model", model)
 		}
+		args = append(args, effortArgs...)
 		if resume {
 			if sessionID != "" {
 				args = append(args, "--conversation", sessionID)
@@ -723,6 +731,36 @@ func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch,
 	default:
 		return nil, fmt.Errorf("unsupported agent %q (expected claude, codex, or agy)", agent)
 	}
+}
+
+// BuilderEfforts are the reasoning efforts `spawn --effort` takes. Claude Code and Antigravity also know `max`;
+// Codex does not, so the runner offers the levels all three builders share.
+var BuilderEfforts = []string{"low", "medium", "high", "xhigh"}
+
+// builderEffortFlags is how each builder agent is given a reasoning effort on its command line:
+//   - claude: `--effort <level>` (Claude Code; the same flag the coordinator tab gets)
+//   - agy: `--effort <level>` (Antigravity CLI)
+//   - codex: `-c model_reasoning_effort=<level>`: Codex has no effort flag, only this config override, which
+//     `codex resume` takes too
+var builderEffortFlags = map[string]func(level string) []string{
+	"claude": func(level string) []string { return []string{"--effort", level} },
+	"agy":    func(level string) []string { return []string{"--effort", level} },
+	"codex":  func(level string) []string { return []string{"-c", "model_reasoning_effort=" + level} },
+}
+
+// builderEffortArgs answers the arguments that give agent the effort; none for "" (the agent's own default).
+func builderEffortArgs(agent, effort string) ([]string, error) {
+	if effort == "" {
+		return nil, nil
+	}
+	if !slices.Contains(BuilderEfforts, effort) {
+		return nil, fmt.Errorf("unsupported effort %q (expected %s)", effort, strings.Join(BuilderEfforts, ", "))
+	}
+	flags, ok := builderEffortFlags[agent]
+	if !ok {
+		return nil, fmt.Errorf("agent %q takes no effort", agent)
+	}
+	return flags(effort), nil
 }
 
 func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
@@ -779,7 +817,7 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 		if liveByID[m.RexWindowID] || (m.RexWindowLabel != "" && liveByLabel[m.RexWindowLabel]) {
 			continue
 		}
-		cmdArgs, err := builderCommand(m.Agent, m.Model, m.SessionID, "", builderLaunch(cfg, m.ClaudeAccount), true)
+		cmdArgs, err := builderCommand(m.Agent, m.Model, m.Effort, m.SessionID, "", builderLaunch(cfg, m.ClaudeAccount), true)
 		if err != nil {
 			log.Printf("skip resume %s: %v", m.ChatID, err)
 			continue
@@ -956,6 +994,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	dir := fs.String("dir", "", "working directory (defaults to <runs-dir>/<chat>)")
 	prompt := fs.String("prompt", "", "initial task prompt for builder")
 	activity := fs.String("activity", "", "optional initial working status line (<=80 chars)")
+	effort := fs.String("effort", "", "optional reasoning effort for the builder: "+strings.Join(BuilderEfforts, " | ")+"; none leaves the agent's default")
 	dryRun := fs.Bool("dry-run", false, "write no Rex tabs; print planned spawn")
 	_ = fs.Parse(args)
 
@@ -1004,14 +1043,15 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if sel.ActualAgent == "claude" {
 		launch = newBuilderLaunch(ctx, cfg, sel.ActualModel)
 	}
-	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, sessionID, *prompt, launch, false)
+	requestedEffort := strings.ToLower(strings.TrimSpace(*effort))
+	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, requestedEffort, sessionID, *prompt, launch, false)
 	if err != nil {
 		return err
 	}
 	cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), config.LoadRuntimeGitTemplateDir(cfg.StateDir))
 	if *dryRun {
-		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s overridden=%v cmd=%q\n",
-			*chatID, runDir, sel.ActualAgent, sel.ActualModel, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
+		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s effort=%s overridden=%v cmd=%q\n",
+			*chatID, runDir, sel.ActualAgent, sel.ActualModel, requestedEffort, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
 		return nil
 	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
@@ -1061,14 +1101,17 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		RequestedModel:    sel.RequestedModel,
 		OverriddenByAgent: sel.OverriddenByAgent,
 		OverrideReason:    sel.OverrideReason,
-		SessionID:         sessionID,
-		ClaudeAccount:     launch.Account,
-		RexSessionID:      coord.SessionID,
-		RexWindowID:       created.WindowID,
-		RexWindowLabel:    *chatID,
-		RexBlockID:        created.BlockID,
-		Status:            state.StatusActive,
-		Stage:             initialStage,
+		// Every builder agent takes an effort (builderEffortFlags), so the one asked for is the one it runs at.
+		RequestedEffort: requestedEffort,
+		Effort:          requestedEffort,
+		SessionID:       sessionID,
+		ClaudeAccount:   launch.Account,
+		RexSessionID:    coord.SessionID,
+		RexWindowID:     created.WindowID,
+		RexWindowLabel:  *chatID,
+		RexBlockID:      created.BlockID,
+		Status:          state.StatusActive,
+		Stage:           initialStage,
 	}
 	if err := state.Save(m); err != nil {
 		return err

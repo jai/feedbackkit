@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -113,16 +114,23 @@ type ModelFuckup struct {
 	Note     *string        `json:"note,omitempty"`
 }
 
+// Efforts are the reasoning efforts an eval records, as the Worker takes them (worker/src/eval-domain.ts).
+var Efforts = []string{"low", "medium", "high", "xhigh"}
+
 // BuilderRunEval matches FeedbackKit Worker's `POST /evals` contract.
 type BuilderRunEval struct {
-	ChatID            string        `json:"chat_id"`
-	RunID             string        `json:"run_id"`
-	App               string        `json:"app"`
-	Repo              string        `json:"repo"`
-	RequestedAgent    *string       `json:"requested_agent"`
-	RequestedModel    *string       `json:"requested_model"`
-	ActualAgent       string        `json:"actual_agent"`
-	ActualModel       string        `json:"actual_model"`
+	ChatID         string  `json:"chat_id"`
+	RunID          string  `json:"run_id"`
+	App            string  `json:"app"`
+	Repo           string  `json:"repo"`
+	RequestedAgent *string `json:"requested_agent"`
+	RequestedModel *string `json:"requested_model"`
+	ActualAgent    string  `json:"actual_agent"`
+	ActualModel    string  `json:"actual_model"`
+	// RequestedEffort is the reasoning effort the spawn asked for; ActualEffort the one the builder ran at. Nil: none,
+	// the agent's own default.
+	RequestedEffort   *string       `json:"requested_effort"`
+	ActualEffort      *string       `json:"actual_effort"`
 	OverriddenByAgent bool          `json:"overridden_by_agent"`
 	OverrideReason    *string       `json:"override_reason"`
 	Outcome           Outcome       `json:"outcome"`
@@ -156,6 +164,8 @@ func (e *BuilderRunEval) Normalize() {
 	e.ActualModel = strings.TrimSpace(e.ActualModel)
 	e.RequestedAgent = normalizeOptionalLower(e.RequestedAgent)
 	e.RequestedModel = normalizeOptionalString(e.RequestedModel)
+	e.RequestedEffort = normalizeOptionalLower(e.RequestedEffort)
+	e.ActualEffort = normalizeOptionalLower(e.ActualEffort)
 	e.OverrideReason = normalizeOptionalString(e.OverrideReason)
 	e.ReviewerNotes = normalizeOptionalString(e.ReviewerNotes)
 	if e.CIFailures == nil {
@@ -210,6 +220,11 @@ func (e BuilderRunEval) Validate() error {
 	}
 	if !modelRe.MatchString(e.ActualModel) {
 		errs = append(errs, fmt.Sprintf("actual_model %q is invalid", e.ActualModel))
+	}
+	for field, effort := range map[string]*string{"requested_effort": e.RequestedEffort, "actual_effort": e.ActualEffort} {
+		if effort != nil && !slices.Contains(Efforts, *effort) {
+			errs = append(errs, fmt.Sprintf("%s %q must be one of %s", field, *effort, strings.Join(Efforts, ", ")))
+		}
 	}
 	if e.OverriddenByAgent && (e.OverrideReason == nil || strings.TrimSpace(*e.OverrideReason) == "") {
 		errs = append(errs, "override_reason is required when overridden_by_agent is true")

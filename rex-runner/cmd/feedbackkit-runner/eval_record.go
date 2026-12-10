@@ -44,6 +44,8 @@ Flags:
 	requestedModel := fs.String("requested-model", "", "user-requested model (auto-filled from run.json or chat record)")
 	actualAgent := fs.String("actual-agent", "", "actual builder agent that executed the run (auto-filled from run.json)")
 	actualModel := fs.String("actual-model", "", "actual builder model that executed the run (auto-filled from run.json)")
+	requestedEffort := fs.String("requested-effort", "", "reasoning effort the spawn asked for (auto-filled from run.json)")
+	actualEffort := fs.String("actual-effort", "", "reasoning effort the builder ran at (auto-filled from run.json)")
 	overridden := fs.Bool("overridden", false, "true when coordinator/orchestrator overrode the requested agent or model")
 	overrideReason := fs.String("override-reason", "", "reason for agent/model override (required when --overridden)")
 	outcome := fs.String("outcome", "", "terminal outcome: shipped | blocked | abandoned")
@@ -97,6 +99,7 @@ Flags:
 		chatID: *chatID, runID: *runID, app: *app, repo: *repo,
 		requestedAgent: *requestedAgent, requestedModel: *requestedModel,
 		actualAgent: *actualAgent, actualModel: *actualModel,
+		requestedEffort: *requestedEffort, actualEffort: *actualEffort,
 		overridden: *overridden, overrideReason: *overrideReason,
 		outcome: *outcome, leadTimeSec: *leadTimeSec,
 		firstPassCI: *firstPassCI, bounceCount: *bounceCount,
@@ -184,6 +187,7 @@ type evalFlagValues struct {
 	chatID, runID, app, repo       string
 	requestedAgent, requestedModel string
 	actualAgent, actualModel       string
+	requestedEffort, actualEffort  string
 	overridden                     bool
 	overrideReason                 string
 	outcome                        string
@@ -253,6 +257,12 @@ func applyManifestDefaults(record *eval.BuilderRunEval, m state.RunManifest) {
 	if record.ActualModel == "" {
 		record.ActualModel = m.Model
 	}
+	if record.RequestedEffort == nil && m.RequestedEffort != "" {
+		record.RequestedEffort = eval.StringPtr(m.RequestedEffort)
+	}
+	if record.ActualEffort == nil && m.Effort != "" {
+		record.ActualEffort = eval.StringPtr(m.Effort)
+	}
 	if !record.OverriddenByAgent && m.OverriddenByAgent {
 		record.OverriddenByAgent = true
 		if record.OverrideReason == nil && m.OverrideReason != "" {
@@ -295,6 +305,12 @@ func applyEvalFlags(record *eval.BuilderRunEval, set map[string]bool, v evalFlag
 	}
 	if set["actual-model"] {
 		record.ActualModel = v.actualModel
+	}
+	if set["requested-effort"] {
+		record.RequestedEffort = eval.StringPtr(v.requestedEffort)
+	}
+	if set["actual-effort"] {
+		record.ActualEffort = eval.StringPtr(v.actualEffort)
 	}
 	if set["overridden"] {
 		record.OverriddenByAgent = v.overridden

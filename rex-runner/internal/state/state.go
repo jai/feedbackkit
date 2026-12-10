@@ -39,7 +39,11 @@ type RunManifest struct {
 	RequestedModel    string `json:"requested_model,omitempty"`
 	OverriddenByAgent bool   `json:"overridden_by_agent,omitempty"`
 	OverrideReason    string `json:"override_reason,omitempty"`
-	SessionID         string `json:"session_id,omitempty"`
+	// RequestedEffort is the reasoning effort the spawn asked for (`spawn --effort`); empty: none, the agent's default.
+	RequestedEffort string `json:"requested_effort,omitempty"`
+	// Effort is the effort the builder's command line carries, also on resume; empty: the agent's default.
+	Effort    string `json:"effort,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 	// ClaudeAccount is the account a Claude builder was started on through claude-switch; empty when it uses the sign-in
 	// of the configured config dir.
 	ClaudeAccount  string    `json:"claude_account,omitempty"`

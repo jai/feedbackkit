@@ -96,6 +96,10 @@ export interface ModelFuckupRecord {
   note: string | null;
 }
 
+/** A builder's reasoning effort (`feedbackkit-runner spawn --effort`). */
+export const BUILDER_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export type BuilderEffort = (typeof BUILDER_EFFORTS)[number];
+
 export interface BuilderRunEvalInput {
   chat_id: string;
   run_id: string;
@@ -105,6 +109,10 @@ export interface BuilderRunEvalInput {
   requested_model: string | null;
   actual_agent: string;
   actual_model: string;
+  /** The effort the spawn asked for; null when it named none. */
+  requested_effort: BuilderEffort | null;
+  /** The effort the builder's command line carried; null when it ran at the agent's default. */
+  actual_effort: BuilderEffort | null;
   overridden_by_agent: boolean;
   override_reason: string | null;
   outcome: BuilderEvalOutcome;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { aggregateBuilderRunEvals } from "../../src/eval-aggregate.ts";
 import {
+  BUILDER_EFFORTS,
   BuilderEvalOutcome,
   type BuilderRunEval,
   CiFailureCategory,
@@ -324,4 +325,23 @@ test("aggregateBuilderRunEvals computes head-to-head model stats, CI breakdown, 
   assert.match(html, /Hallucinated API/);
   assert.doesNotMatch(html, /<script>alert\("xss"\)<\/script>/);
   assert.match(html, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
+});
+
+test("parseBuilderRunEvalInput: each effort is optional, one of the four levels, or refused", () => {
+  const absent = parseBuilderRunEvalInput(validPayload());
+  assert.ok(absent.ok);
+  assert.equal(absent.value.requested_effort, null);
+  assert.equal(absent.value.actual_effort, null);
+  for (const field of ["requested_effort", "actual_effort"] as const) {
+    for (const level of BUILDER_EFFORTS) {
+      const parsed = parseBuilderRunEvalInput(validPayload({ [field]: level }));
+      assert.ok(parsed.ok, `${field}=${level}`);
+      assert.equal(parsed.value[field], level);
+    }
+    assert.ok(parseBuilderRunEvalInput(validPayload({ [field]: null })).ok);
+    for (const bad of ["max", "HIGH", "", 3, true]) {
+      const parsed = parseBuilderRunEvalInput(validPayload({ [field]: bad }));
+      assert.equal(parsed.ok, false, `${field}=${JSON.stringify(bad)} should be refused`);
+    }
+  }
 });

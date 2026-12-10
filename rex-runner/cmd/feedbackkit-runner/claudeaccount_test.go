@@ -95,7 +95,7 @@ func TestResumedTabDoesNotPick(t *testing.T) {
 
 func TestBuilderCommandThroughClaudeSwitch(t *testing.T) {
 	launch := claudeLaunch{SwitchBin: "/opt/claude-switch", Account: "second", ConfigDir: "/home/x/.claude-two"}
-	start, err := builderCommand("claude", "claude-opus-5-5", "sid", "do it", launch, false)
+	start, err := builderCommand("claude", "claude-opus-5-5", "", "sid", "do it", launch, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestBuilderCommandThroughClaudeSwitch(t *testing.T) {
 	}; !reflect.DeepEqual(start, want) {
 		t.Errorf("start = %q, want %q", start, want)
 	}
-	resume, err := builderCommand("claude", "claude-opus-5-5", "sid", "", launch, true)
+	resume, err := builderCommand("claude", "claude-opus-5-5", "", "sid", "", launch, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestBuilderCommandThroughClaudeSwitch(t *testing.T) {
 		t.Errorf("resume = %q, want %q", resume, want)
 	}
 	launch.ConfigDir = ""
-	plain, err := builderCommand("claude", "", "sid", "", launch, false)
+	plain, err := builderCommand("claude", "", "", "sid", "", launch, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,6 +49,7 @@ feedbackkit-runner status --json
 feedbackkit-runner boot
 feedbackkit-runner delegate --chat fb-1a2b3c4d --brief "Fix font size and verify CI"
 feedbackkit-runner spawn --chat fb-1a2b3c4d --app demo --repo owner/repo --agent agy --prompt "Fix font size"
+feedbackkit-runner spawn --chat fb-1a2b3c4d --app demo --repo owner/repo --agent codex --effort high --prompt "Fix font size"
 feedbackkit-runner report --chat fb-1a2b3c4d --status done --summary "Merged fix and verified CI"
 feedbackkit-runner report --to main --chat fb-1a2b3c4d --status done --summary "Verified CI green; ready to reply"
 feedbackkit-runner reply --chat fb-1a2b3c4d --text "Which screen do you mean?" --ask
@@ -57,3 +58,9 @@ feedbackkit-runner reap --dry-run
 feedbackkit-runner serve --claim-apps ""
 feedbackkit-runner version   # git commit, build time and dirty flag, also in `status`; "unknown" unless built with make
 ```
+
+`spawn --effort low|medium|high|xhigh` sets the builder's reasoning effort; without it the agent uses its own
+default. Claude Code and Antigravity take `--effort <level>`; Codex has no effort flag, so it gets
+`-c model_reasoning_effort=<level>`, on `codex resume` too. `run.json` keeps `requested_effort` and `effort` (what the
+command line carries, also when the builder is resumed), and `eval-record` fills `requested_effort` / `actual_effort`
+from it.

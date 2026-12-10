@@ -1,5 +1,6 @@
 import { aggregateBuilderRunEvals } from "./eval-aggregate.ts";
 import type {
+  BuilderEffort,
   BuilderEvalOutcome,
   BuilderRunEval,
   BuilderRunEvalInput,
@@ -21,6 +22,8 @@ interface BuilderRunEvalRow {
   requested_model: string | null;
   actual_agent: string;
   actual_model: string;
+  requested_effort: BuilderEffort | null;
+  actual_effort: BuilderEffort | null;
   overridden_by_agent: number;
   override_reason: string | null;
   outcome: BuilderEvalOutcome;
@@ -64,6 +67,8 @@ function rowToEval(row: BuilderRunEvalRow): BuilderRunEval {
     requested_model: row.requested_model,
     actual_agent: row.actual_agent,
     actual_model: row.actual_model,
+    requested_effort: row.requested_effort ?? null,
+    actual_effort: row.actual_effort ?? null,
     overridden_by_agent: row.overridden_by_agent === 1,
     override_reason: row.override_reason,
     outcome: row.outcome,
@@ -94,8 +99,8 @@ export async function upsertBuilderRunEval(
         "run_id, chat_id, app, repo, requested_agent, requested_model, actual_agent, actual_model," +
         " overridden_by_agent, override_reason, outcome, lead_time_seconds, first_pass_ci, bounce_count," +
         " ci_failures_json, model_fuckups_json, code_quality, spec_fit, proof_quality," +
-        " shipped_refs_json, reviewer_notes, created_at, updated_at" +
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" +
+        " shipped_refs_json, reviewer_notes, requested_effort, actual_effort, created_at, updated_at" +
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" +
         " ON CONFLICT (run_id) DO UPDATE SET" +
         " chat_id = excluded.chat_id," +
         " app = excluded.app," +
@@ -117,6 +122,8 @@ export async function upsertBuilderRunEval(
         " proof_quality = excluded.proof_quality," +
         " shipped_refs_json = excluded.shipped_refs_json," +
         " reviewer_notes = excluded.reviewer_notes," +
+        " requested_effort = excluded.requested_effort," +
+        " actual_effort = excluded.actual_effort," +
         " updated_at = excluded.updated_at",
     )
     .bind(
@@ -141,6 +148,8 @@ export async function upsertBuilderRunEval(
       input.proof_quality,
       JSON.stringify(input.shipped_refs),
       input.reviewer_notes,
+      input.requested_effort,
+      input.actual_effort,
       nowMs,
       nowMs,
     )

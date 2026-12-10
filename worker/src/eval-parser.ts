@@ -1,6 +1,8 @@
 import {
   BUILDER_EVAL_OUTCOMES,
   BuilderEvalOutcome,
+  BUILDER_EFFORTS,
+  type BuilderEffort,
   type BuilderRunEvalInput,
   CI_FAILURE_CATEGORIES,
   type CiFailureCategory,
@@ -243,6 +245,18 @@ function parseShippedRefs(value: unknown, errors: string[]): string[] {
 }
 
 /** Strictly parses and validates an incoming `POST /evals` request payload. */
+/** An optional effort: absent or null is null; anything else must be one of BUILDER_EFFORTS. */
+function parseEffort(value: unknown, field: string, errors: string[]): BuilderEffort | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value === "string" && (BUILDER_EFFORTS as readonly string[]).includes(value)) {
+    return value as BuilderEffort;
+  }
+  errors.push(`${field} must be one of ${BUILDER_EFFORTS.join(", ")}, or null`);
+  return null;
+}
+
 export function parseBuilderRunEvalInput(body: unknown): EvalParseResult<BuilderRunEvalInput> {
   if (!isPlainObject(body)) {
     return { ok: false, errors: ["request body must be a JSON object"] };
@@ -265,6 +279,9 @@ export function parseBuilderRunEvalInput(body: unknown): EvalParseResult<Builder
   const actualAgentRaw = parseRequiredPattern(body.actual_agent, AGENT_SLUG_RE, "actual_agent", errors);
   const actualAgent = actualAgentRaw.toLowerCase();
   const actualModel = parseRequiredPattern(body.actual_model, MODEL_SLUG_RE, "actual_model", errors);
+
+  const requestedEffort = parseEffort(body.requested_effort, "requested_effort", errors);
+  const actualEffort = parseEffort(body.actual_effort, "actual_effort", errors);
 
   if (typeof body.overridden_by_agent !== "boolean") {
     errors.push("overridden_by_agent must be a boolean");
@@ -332,6 +349,8 @@ export function parseBuilderRunEvalInput(body: unknown): EvalParseResult<Builder
       requested_model: requestedModel ?? null,
       actual_agent: actualAgent,
       actual_model: actualModel,
+      requested_effort: requestedEffort,
+      actual_effort: actualEffort,
       overridden_by_agent: overriddenByAgent,
       override_reason: overrideReason,
       outcome,

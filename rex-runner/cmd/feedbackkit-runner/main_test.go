@@ -6,7 +6,7 @@ import (
 )
 
 func TestBuilderCommandPassesClaudeConfigDir(t *testing.T) {
-	got, err := builderCommand("claude", "", "sid", "do it", claudeLaunch{ConfigDir: "/tmp/claude-two"}, false)
+	got, err := builderCommand("claude", "", "", "sid", "do it", claudeLaunch{ConfigDir: "/tmp/claude-two"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +20,7 @@ func TestBuilderCommandPassesClaudeConfigDir(t *testing.T) {
 }
 
 func TestBuilderCommandWithoutConfigDirIsPlainClaude(t *testing.T) {
-	got, err := builderCommand("claude", "", "sid", "", claudeLaunch{}, true)
+	got, err := builderCommand("claude", "", "", "sid", "", claudeLaunch{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestBuilderCommandWithoutConfigDirIsPlainClaude(t *testing.T) {
 }
 
 func TestBuilderCommandConfigDirLeavesCodexAlone(t *testing.T) {
-	got, err := builderCommand("codex", "", "", "do it", claudeLaunch{ConfigDir: "/tmp/claude-two"}, false)
+	got, err := builderCommand("codex", "", "", "", "do it", claudeLaunch{ConfigDir: "/tmp/claude-two"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestBuilderCommandAgySpawnAndResume(t *testing.T) {
 	resolveAgyBin = func() string { return "/opt/homebrew/bin/agy" }
 	defer func() { resolveAgyBin = orig }()
 
-	got, err := builderCommand("agy", "gemini-4-neon-high", "", "fix bug", claudeLaunch{ConfigDir: "/tmp/ignored"}, false)
+	got, err := builderCommand("agy", "gemini-4-neon-high", "", "", "fix bug", claudeLaunch{ConfigDir: "/tmp/ignored"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestBuilderCommandAgySpawnAndResume(t *testing.T) {
 		t.Fatalf("spawn got %q, want %q", got, want)
 	}
 
-	gotResume, err := builderCommand("agy", "gemini-4-neon-high", "", "", claudeLaunch{}, true)
+	gotResume, err := builderCommand("agy", "gemini-4-neon-high", "", "", "", claudeLaunch{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

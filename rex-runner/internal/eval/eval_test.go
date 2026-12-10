@@ -105,3 +105,22 @@ func TestParseFlagHelpers(t *testing.T) {
 		t.Fatal("expected invalid fuckup kind error")
 	}
 }
+
+func TestValidateEffortLevels(t *testing.T) {
+	for _, level := range append([]string{""}, Efforts...) {
+		e := validEval()
+		e.RequestedEffort, e.ActualEffort = StringPtr(level), StringPtr(level)
+		e.Normalize()
+		if err := e.Validate(); err != nil {
+			t.Fatalf("effort %q: %v", level, err)
+		}
+	}
+	for _, bad := range []string{"max", "minimal", "extreme"} {
+		e := validEval()
+		e.ActualEffort = StringPtr(bad)
+		e.Normalize()
+		if err := e.Validate(); err == nil {
+			t.Fatalf("effort %q should be refused", bad)
+		}
+	}
+}

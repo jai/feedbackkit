@@ -323,3 +323,52 @@ test("migration 0010 upgrades pre-0010 D1 schema cleanly without breaking existi
     .first<{ id: string; preferred_agent: string | null; preferred_model: string | null }>();
   assert.deepEqual(chat, { id: "fb_00000000000000aa", preferred_agent: null, preferred_model: null });
 });
+
+test("an eval keeps the builder's requested and actual effort; migration 0012 adds them as null", async () => {
+  const e = makeEnv();
+  const body = {
+    chat_id: "fb_0123456789abcdef",
+    run_id: "fb_0123456789abcdef_effort",
+    app: "notes",
+    repo: "acme/notes",
+    requested_agent: null,
+    requested_model: null,
+    actual_agent: "codex",
+    actual_model: "gpt-5.5",
+    requested_effort: "xhigh",
+    actual_effort: "xhigh",
+    overridden_by_agent: false,
+    override_reason: null,
+    outcome: BuilderEvalOutcome.Shipped,
+    lead_time_seconds: 60,
+    first_pass_ci: true,
+    bounce_count: 0,
+    ci_failures: [],
+    model_fuckups: [],
+    code_quality: 4,
+    spec_fit: 4,
+    proof_quality: 4,
+    shipped_refs: [],
+    reviewer_notes: null,
+  };
+  assert.equal((await fromRunner(e, "/evals", { body: JSON.stringify(body) })).status, 200);
+  const listed = (await (await fromRunner(e, "/evals", { method: "GET" })).json()) as {
+    evals: Array<{ run_id: string; requested_effort: string | null; actual_effort: string | null }>;
+  };
+  const kept = listed.evals.find((one) => one.run_id === body.run_id)!;
+  assert.equal(kept.requested_effort, "xhigh");
+  assert.equal(kept.actual_effort, "xhigh");
+
+  const db = memoryD1("0012");
+  db.sqlite.exec(
+    "INSERT INTO builder_run_evals (run_id, chat_id, app, repo, actual_agent, actual_model, outcome, code_quality," +
+      " spec_fit, proof_quality, created_at, updated_at) VALUES ('r_old', 'fb_0123456789abcdef', 'notes', 'acme/notes'," +
+      " 'claude', 'm', 'shipped', 3, 3, 3, 1, 1)",
+  );
+  db.sqlite.exec(readFileSync(new URL("../../migrations/0012_builder_effort.sql", import.meta.url), "utf8"));
+  assert.deepEqual(
+    { ...(db.sqlite.prepare("SELECT requested_effort, actual_effort FROM builder_run_evals").get() as object) },
+    { requested_effort: null, actual_effort: null },
+  );
+  assert.throws(() => db.sqlite.exec("UPDATE builder_run_evals SET actual_effort = 'max'"));
+});
