@@ -115,7 +115,7 @@ func TestAgentLiveReason(t *testing.T) {
 		{"claude by argv0", fg("2.1.337", "claude"), "> \n", "", true},
 		{"claude-switch parent", fg("claude-switch", "/x/claude-switch"), "> \n", "claude", true},
 		{"antigravity for agy", fg("antigravity", "/opt/homebrew/Caskroom/a/antigravity"), "> \n", "agy", true},
-		{"login shell", fg("zsh", "-zsh"), "jai@borg-cube-03 ~ %\n", "agy", false},
+		{"login shell", fg("zsh", "-zsh"), "user@host ~ %\n", "agy", false},
 		{"exited pane", &rex.BlockProcessInfo{LastExit: &rex.BlockExitInfo{ExitCode: 0}}, "", "claude", false},
 		{"another agent than configured", fg("2.1.337", "claude"), "> \n", "agy", true},
 		{"codex", fg("codex", "codex"), "> \n", "claude", true},
@@ -132,7 +132,7 @@ func TestAgentLiveReason(t *testing.T) {
 
 func TestDrainKeepsEventsWhenTabRunsAShell(t *testing.T) {
 	cfg, q, _ := deliveryTestSetup(t)
-	fake := &deliveryRex{foreground: `{"pid":9,"name":"zsh","argv0":"-zsh"}`, lastExit: "null", screen: "jai@borg-cube-03 ~ %\n"}
+	fake := &deliveryRex{foreground: `{"pid":9,"name":"zsh","argv0":"-zsh"}`, lastExit: "null", screen: "user@host ~ %\n"}
 	n, err := drainInbox(context.Background(), cfg, fake.client())
 	if n != 0 || !errors.Is(err, errAgentNotLive) {
 		t.Fatalf("n=%d err=%v, want 0 and errAgentNotLive", n, err)

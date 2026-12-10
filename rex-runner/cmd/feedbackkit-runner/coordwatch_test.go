@@ -153,6 +153,60 @@ func TestCoordinatorDownReason(t *testing.T) {
 	}
 }
 
+// A pane that fell back to a shell is "exited" for every prompt shape; a live agent's last line never is, and the agent's
+// own chrome wins over a line that looks like a prompt.
+func TestCoordinatorDownReasonShellPrompts(t *testing.T) {
+	shells := []string{
+		"user@host ~ %",
+		"user@host ~ % ls -la",
+		"user@my-mac-03 feedback-coordinator % claude --resume 939b1574",
+		"user@host.example.com:~/src$",
+		"user@host:~/src$ git status",
+		"user@host:~/src (main)$ git status",
+		"[user@host src]$",
+		"[user@host src]$ make",
+		"root@host:/#",
+		"root@host:/etc# cat hosts",
+		"(venv) user@host dir %",
+		"(venv) user@host:~/dir$ python x.py",
+		"user@host ~>",
+		"user@host ~/dir> ls",
+		"feedback-coordinator %",
+		"~/src (main) $",
+		"bash-5.2$",
+		"$",
+		"%",
+		"zsh: killed     claude",
+	}
+	for _, line := range shells {
+		if got := coordinatorDownReason("some earlier output\n" + line + " \n"); got != "exited" {
+			t.Errorf("shell line %q = %q, want exited", line, got)
+		}
+		if got := coordinatorDownReason(line + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"); got != "" {
+			t.Errorf("shell line %q above live chrome = %q, want alive", line, got)
+		}
+	}
+	live := []string{
+		"❯",
+		"❯ fix the build",
+		">",
+		"> mail user@example.com about it",
+		"Context left: 40%",
+		"Downloading 100%",
+		"Sent to user@example.com",
+		"user@example.com: the invoice is $5 more",
+		"user@example.com got 3 replies",
+		"Costs $5 a month",
+		"# Summary",
+		"✻ Baked for 8s",
+	}
+	for _, line := range live {
+		if got := coordinatorDownReason("some earlier output\n" + line + "\n"); got != "" {
+			t.Errorf("live line %q = %q, want alive", line, got)
+		}
+	}
+}
+
 func TestCoordWatchdogRelaunchesExitedPaneAndHonorsCooldown(t *testing.T) {
 	tmp := t.TempDir()
 	coordDir := filepath.Join(tmp, "coord")

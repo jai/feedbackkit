@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -376,11 +377,24 @@ func coordinatorDownReason(screen string) string {
 			}
 		}
 	}
-	if !hasChrome && (strings.HasSuffix(lastLine, "%") || strings.HasSuffix(lastLine, "$") ||
-		strings.Contains(lastLine, "@borg-cube-") || strings.Contains(lastLine, "zsh: ")) {
+	if !hasChrome && looksLikeShell(lastLine) {
 		return "exited"
 	}
 	return ""
+}
+
+var (
+	// emptyPromptRe is a line that ends in a prompt sign with nothing typed after it. A digit before "%" is a percentage,
+	// such as a progress line of a live agent.
+	emptyPromptRe = regexp.MustCompile(`(?:^|[^0-9])%$|\$$`)
+	// userHostPromptRe is a prompt that starts with user@host and a folder, with or without a typed command:
+	// "user@host dir % ls", "user@host:~/dir$", "[user@host dir]$", "(venv) user@host:/#", "user@host ~>".
+	userHostPromptRe = regexp.MustCompile(`^(?:\(\S+\) )?\[?[\w.-]+@[\w.-]+[: ]\s?\S*?\]?(?: \([^)]*\))?(?:\s?[%$#]|>)(?:\s|$)`)
+)
+
+// looksLikeShell reports whether the last line of a pane is a shell prompt or a zsh error, so the agent is gone.
+func looksLikeShell(line string) bool {
+	return emptyPromptRe.MatchString(line) || userHostPromptRe.MatchString(line) || strings.Contains(line, "zsh: ")
 }
 
 // scanSessionLimit asks `claude-switch limits --scan-session` to record a limit before failover. claude-switch knows which
