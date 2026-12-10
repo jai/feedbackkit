@@ -8,6 +8,18 @@ public protocol FeedbackConnection: Sendable {
     func send<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
         _ path: String, _ body: Body, as type: Answer.Type
     ) async throws -> Answer
+    /// A PATCH of a JSON body (Rename…). A connection without it refuses, so Rename says it can't here.
+    func update<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
+        _ path: String, _ body: Body, as type: Answer.Type
+    ) async throws -> Answer
+}
+
+extension FeedbackConnection {
+    public func update<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
+        _ path: String, _ body: Body, as type: Answer.Type
+    ) async throws -> Answer {
+        throw FeedbackRefusal(status: 501, message: "Renaming isn’t available on this connection.")
+    }
 }
 
 /// A Worker refused a request: its status, and its own words when it gave some.
@@ -45,8 +57,20 @@ public struct URLFeedbackConnection: FeedbackConnection {
     public func send<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
         _ path: String, _ body: Body, as type: Answer.Type
     ) async throws -> Answer {
+        try await json("POST", path, body, as: type)
+    }
+
+    public func update<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
+        _ path: String, _ body: Body, as type: Answer.Type
+    ) async throws -> Answer {
+        try await json("PATCH", path, body, as: type)
+    }
+
+    private func json<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
+        _ method: String, _ path: String, _ body: Body, as type: Answer.Type
+    ) async throws -> Answer {
         var request = try await request(path)
-        request.httpMethod = "POST"
+        request.httpMethod = method
         request.httpBody = try JSONEncoder().encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return try await answer(request, as: type)

@@ -35,6 +35,8 @@ struct FeedbackListView: View {
     @State var isScrolling = false
     @State var pendingDeleteThread: FeedbackThread?
     @State var actionFailure: ActionFailure?
+    /// Rename…: the chat and the name being typed, while its prompt is up.
+    @State var renaming: RenamePrompt?
     @State var pendingActionIDs: Set<String> = []
 
     var unsent: FeedbackRoute? {
@@ -168,6 +170,12 @@ struct FeedbackListView: View {
             titleVisibility: .visible
         ) {
             deleteConfirmationButtons
+        }
+        .alert(
+            "Rename chat",
+            isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+        ) {
+            renameFields
         }
         .alert(
             actionFailure.map { "Couldn’t update \($0.title)" } ?? "",

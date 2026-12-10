@@ -4,7 +4,8 @@ import Foundation
 /// One feature request, as the Worker lists it (`worker/src/feedback.ts` in Agent Pager's pr-worker).
 public struct FeedbackThread: Decodable, Equatable, Identifiable, Hashable, Sendable {
     public let id: String
-    public let title: String
+    /// Its name: set once, by the sender's Rename… or the agent's first title, and kept (docs/worker.md#titles).
+    public internal(set) var title: String
     public let createdAt: String
     /// The coding thread behind this feedback, when the runner has started it. Hosts can show their live row data.
     public let thread: FeedbackAgentThread?
@@ -361,6 +362,21 @@ public struct FeedbackClient: Sendable {
 
     func chat(_ thread: String) async throws -> FeedbackChat {
         try await connection.read("\(Self.root)/\(thread)", as: FeedbackChat.self)
+    }
+
+    /// The longest name the Worker keeps (`PATCH /feedback/{id}`, docs/api.md).
+    static let titleLimit = 140
+
+    /// The sender's name as the Worker keeps it: one line, single spaces; nil when it has no word or is too long.
+    static func renameTitle(_ name: String) -> String? {
+        let title = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return title.isEmpty || title.count > titleLimit ? nil : title
+    }
+
+    /// Renames the chat, as the sender's: no agent's title replaces it afterwards.
+    func rename(_ thread: String, to title: String) async throws {
+        struct Body: Encodable { let title: String }
+        _ = try await connection.update("\(Self.root)/\(thread)", Body(title: title), as: FeedbackChat.self)
     }
 
     /// To the thread, or as a new request when there is none: that makes the thread.

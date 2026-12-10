@@ -323,6 +323,38 @@ extension FeedbackRequestsModel {
     }
 }
 
+/// Rename… (docs/worker.md#titles): the sender's own name for a chat, which no agent's title replaces.
+extension FeedbackRequestsModel {
+    /// Whether a chat can be renamed: an issue chat keeps its title, and the Coordinator its name.
+    func canRename(_ thread: FeedbackThread) -> Bool {
+        !isIssueMode && !thread.isCoordinator
+    }
+
+    /// Renames the chat, shown on its row once the Worker has it. An empty name, or the one it has, changes nothing.
+    func rename(_ id: String, to name: String) async -> Result<Void, ChatActionError> {
+        guard let index = list.threads.firstIndex(where: { $0.id == id }) else {
+            return .failure(.unavailable)
+        }
+        guard let title = FeedbackClient.renameTitle(name) else {
+            return .failure(ChatActionError("A name is 1 to \(FeedbackClient.titleLimit) characters."))
+        }
+        guard title != list.threads[index].title else {
+            return .success(())
+        }
+        if client.samples == nil {
+            do {
+                try await client.rename(id, to: title)
+            } catch {
+                return .failure(ChatActionError(error.localizedDescription))
+            }
+        }
+        if let index = list.threads.firstIndex(where: { $0.id == id }) {
+            list.threads[index].title = title
+        }
+        return .success(())
+    }
+}
+
 /// Archive on this device (#14).
 extension FeedbackRequestsModel {
     func archive(_ thread: String) {

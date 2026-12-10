@@ -125,7 +125,8 @@ extension FeedbackListView {
             hooks: hooks,
             isPending: isPending,
             onArchive: { action in performAction(action, on: thread) },
-            onRequestDelete: { pendingDeleteThread = thread }
+            onRequestDelete: { pendingDeleteThread = thread },
+            onRename: model.canRename(thread) ? { renaming = RenamePrompt(thread: thread) } : nil
         ))
     }
 
@@ -346,11 +347,20 @@ private struct FeedbackRowActionsModifier: ViewModifier {
     let isPending: Bool
     let onArchive: (@escaping ChatThreadActions.Action) -> Void
     let onRequestDelete: () -> Void
+    /// Rename…, in the row's menu: nil where the chat keeps its name (an issue chat, the Coordinator).
+    var onRename: (() -> Void)?
 
     func body(content: Content) -> some View {
         let withMenu = Group {
-            if hooks.archive != nil || hooks.delete != nil {
-                content.contextMenu { actionButtons }
+            if hooks.archive != nil || hooks.delete != nil || onRename != nil {
+                content.contextMenu {
+                    if let onRename {
+                        Button("Rename…", systemImage: "pencil", action: onRename)
+                            .chatTextStyle(.control)
+                            .disabled(isPending)
+                    }
+                    actionButtons
+                }
             } else {
                 content
             }
