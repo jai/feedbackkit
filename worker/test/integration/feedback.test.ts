@@ -11,6 +11,7 @@ import {
   type FeedbackStore,
   parseAgentSide,
   parseFeedbackInput,
+  renameChat,
   runnerAgent,
   runnerClaim,
   runnerPoll,
@@ -341,16 +342,42 @@ test("the list returns each chat's title and full initial message, and runner up
   assert.equal(updated.title, "Increase toolbar sync button size");
   assert.equal(updated.initialMessage, initialText);
 
-  // A title-only follow-up update advances seq and preserves initialMessage.
-  const seqBefore = (await store.db.prepare("SELECT seq FROM chats WHERE id = ?").bind(chat).first<{ seq: number }>())!
-    .seq;
+  // A second title without a rename is a no-op: the name stays, and nothing moves.
+  const seqOf = async () =>
+    (await store.db.prepare("SELECT seq FROM chats WHERE id = ?").bind(chat).first<{ seq: number }>())!.seq;
+  const seqBefore = await seqOf();
   assert.equal(await runnerAgent(store, chat, side, "Increase sync button tap target"), 200);
-  const seqAfter = (await store.db.prepare("SELECT seq FROM chats WHERE id = ?").bind(chat).first<{ seq: number }>())!
-    .seq;
-  assert.equal(seqAfter, seqBefore + 1);
-  const renamed = (await feedbackList(store, 6_500)).threads.find((t) => t.id === chat)!;
-  assert.equal(renamed.title, "Increase sync button tap target");
-  assert.equal(renamed.initialMessage, initialText);
+  assert.equal(await seqOf(), seqBefore, "a refused title is not a change");
+  const kept = (await feedbackList(store, 6_500)).threads.find((t) => t.id === chat)!;
+  assert.equal(kept.title, "Increase toolbar sync button size");
+  assert.equal(kept.initialMessage, initialText);
+
+  // An agent's deliberate rename takes, and moves the chat on.
+  const renamedBy = async (title: string, write: "agent_rename" | "agent_rename_by_user_request") =>
+    runnerAgent(store, chat, side, title, undefined, undefined, undefined, write);
+  assert.equal(await renamedBy("Increase sync button tap target", "agent_rename"), 200);
+  assert.equal(await seqOf(), seqBefore + 1);
+  assert.equal(
+    (await feedbackList(store, 6_600)).threads.find((t) => t.id === chat)!.title,
+    "Increase sync button tap target",
+  );
+
+  // The sender's rename wins: an agent's rename after it changes nothing; one the sender asked for does.
+  assert.equal(await renameChat(store, chat, { title: "  Sync  button " }), 200);
+  assert.equal(await renamedBy("Agent's idea", "agent_rename"), 200);
+  assert.equal(await runnerAgent(store, chat, side, "Agent's other idea"), 200);
+  assert.equal((await feedbackList(store, 6_700)).threads.find((t) => t.id === chat)!.title, "Sync button");
+  assert.equal(await renamedBy("Sync button (toolbar)", "agent_rename_by_user_request"), 200);
+  assert.equal((await feedbackList(store, 6_800)).threads.find((t) => t.id === chat)!.title, "Sync button (toolbar)");
+  assert.equal(await renamedBy("Agent's idea", "agent_rename"), 200);
+  assert.equal(
+    (await feedbackList(store, 6_900)).threads.find((t) => t.id === chat)!.title,
+    "Sync button (toolbar)",
+    "a name the sender asked for is the sender's",
+  );
+  assert.equal(await renameChat(store, chat, { title: "" }), 400);
+  assert.equal(await renameChat(store, chat, { title: 7 }), 400);
+  assert.equal(await renameChat(store, "fb_0000000000000000", { title: "Nope" }), 404);
 
   // Editing a pending first message updates initialMessage in the list.
   const [first] = await runnerPoll(store, true, 7_000);

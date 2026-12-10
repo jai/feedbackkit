@@ -3,6 +3,7 @@ import { buildAutoChangelogUpsert, normalizeArea, normalizeBuilderAgent, normali
 import type { Chat, ChatMessage } from "./chat.ts";
 import { parsePreferredAgent, parsePreferredModel } from "./eval-parser.ts";
 import { parseShipped, type Shipped } from "./shipped.ts";
+import { applyTitleWrite, titleOwnerOf, type TitleOwner, type TitleWrite } from "./title-owner.ts";
 
 export { isWorkingFresh, WORKING_STALE_MS, type ThreadAgentState };
 
@@ -249,6 +250,7 @@ interface ChatRow {
   area?: string | null;
   preferred_agent?: string | null;
   preferred_model?: string | null;
+  title_set_by?: string;
 }
 
 interface MessageRow {
@@ -291,7 +293,7 @@ async function chatRow(store: FeedbackStore, chat: string, kind: "agent" | "issu
   return store.db
     .prepare(
       "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name, is_coordinator, area," +
-        " preferred_agent, preferred_model FROM chats" +
+        " preferred_agent, preferred_model, title_set_by FROM chats" +
         " WHERE id = ? AND app = ? AND login = ? AND kind = ?",
     )
     .bind(chat, store.app, store.login, kind)
@@ -722,14 +724,16 @@ export async function addMessage(
     writes.push(
       store.db
         .prepare(
-          "INSERT INTO chats (id, app, login, kind, title, created_at, sender_name, is_coordinator, preferred_agent, preferred_model)" +
-            " VALUES (?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO chats (id, app, login, kind, title, title_set_by, created_at, sender_name, is_coordinator," +
+            " preferred_agent, preferred_model) VALUES (?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(
           id,
           store.app,
           store.login,
           title,
+          // The coordinator's chat is named for what it is; any other chat waits for its first title.
+          (isCoordinator ? "agent" : "unset") satisfies TitleOwner,
           now,
           store.name ?? null,
           isCoordinator,
@@ -1289,15 +1293,22 @@ export async function messageImage(
   return { bytes: Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0)), mediaType: image.media_type };
 }
 
-/** A chat's title, area, creation time, and agent side as it stands, before the runner replaces the side. */
+/** A chat's title and who set it, area, creation time, and agent side as it stands, before the runner replaces the side. */
 export async function chatSide(
   store: FeedbackStore,
   chat: string,
-): Promise<{ title: string; area: string | null; createdAt: number; agent: AgentSide | null } | null> {
+): Promise<{
+  title: string;
+  titleSetBy: TitleOwner;
+  area: string | null;
+  createdAt: number;
+  agent: AgentSide | null;
+} | null> {
   const row = await chatRow(store, chat);
   return row
     ? {
         title: row.title,
+        titleSetBy: titleOwnerOf(row.title_set_by),
         area: row.area ?? null,
         createdAt: Number(row.created_at) || 0,
         agent: row.agent ? (JSON.parse(row.agent) as AgentSide) : null,
@@ -1346,11 +1357,17 @@ export async function runnerAgent(
   area?: string,
   builder?: { agent?: string; model?: string },
   appRepo?: string | null,
+  titleWrite: Exclude<TitleWrite, "user_rename"> = "agent_set",
 ): Promise<404 | 200> {
   const before = await chatSide(store, chat);
   if (!before) {
     return 404;
   }
+  // A title the table refuses (a second `--title`, or any agent's over the sender's own name) changes nothing.
+  const named =
+    title === undefined
+      ? { title: before.title, owner: before.titleSetBy, accepted: false }
+      : applyTitleWrite({ title: before.title, owner: before.titleSetBy }, titleWrite, title);
   const { results } = await store.db
     .prepare("SELECT id, text, at FROM agent_messages WHERE chat = ?")
     .bind(chat)
@@ -1370,7 +1387,7 @@ export async function runnerAgent(
     was.thread?.host !== agent.thread?.host ||
     was.thread?.id !== agent.thread?.id ||
     JSON.stringify(was.shipped ?? null) !== JSON.stringify(agent.shipped ?? null) ||
-    (title !== undefined && title !== before.title) ||
+    named.title !== before.title ||
     (area !== undefined && area !== before.area);
   const steps = changed.length + (changed.length || stateMoved ? 1 : 0);
   const writes: D1PreparedStatement[] = [];
@@ -1387,12 +1404,12 @@ export async function runnerAgent(
       ),
     );
   }
-  const nextTitle = title !== undefined ? title : before.title;
+  const nextTitle = named.title;
   const nextArea = area !== undefined ? area : before.area;
   writes.push(
     store.db
       .prepare(
-        "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ?, title = ?, area = ?" +
+        "UPDATE chats SET agent = ?, thread_host = ?, thread_id = ?, title = ?, title_set_by = ?, area = ?" +
           " WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
       )
       .bind(
@@ -1400,6 +1417,7 @@ export async function runnerAgent(
         agent.thread?.host ?? null,
         agent.thread?.id ?? null,
         nextTitle,
+        named.owner,
         nextArea,
         chat,
         store.app,
@@ -1425,6 +1443,33 @@ export async function runnerAgent(
     writes.push(store.db.prepare("UPDATE changelog_entries SET area = ? WHERE chat_id = ?").bind(area, chat));
   }
   await store.db.batch(writes);
+  return 200;
+}
+
+/**
+ * The sender renames one of their own agent chats (`PATCH /feedback/{id} {title}`). The sender's name always wins and
+ * is never overwritten by an agent's title (worker/src/title-owner.ts). Answers 404 when the chat is not theirs, 400
+ * for a title that is not one, else 200; the chat moves on so every list shows the new name.
+ */
+export async function renameChat(store: FeedbackStore, chat: string, body: unknown): Promise<400 | 404 | 200> {
+  const title = parseAgentTitle(body);
+  if (title === null || title === undefined || title === "") {
+    return 400;
+  }
+  const before = await chatSide(store, chat);
+  if (!before) {
+    return 404;
+  }
+  const named = applyTitleWrite({ title: before.title, owner: before.titleSetBy }, "user_rename", title);
+  if (!named.accepted) {
+    return 400;
+  }
+  await store.db
+    .prepare(
+      "UPDATE chats SET seq = seq + 1, title = ?, title_set_by = ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
+    )
+    .bind(named.title, named.owner, chat, store.app, store.login)
+    .run();
   return 200;
 }
 

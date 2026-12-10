@@ -20,12 +20,14 @@ import { getEvalsResponse, postEvalResponse } from "./eval-store.ts";
 import { metricsHtmlResponse, metricsJsonResponse } from "./metrics.ts";
 import { modelsHtmlResponse } from "./models-dashboard.ts";
 import { aboutThreadsHtmlResponse, aboutThreadsJsonResponse } from "./tracker.ts";
+import { parseTitleIntent } from "./title-owner.ts";
 import { worldviewResponse } from "./worldview.ts";
 import {
   addFeedback,
   chatOfRef,
   chatSide,
   deleteChat,
+  renameChat,
   messageImage,
   newUpload,
   putUpload,
@@ -249,6 +251,9 @@ async function feedbackRoute(
       ? deleteRoute(id, store, env)
       : Response.json({ error: "Only the test app's chats can be deleted." }, { status: 403 });
   }
+  if (request.method === "PATCH") {
+    return renameRoute(id, role, store, env, await bodyOf(request));
+  }
   const now = Date.now();
   let refusedVideo = false;
   if (role !== "issue") {
@@ -342,6 +347,32 @@ async function feedbackRoute(
     );
   }
   const chat = target ? await issueChat(context, target) : null;
+  return chat ? Response.json(chat) : notFound();
+}
+
+/** The sender's new name for one of their agent chats (`PATCH /feedback/{id} {title}`, docs/api.md). */
+async function renameRoute(
+  id: string | undefined,
+  role: Role,
+  store: FeedbackStore,
+  env: FeatureKitEnv,
+  body: unknown,
+): Promise<Response> {
+  if (!id) {
+    return notFound();
+  }
+  if (role === "issue") {
+    return Response.json({ error: "A public issue keeps its title." }, { status: 403 });
+  }
+  const status = await renameChat(store, id, body);
+  if (status === 404) {
+    return notFound();
+  }
+  if (status === 400) {
+    return Response.json({ error: "A title is 1 to 140 characters." }, { status: 400 });
+  }
+  await chatChanged(env, id);
+  const chat = await feedbackChat(store, id, Date.now());
   return chat ? Response.json(chat) : notFound();
 }
 
@@ -488,21 +519,25 @@ async function runnerRoute(
   }
   const agent = parseAgentSide(body, now);
   const title = parseAgentTitle(body);
+  const titleWrite = parseTitleIntent(body);
   const area = parseAgentArea(body);
   const builder = parseAgentBuilder(body);
-  if (!agent || title === null || area === null || builder === null) {
+  if (!agent || title === null || titleWrite === null || area === null || builder === null) {
     return Response.json({ error: "not an agent side" }, { status: 400 });
   }
   const before = await chatSide(sender.store, chat);
-  const status = await runnerAgent(sender.store, chat, agent, title, area, builder, sender.config.repo);
-  if (status === 200) {
-    await chatChanged(env, chat);
-    const push = before ? agentPush(sender.app, chat, title ?? before.title, before.agent, agent) : null;
-    if (push) {
-      await later(pushTo(env, sender, push));
-    }
+  const status = await runnerAgent(sender.store, chat, agent, title, area, builder, sender.config.repo, titleWrite);
+  if (status !== 200) {
+    return Response.json({ error: "no such chat" }, { status });
   }
-  return Response.json(status === 200 ? { ok: true } : { error: "no such chat" }, { status });
+  await chatChanged(env, chat);
+  // The chat's name as it stands after the table: the runner keeps this, not the title it asked for.
+  const after = await chatSide(sender.store, chat);
+  const push = before ? agentPush(sender.app, chat, after?.title ?? before.title, before.agent, agent) : null;
+  if (push) {
+    await later(pushTo(env, sender, push));
+  }
+  return Response.json({ ok: true, title: after?.title, title_set_by: after?.titleSetBy });
 }
 
 async function imageRoute(name: string, env: FeatureKitEnv): Promise<Response> {

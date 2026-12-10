@@ -325,7 +325,9 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	login := fs.String("login", "", "sender GitHub login (auto-resolved from chat record if omitted)")
 	working := fs.Bool("working", false, "whether the agent is still actively working")
 	activity := fs.String("activity", "", "optional short working status line (<=80 chars)")
-	title := fs.String("title", "", "optional concise agentic title/description of the feedback request (<=140 chars)")
+	title := fs.String("title", "", "the chat's name, what it is about (<=140 chars): set once; later ones are ignored unless --rename")
+	rename := fs.Bool("rename", false, "with --title: rename the chat on purpose. Never overrides a name the sender gave it")
+	renameByUserRequest := fs.Bool("rename-by-user-request", false, "with --title: rename because the sender explicitly asked. Wins over any name")
 	area := fs.String("area", "", "optional Feature Area tag (<=40 chars, e.g. Alerts, Workspaces, PR Diff)")
 	category := fs.String("category", "", "optional changelog category override (feature|fix|design|perf|ops)")
 	builderAgent := fs.String("builder-agent", "", "optional builder agent override (auto-resolved from run.json if omitted)")
@@ -340,15 +342,35 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	if *chatID == "" {
 		return errors.New("--chat is required")
 	}
+	intent, err := titleIntentOf(*title, *rename, *renameByUserRequest)
+	if err != nil {
+		return err
+	}
 	if cfg.WorkerURL == "" || cfg.RunnerToken == "" {
 		return errors.New("FEEDBACKKIT_URL and FEEDBACKKIT_RUNNER_TOKEN are required")
 	}
 	return postReply(ctx, cfg, replyInput{
 		ChatID: *chatID, Text: *text, App: *app, Login: *login,
-		Working: *working, Activity: *activity, Title: *title, Area: *area,
+		Working: *working, Activity: *activity, Title: *title, TitleIntent: intent, Area: *area,
 		Category: *category, BuilderAgent: *builderAgent, BuilderModel: *builderModel,
 		Ships: ships, AfterMedia: afterMedia, Ask: *ask,
 	})
+}
+
+// titleIntentOf reads the rename flags: none is an ordinary title (set once), and either needs a --title.
+func titleIntentOf(title string, rename, byUserRequest bool) (string, error) {
+	switch {
+	case rename && byUserRequest:
+		return "", errors.New("pass one of --rename and --rename-by-user-request")
+	case (rename || byUserRequest) && strings.TrimSpace(title) == "":
+		return "", errors.New("--rename and --rename-by-user-request need --title")
+	case byUserRequest:
+		return worker.TitleIntentRenameByUserRequest, nil
+	case rename:
+		return worker.TitleIntentRename, nil
+	default:
+		return "", nil
+	}
 }
 
 // replyInput is one `rex-runner reply`: its flags, parsed.
@@ -357,13 +379,15 @@ type replyInput struct {
 	Working                  bool
 	Activity                 string
 	Title                    string
-	Area                     string
-	Category                 string
-	BuilderAgent             string
-	BuilderModel             string
-	Ships                    []string
-	AfterMedia               []string
-	Ask                      bool
+	// TitleIntent is empty (an ordinary, set-once title) or one of the worker.TitleIntent* renames.
+	TitleIntent  string
+	Area         string
+	Category     string
+	BuilderAgent string
+	BuilderModel string
+	Ships        []string
+	AfterMedia   []string
+	Ask          bool
 }
 
 // postReply records the reply on the chat's record and posts the chat's whole agent side to the Worker.
@@ -411,7 +435,8 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 		}
 		// The latest reply says whether a question is open.
 		loaded.Asks = in.Ask
-		if normalizedTitle != "" {
+		if normalizedTitle != "" && loaded.Title == "" {
+			// Kept until the Worker says what the name is now; it, not this reply, decides (worker/src/title-owner.ts).
 			loaded.Title = normalizedTitle
 		}
 		if normalizedArea != "" {
@@ -440,7 +465,7 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 				builderModel = strings.TrimSpace(run.Model)
 			}
 		}
-		if err := wc.PostAgent(ctx, worker.AgentSidePayload{
+		answer, err := wc.PostAgentAnswer(ctx, worker.AgentSidePayload{
 			App:          loaded.App,
 			Login:        loaded.Login,
 			Chat:         loaded.ChatID,
@@ -451,11 +476,22 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 			Shipped:      loaded.Shipped,
 			Asks:         loaded.Asks,
 			Title:        normalizedTitle,
+			TitleIntent:  in.TitleIntent,
 			Area:         normalizedArea,
 			BuilderAgent: builderAgent,
 			BuilderModel: builderModel,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if answer.Title != "" && answer.Title != loaded.Title {
+			loaded.Title = answer.Title
+			if err := state.SaveChat(cfg.StateDir, loaded); err != nil {
+				return err
+			}
+		}
+		if normalizedTitle != "" && answer.Title != "" && answer.Title != normalizedTitle {
+			fmt.Fprintf(os.Stderr, "title kept as %q (set by %s): names are set once; pass --rename, or --rename-by-user-request when the sender asked\n", answer.Title, answer.TitleSetBy)
 		}
 		rec = loaded
 		msgCount = len(msgs)
@@ -1518,7 +1554,7 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		RequestedAgent: reqAgent,
 		RequestedModel: reqModel,
 		Summary: fmt.Sprintf(
-			"%s (%s): %s | Reply via: feedbackkit-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
+			"%s (%s): %s | Reply via: feedbackkit-runner reply --chat %s --title \"...\" --text \"...\" (the first --title names the chat once; add --ask when the reply asks them a question)",
 			claimed.Login, claimed.Role, excerpt, claimed.Chat,
 		),
 		Attachments:  userMsg.Attachments,

@@ -14,6 +14,7 @@ App routes, on the app's backend with the app's own auth:
 | `POST /feedback` | `{text, build?, images?, client_ref?}` | the new chat |
 | `GET /feedback/{id}` | | the chat; `404` none |
 | `POST /feedback/{id}` | as above | the chat, with the message added |
+| `PATCH /feedback/{id}` | `{title}`: 1–140 characters | the chat, renamed; the sender's name always wins over an agent's ([worker.md](worker.md#titles)). `400` a bad title, `403` an issue chat, `404` none |
 | `DELETE /feedback/{id}` | | `{ok}`: the chat is gone; only a [test app](#the-test-app)'s chats, `403` for any other app |
 
 - A chat: `{id, messages: [{id, role: "you" \| "agent", text, anchor: null, images, status?}], isWorking, activity, problem,

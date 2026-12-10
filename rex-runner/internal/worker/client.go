@@ -321,8 +321,13 @@ type AgentSidePayload struct {
 	Shipped json.RawMessage `json:"shipped,omitempty"`
 	// Asks says the agent's last word is a question for the sender: the chat's row shows Needs you until they answer.
 	Asks bool `json:"asks,omitempty"`
-	// Title is an optional concise agentic summary/description of the request (<=140 chars), replacing the raw first-line title.
+	// Title is an optional concise name for the request (<=140 chars). The Worker keeps a chat's name once it is set:
+	// a later Title is ignored unless TitleIntent asks for a rename, and the sender's own rename always wins.
 	Title string `json:"title,omitempty"`
+	// TitleIntent says what Title is: TitleIntentSet (empty: the same) names an unnamed chat only, TitleIntentRename
+	// renames on purpose (never over the sender's own name), TitleIntentRenameByUserRequest renames because the
+	// sender asked, and carries their authority.
+	TitleIntent string `json:"title_intent,omitempty"`
 	// Area is an optional Feature Area tag (<=40 chars, e.g. "Alerts", "Workspaces", "PR Diff").
 	Area string `json:"area,omitempty"`
 	// BuilderAgent / BuilderModel record which builder agent & model produced the shipped change.
@@ -334,14 +339,35 @@ type AgentSidePayload struct {
 
 // PostAgent pushes the agent's messages and working status to `POST /runner/agent`.
 func (c *Client) PostAgent(ctx context.Context, payload AgentSidePayload) error {
+	_, err := c.PostAgentAnswer(ctx, payload)
+	return err
+}
+
+// The title intents `POST /runner/agent` takes (worker/src/title-owner.ts).
+const (
+	TitleIntentSet                 = "set"
+	TitleIntentRename              = "rename"
+	TitleIntentRenameByUserRequest = "rename_by_user_request"
+)
+
+// AgentAnswer is what `POST /runner/agent` answers: the chat's name as it stands after the side, and who set it.
+// Both are empty from a Worker that does not say, and when the chat is gone.
+type AgentAnswer struct {
+	Title      string `json:"title"`
+	TitleSetBy string `json:"title_set_by"`
+}
+
+// PostAgentAnswer posts the agent side like PostAgent and answers the chat's name as the Worker kept it.
+func (c *Client) PostAgentAnswer(ctx context.Context, payload AgentSidePayload) (AgentAnswer, error) {
 	if payload.Messages == nil {
 		payload.Messages = []AgentMessage{}
 	}
-	code, err := c.postJSON(ctx, "agent", payload, nil)
+	var answer AgentAnswer
+	code, err := c.postJSON(ctx, "agent", payload, &answer)
 	if code == http.StatusNotFound {
-		return nil
+		return AgentAnswer{}, nil
 	}
-	return err
+	return answer, err
 }
 
 // Result reports delivered/failed back to `POST /runner/result`.

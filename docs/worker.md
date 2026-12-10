@@ -52,7 +52,7 @@ bodies carry the item's `app` and `login`; a claim answers them back with `repo`
 | `/runner/claim` | `{chat, message}` | `{ok, text, build, first, title, images, videos}`; `409` not pending; `404` |
 | `/runner/media` | `{chat, message, index}` | the message's `index`th attachment, its bytes with their `Content-Type`; `404` |
 | `/runner/result` | `{chat, message, status: "delivered" \| "failed", detail?}` | `{ok}`; `409` not claimed |
-| `/runner/agent` | `{chat, messages: [{id, text, at}], isWorking, activity, thread, shipped?, ended?, asks?, title?, summary?}` | `{ok}`; `404` no chat; `400` a bad side |
+| `/runner/agent` | `{chat, messages: [{id, text, at}], isWorking, activity, thread, shipped?, ended?, asks?, title?, summary?, title_intent?}` | `{ok, title, title_set_by}`: the chat's name as it stands; `404` no chat; `400` a bad side |
 | `/runner/wait` | `{since, ms}`: the wake count the runner last saw, and how long to hold (at most 25,000) | `{seq}`; `404` no long poll |
 
 - A message is `pending` → `delivering` (claim) → `delivered` or `failed` (result). A claim is a compare-and-swap on
@@ -68,9 +68,31 @@ bodies carry the item's `app` and `login`; a claim answers them back with `repo`
   shows the chat read-only. `asks: true` says the agent's last word is a question for the sender (rex-runner's
   `reply --ask`): the row needs them until they send a message, even while `isWorking`. Each post says it anew, so a
   post without `asks` takes the question back.
+- `title` names the chat; `activity` is the line under the name that says what the agent is working on now, and
+  changes freely. See [Titles](#titles).
 - A claim's `images` are the message's screenshots inline (`{media_type, data}`); its `videos`
   (`[{index, media_type, size, duration_ms}]`) are only named, and `media` fetches each one's bytes.
 - Storage ([below](#storage)): a message is in D1 before its send answers.
+
+## Titles
+
+A chat's title is what it is about, set once, so the sender can find the chat again. What the agent is doing now goes
+in `activity`, the "Working on" line under the title. `chats.title_set_by` says who set the title: `unset` (only the
+first message's summary), `agent` or `user` (the sender). `worker/src/title-owner.ts` holds the whole transition table,
+and each write goes through it:
+
+| Title set by | Agent's `title` (`reply --title`) | `title_intent: "rename"` (`--rename`) | `"rename_by_user_request"` (`--rename-by-user-request`) | Sender's rename (`PATCH /feedback/{id}`) |
+|---|---|---|---|---|
+| `unset` | taken, now `agent` | taken, now `agent` | taken, now `user` | taken, now `user` |
+| `agent` | ignored | taken | taken, now `user` | taken, now `user` |
+| `user` | ignored | ignored | taken | taken |
+
+- The sender's own name always wins. An agent may rename over it only when the sender asked for that, and the name it
+  sets is then the sender's.
+- A refused title changes nothing, so the chat does not move on. The answer says the name that was kept, and
+  `reply` prints it.
+- The coordinator's chat is `agent` from the start. Migration `0011_title_owner.sql` counts every chat made before it
+  as set (`agent`).
 
 ## Storage
 

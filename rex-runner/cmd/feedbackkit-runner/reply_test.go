@@ -107,3 +107,85 @@ func TestReplyTitleSetsNormalizedTitleWithoutResendingWhenOmitted(t *testing.T) 
 		t.Fatalf("follow-up without --title should omit title: %v", (*posts)[1])
 	}
 }
+
+// titleServer answers `/runner/agent` as the Worker does since titles are set once: with the name as it stands.
+func titleServer(t *testing.T, answer func(body map[string]any) (title, setBy string)) (config.Config, *[]map[string]any) {
+	t.Helper()
+	posts := &[]map[string]any{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("agent side is not JSON: %v", err)
+		}
+		*posts = append(*posts, body)
+		title, setBy := answer(body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "title": title, "title_set_by": setBy})
+	}))
+	t.Cleanup(srv.Close)
+	return config.Config{StateDir: t.TempDir(), WorkerURL: srv.URL, RunnerToken: "tok"}, posts
+}
+
+func TestReplyRenameFlagsSendTheirIntentAndTheRecordKeepsTheWorkersName(t *testing.T) {
+	cfg, posts := titleServer(t, func(map[string]any) (string, string) { return "First name", "agent" })
+	ctx := context.Background()
+	base := []string{"--chat", "fb_3", "--app", "notes", "--login", "octocat"}
+
+	cases := []struct {
+		flags  []string
+		intent any
+	}{
+		{[]string{"--title", "First name"}, nil},
+		{[]string{"--title", "Second name"}, nil},
+		{[]string{"--title", "Renamed", "--rename"}, "rename"},
+		{[]string{"--title", "Asked for", "--rename-by-user-request"}, "rename_by_user_request"},
+	}
+	for i, c := range cases {
+		if err := cmdReply(ctx, cfg, append(append([]string{}, base...), c.flags...)); err != nil {
+			t.Fatal(err)
+		}
+		if got := (*posts)[i]["title_intent"]; got != c.intent {
+			t.Fatalf("%v: title_intent %v, want %v", c.flags, got, c.intent)
+		}
+		rec, err := state.LoadChat(cfg.StateDir, "fb_3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.Title != "First name" {
+			t.Fatalf("%v: the record keeps the Worker's name, got %q", c.flags, rec.Title)
+		}
+	}
+}
+
+func TestTitleIntentOfIsDecidedForEveryFlagCombination(t *testing.T) {
+	for _, title := range []string{"", "  ", "A name"} {
+		for _, rename := range []bool{false, true} {
+			for _, byUser := range []bool{false, true} {
+				intent, err := titleIntentOf(title, rename, byUser)
+				hasTitle := title != "" && title != "  "
+				switch {
+				case rename && byUser:
+					if err == nil {
+						t.Fatalf("%q rename+byUser: want an error", title)
+					}
+				case (rename || byUser) && !hasTitle:
+					if err == nil {
+						t.Fatalf("%q rename=%v byUser=%v: a rename needs a title", title, rename, byUser)
+					}
+				case byUser:
+					if err != nil || intent != "rename_by_user_request" {
+						t.Fatalf("%q byUser: %q %v", title, intent, err)
+					}
+				case rename:
+					if err != nil || intent != "rename" {
+						t.Fatalf("%q rename: %q %v", title, intent, err)
+					}
+				default:
+					if err != nil || intent != "" {
+						t.Fatalf("%q plain: %q %v", title, intent, err)
+					}
+				}
+			}
+		}
+	}
+}
