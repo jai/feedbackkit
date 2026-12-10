@@ -16,19 +16,31 @@ type ChatReply struct {
 	At   string `json:"at"`
 }
 
-// ChatRecord persists sender routing metadata and agent reply history for one FeedbackKit chat
+// UserMessage is one message of the sender's, whole, as the Worker handed it over in its claim.
+type UserMessage struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	At   string `json:"at"`
+	// Attachments says where the message's screenshots and videos were saved.
+	Attachments string `json:"attachments,omitempty"`
+}
+
+// ChatRecord persists sender routing metadata and both sides of the conversation for one FeedbackKit chat
 // so `rex-runner reply` can post incremental replies back to the user's phone/app.
 type ChatRecord struct {
-	ChatID         string      `json:"chat_id"`
-	App            string      `json:"app"`
-	Login          string      `json:"login"`
-	Repo           string      `json:"repo,omitempty"`
-	Role           string      `json:"role,omitempty"`
-	Title          string      `json:"title,omitempty"`
-	Area           string      `json:"area,omitempty"`
-	PreferredAgent string      `json:"preferred_agent,omitempty"`
-	PreferredModel string      `json:"preferred_model,omitempty"`
-	Messages       []ChatReply `json:"messages"`
+	ChatID         string `json:"chat_id"`
+	App            string `json:"app"`
+	Login          string `json:"login"`
+	Repo           string `json:"repo,omitempty"`
+	Role           string `json:"role,omitempty"`
+	Title          string `json:"title,omitempty"`
+	Area           string `json:"area,omitempty"`
+	PreferredAgent string `json:"preferred_agent,omitempty"`
+	PreferredModel string `json:"preferred_model,omitempty"`
+	// Messages is the agent's side only: every post sends all of it to the Worker as the agent's words.
+	Messages []ChatReply `json:"messages"`
+	// UserMessages is the sender's side, oldest first. It is never posted.
+	UserMessages []UserMessage `json:"user_messages,omitempty"`
 	// Shipped is the last `shipped` object sent for this chat; every reply resends it, as the Worker replaces the side.
 	Shipped json.RawMessage `json:"shipped,omitempty"`
 	// Asks is whether the last reply asked the sender a question (`reply --ask`); each reply sets it anew, and a message
@@ -38,6 +50,17 @@ type ChatRecord struct {
 	Working   bool      `json:"working,omitempty"`
 	Activity  string    `json:"activity,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// PutUserMessage keeps one message of the sender's. A message already kept (the same ID) is replaced in place.
+func (r *ChatRecord) PutUserMessage(msg UserMessage) {
+	for i := range r.UserMessages {
+		if msg.ID != "" && r.UserMessages[i].ID == msg.ID {
+			r.UserMessages[i] = msg
+			return
+		}
+	}
+	r.UserMessages = append(r.UserMessages, msg)
 }
 
 func chatPath(stateDir, chatID string) string {

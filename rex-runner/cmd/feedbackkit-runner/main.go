@@ -17,9 +17,11 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/media"
 	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
@@ -1421,6 +1423,7 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 	if reqModel == "" {
 		reqModel = strings.TrimSpace(item.PreferredModel)
 	}
+	userMsg := state.UserMessage{ID: item.Message, Text: claimed.Text, At: sentAt(item)}
 	if err := state.WithChatLock(cfg.StateDir, claimed.Chat, func() error {
 		rec, loadErr := state.LoadChat(cfg.StateDir, claimed.Chat)
 		if loadErr == nil {
@@ -1441,6 +1444,11 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		}
 		// The sender wrote: a question the agent had open is answered.
 		rec.Asks = false
+		// Kept before anything goes over the network: the claim is the one time the Worker hands the text over.
+		rec.PutUserMessage(userMsg)
+		if err := state.SaveChat(cfg.StateDir, rec); err != nil {
+			log.Printf("keep message %s in chat record %s: %v", userMsg.ID, claimed.Chat, err)
+		}
 		msgs := make([]worker.AgentMessage, 0, len(rec.Messages))
 		for _, m := range rec.Messages {
 			msgs = append(msgs, worker.AgentMessage{ID: m.ID, Text: m.Text, At: m.At})
@@ -1461,8 +1469,17 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		}
 		return state.SaveChat(cfg.StateDir, rec)
 	}); err != nil {
-		return err
+		// The message still has to reach the coordinator: the Worker does not offer it again.
+		log.Printf("chat record %s: %v", claimed.Chat, err)
 	}
+	// Attachments too are handed over only now: saved, or never seen.
+	userMsg.Attachments = claimedAttachments(ctx, cfg.RunsDir, wc, item, claimed)
+	if userMsg.Attachments != "" {
+		if err := keepAttachments(cfg.StateDir, claimed.Chat, userMsg); err != nil {
+			log.Printf("keep attachments of %s in chat record %s: %v", userMsg.ID, claimed.Chat, err)
+		}
+	}
+	excerpt, full := messageForEvent(media.Folder(cfg.RunsDir, claimed.Chat), item.Message, claimed.Text)
 	if _, _, err := appendRoutedEvent(cfg, inbox.Event{
 		Kind:           kind,
 		ChatID:         claimed.Chat,
@@ -1472,10 +1489,12 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		RequestedModel: reqModel,
 		Summary: fmt.Sprintf(
 			"%s (%s): %s | Reply via: feedbackkit-runner reply --chat %s --title \"...\" --text \"...\" (add --ask when the reply asks them a question)",
-			claimed.Login, claimed.Role, truncate(claimed.Text, 240), claimed.Chat,
+			claimed.Login, claimed.Role, excerpt, claimed.Chat,
 		),
-		// The claim is the one time the Worker hands these over: saved now, or never seen.
-		Attachments: claimedAttachments(ctx, cfg.RunsDir, wc, item, claimed),
+		Attachments:  userMsg.Attachments,
+		Message:      full.Text,
+		MessageFile:  full.File,
+		MessageChars: full.Chars,
 	}); err != nil {
 		return err
 	}
@@ -1830,7 +1849,11 @@ func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max-1] + "…"
+	cut := max - 1
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut-- // never half a character
+	}
+	return s[:cut] + "…"
 }
 
 func normalizeTitle(s string, maxRunes int) string {

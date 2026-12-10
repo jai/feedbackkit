@@ -98,6 +98,18 @@ func Save(folder, message string, images []worker.ClaimImage, videos []worker.Cl
 	return saved
 }
 
+// SaveText writes a message's whole text into folder, beside its attachments, and answers the file's path.
+func SaveText(folder, message, text string) (string, error) {
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(folder, safe(message)+"-message.txt")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 // Note is what the coordinator reads after a message's words, and hands its builders: each file's path, a video's
 // length, and how to make stills from a video to look at. Empty when the message had no attachment.
 func (s Saved) Note() string {

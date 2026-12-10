@@ -27,6 +27,8 @@ type WorkItem struct {
 	PreferredModel string `json:"preferred_model,omitempty"`
 	// First is the chat's first message (a new chat); later ones go to whichever runner started it.
 	First bool `json:"first"`
+	// At is when the sender sent it, in epoch milliseconds.
+	At int64 `json:"at,omitempty"`
 }
 
 // ClaimResponse holds the payload returned by `POST /runner/claim`.

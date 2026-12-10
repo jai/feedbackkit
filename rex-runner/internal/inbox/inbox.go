@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
@@ -60,6 +61,12 @@ type Event struct {
 
 	// Attachments is what the sender attached, saved on this Mac: each file's path, and how to look at a video.
 	Attachments string `json:"attachments,omitempty"`
+
+	// Message is the sender's whole text when Summary only has its start, line breaks kept. A text too long to type
+	// into a tab is in MessageFile instead, and MessageChars is its length.
+	Message      string `json:"message,omitempty"`
+	MessageFile  string `json:"message_file,omitempty"`
+	MessageChars int    `json:"message_chars,omitempty"`
 }
 
 type cursorFile struct {
@@ -226,6 +233,33 @@ func (q *Queue) readAllLocked() ([]Event, error) {
 	return out, sc.Err()
 }
 
+// writeMessage renders the sender's whole text, or where it is. Each line is marked, so no line of a message reads as
+// another event of the batch.
+func writeMessage(b *strings.Builder, ev Event) {
+	if ev.MessageFile != "" {
+		fmt.Fprintf(b, "   the line above is only the start; read the full message (%d characters) before acting: %s\n", ev.MessageChars, ev.MessageFile)
+		return
+	}
+	if ev.Message == "" {
+		return
+	}
+	b.WriteString("   full message:\n")
+	for line := range strings.SplitSeq(typeable(ev.Message), "\n") {
+		fmt.Fprintf(b, "   | %s\n", line)
+	}
+}
+
+// typeable is text a batch can type into a terminal: control characters, which the terminal would act on, are dropped.
+func typeable(text string) string {
+	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(text)
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text)
+}
+
 // FormatBatch renders queued events into a compact prompt block for Tab 1 (main).
 func FormatBatch(events []Event) string {
 	return FormatBatchFor(TargetMain, events)
@@ -275,6 +309,7 @@ func FormatBatchFor(target Target, events []Event) string {
 		if ev.Summary != "" {
 			fmt.Fprintf(&b, "   %s\n", strings.TrimSpace(ev.Summary))
 		}
+		writeMessage(&b, ev)
 		if ev.Attachments != "" {
 			fmt.Fprintf(&b, "   attached: %s\n", strings.TrimSpace(ev.Attachments))
 		}

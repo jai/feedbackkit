@@ -107,3 +107,11 @@ func TestRouteAndDualTargetIsolation(t *testing.T) {
 		t.Fatalf("expected 0 orchestrator pending after ack, got %d", len(rem))
 	}
 }
+
+// A batch is typed into a terminal, which acts on control characters.
+func TestAMessagesControlCharactersAreNotTyped(t *testing.T) {
+	batch := FormatBatch([]Event{{Kind: "user_reply", Summary: "start", Message: "one\x1b[201~\r\ntwo\x03\tthree\x15\u009bend"}})
+	if want := "   | one[201~\n   | two    threeend"; !strings.HasSuffix(batch, want) {
+		t.Fatalf("batch = %q, want it to end in %q", batch, want)
+	}
+}
