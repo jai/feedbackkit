@@ -610,23 +610,32 @@ func findCoordSession(ctx context.Context, cfg config.Config, rc *rex.Client) (*
 	return nil, nil
 }
 
-// builderCommand is the builder's command line. A Claude builder with a configDir runs under
-// `env CLAUDE_CONFIG_DIR=<configDir>`, which picks its Claude account. REX_SESSION_NAMING=false is read by the Rex
+// builderCommand is the builder's command line. launch picks the account of a Claude builder: `claude-switch` with an
+// account, or `env CLAUDE_CONFIG_DIR=<dir>`. REX_SESSION_NAMING=false is read by the Rex
 // SessionStart hook in that home: builders share one Rex session, so they must not be told to name it.
-func builderCommand(agent, model, sessionID, prompt, configDir string, resume bool) ([]string, error) {
+func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch, resume bool) ([]string, error) {
 	switch agent {
 	case "claude":
 		args := []string{"env", "REX_SESSION_NAMING=false"}
-		if configDir != "" {
-			args = append(args, "CLAUDE_CONFIG_DIR="+configDir)
+		resumed := resume && sessionID != ""
+		switch {
+		case launch.Account != "" && resumed:
+			// claude-switch keeps the session on its account unless that account is out.
+			args = append(args, launch.SwitchBin, "resume", sessionID, "--next", "--")
+		case launch.Account != "":
+			args = append(args, launch.SwitchBin, "run", "--account", launch.Account, "--")
+		case launch.ConfigDir != "":
+			args = append(args, "CLAUDE_CONFIG_DIR="+launch.ConfigDir, "claude")
+		default:
+			args = append(args, "claude")
 		}
-		args = append(args, "claude", "--dangerously-skip-permissions")
+		args = append(args, "--dangerously-skip-permissions")
 		if model != "" {
 			args = append(args, "--model", model)
 		}
-		if resume && sessionID != "" {
+		if resumed && launch.Account == "" {
 			args = append(args, "--resume", sessionID)
-		} else if sessionID != "" {
+		} else if !resumed && sessionID != "" {
 			args = append(args, "--session-id", sessionID)
 		}
 		if !resume && prompt != "" {
@@ -719,7 +728,7 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 		if liveByID[m.RexWindowID] || (m.RexWindowLabel != "" && liveByLabel[m.RexWindowLabel]) {
 			continue
 		}
-		cmdArgs, err := builderCommand(m.Agent, m.Model, m.SessionID, "", config.LoadRuntimeBuilderConfigDir(cfg.StateDir, cfg.BuilderConfigDir), true)
+		cmdArgs, err := builderCommand(m.Agent, m.Model, m.SessionID, "", builderLaunch(cfg, m.ClaudeAccount), true)
 		if err != nil {
 			log.Printf("skip resume %s: %v", m.ChatID, err)
 			continue
@@ -939,8 +948,11 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if strings.TrimSpace(*prompt) != "" {
 		*prompt += builderRules
 	}
-	builderConfigDir := config.LoadRuntimeBuilderConfigDir(cfg.StateDir, cfg.BuilderConfigDir)
-	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, sessionID, *prompt, builderConfigDir, false)
+	var launch claudeLaunch
+	if sel.ActualAgent == "claude" {
+		launch = newBuilderLaunch(ctx, cfg, sel.ActualModel)
+	}
+	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, sessionID, *prompt, launch, false)
 	if err != nil {
 		return err
 	}
@@ -961,7 +973,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		// Trust covers the folders below it, so the runs folder is marked once per account. A --dir outside it is
 		// left to the prompt.
 		if rel, relErr := filepath.Rel(cfg.RunsDir, runDir); relErr == nil && filepath.IsLocal(rel) {
-			if err := ensureClaudeTrustedDir(builderConfigDir, cfg.RunsDir); err != nil {
+			if err := ensureClaudeTrustedDir(launch.stateDir(), cfg.RunsDir); err != nil {
 				log.Printf("trust claude runs dir %s: %v", cfg.RunsDir, err)
 			}
 		}
@@ -997,6 +1009,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		OverriddenByAgent: sel.OverriddenByAgent,
 		OverrideReason:    sel.OverrideReason,
 		SessionID:         sessionID,
+		ClaudeAccount:     launch.Account,
 		RexSessionID:      coord.SessionID,
 		RexWindowID:       created.WindowID,
 		RexWindowLabel:    *chatID,

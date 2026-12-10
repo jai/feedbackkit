@@ -238,7 +238,8 @@ func coordinatorCommand(cfg config.Config, sessionID string, hasTranscript bool)
 }
 
 // tabCommand builds the command that launches or resumes one persistent tab (coordinator or orchestrator)
-// inside Rex without any wrapper shell script. Supports both Claude (`claude-switch`) and Antigravity (`agy`).
+// inside Rex without any wrapper shell script. Supports both Claude (`claude-switch`) and Antigravity (`agy`). A new
+// Claude session starts on the account `claude-switch pick` names, else on spec.Launcher.
 func tabCommand(cfg config.Config, spec persistentTabSpec, sessionID string, hasTranscript bool) []string {
 	if strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
 		model := strings.TrimSpace(spec.Model)
@@ -263,10 +264,6 @@ func tabCommand(cfg config.Config, spec persistentTabSpec, sessionID string, has
 	if model == "" {
 		model = config.DefaultCoordModel
 	}
-	launcher := strings.TrimSpace(spec.Launcher)
-	if launcher == "" {
-		launcher = config.DefaultCoordLauncher
-	}
 	claudeArgs := []string{"--dangerously-skip-permissions", "--model", model}
 	if effort := strings.TrimSpace(spec.Effort); effort != "" {
 		claudeArgs = append(claudeArgs, "--effort", effort)
@@ -276,6 +273,13 @@ func tabCommand(cfg config.Config, spec persistentTabSpec, sessionID string, has
 			"env", "REX_SESSION_NAMING=false",
 			bin, "resume", sessionID, "--next", "--",
 		}, claudeArgs...)
+	}
+	launcher := pickClaudeAccount(context.Background(), cfg, model)
+	if launcher == "" {
+		launcher = strings.TrimSpace(spec.Launcher)
+	}
+	if launcher == "" {
+		launcher = config.DefaultCoordLauncher
 	}
 	args := append([]string{
 		"env", "REX_SESSION_NAMING=false",
@@ -379,17 +383,14 @@ func coordinatorDownReason(screen string) string {
 	return ""
 }
 
-// scanLimitForAccount asks `claude-switch limits --scan-session` to record a limit before failover.
-var scanLimitForAccount = func(ctx context.Context, cfg config.Config, sessionID string) {
+// scanSessionLimit asks `claude-switch limits --scan-session` to record a limit before failover. claude-switch knows which
+// account the session runs on; the configured launcher may be another one.
+var scanSessionLimit = func(ctx context.Context, cfg config.Config, sessionID string) {
 	if sessionID == "" {
 		return
 	}
 	bin := resolveClaudeSwitchBin(cfg.ClaudeSwitchBin)
-	acct := strings.TrimSpace(cfg.CoordLauncher)
-	if acct == "" {
-		acct = config.DefaultCoordLauncher
-	}
-	cmd := exec.CommandContext(ctx, bin, "limits", "--scan-session", sessionID, "--account", acct)
+	cmd := exec.CommandContext(ctx, bin, "limits", "--scan-session", sessionID)
 	_ = cmd.Run()
 }
 
@@ -576,11 +577,7 @@ func (w *coordWatchdog) checkTab(ctx context.Context, cfg config.Config, rc *rex
 	log.Printf("%s watchdog: detected %s in %s; relaunching (%s)", spec.Role, reason, updated.BlockID, spec.Agent)
 	if reason == "rate_limit" && !strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
 		if sid, err := ensureCoordSessionID(spec.Dir); err == nil {
-			scanCfg := cfg
-			if spec.Launcher != "" {
-				scanCfg.CoordLauncher = spec.Launcher
-			}
-			scanLimitForAccount(ctx, scanCfg, sid)
+			scanSessionLimit(ctx, cfg, sid)
 		}
 	}
 	if err := rc.CloseWindow(ctx, updated.SessionID, updated.WindowID); err != nil {
