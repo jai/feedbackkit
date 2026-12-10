@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseProgramStatusEvent(t *testing.T) {
@@ -107,5 +110,53 @@ func TestAStatusEventSaysWhoseItIs(t *testing.T) {
 		if !ok || ev.ID != id || ev.Msg != "1 shell still running" {
 			t.Fatalf("id %q: %+v %v", id, ev, ok)
 		}
+	}
+}
+
+// The lines `rex events -s <session> --json` writes, read through the stream itself.
+func TestTheStreamReadsRexsEvents(t *testing.T) {
+	wrap := func(event string) string {
+		return `{"type":"session_event","payload":{"session_id":"session:1","event":` + event + `}}`
+	}
+	status := func(name, payload string) string {
+		return `{"type":"block_event","payload":{"block_id":"block:1","creator_name":"terminal","name":"` + name + `","payload":` + payload + `}}`
+	}
+	lines := []string{
+		wrap(`{"type":"client_connected","payload":{"client_id":"client:1","connected_at":"2026-12-10T15:50:01.701802+07:00"}}`),
+		wrap(status("program_status_changed", `{"id":"","record":{"state":"working","app":"claude-code","msg":"Running tests","updated_at":"2026-12-10T15:43:38.371859+07:00","owner":{"pid":1,"name":"2.1.341"}},"reason":"report"}`)),
+		wrap(status("program_status_changed", `{"id":"b1","record":{"state":"working","title":"Wait 25 minutes"},"reason":"report"}`)),
+		wrap(status("program_status_removed", `{"ids":["b1"],"reason":"clear"}`)),
+		wrap(status("program_resume_changed", `{"id":"","reason":"report"}`)),
+		"not json",
+		`{"type":"session_event","payload":null}`,
+		`{"event":` + status("program_status_changed", `{"record":{"state":"blocked","kind":"question"}}`) + `}`,
+		wrap(status("program_status_removed", `{"ids":["b1",""],"reason":"exit"}`)),
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "rex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat \"$(dirname \"$0\")/events\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var got []ProgramStatusEvent
+	if err := NewClient(bin).StreamProgramStatus(context.Background(), "session:1", func(ev ProgramStatusEvent) { got = append(got, ev) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) > 0 && !got[0].UpdatedAt.Equal(time.Date(2026, 12, 10, 8, 43, 38, 371859000, time.UTC)) {
+		t.Fatalf("updated at %v", got[0].UpdatedAt)
+	}
+	for i := range got {
+		got[i].UpdatedAt = time.Time{}
+	}
+	want := []ProgramStatusEvent{
+		{BlockID: "block:1", State: "working", App: "claude-code", Msg: "Running tests"},
+		{BlockID: "block:1", ID: "b1", State: "working", Title: "Wait 25 minutes"},
+		{BlockID: "block:1", State: "blocked", Kind: "question"},
+		{BlockID: "block:1", State: "clear"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
 	}
 }

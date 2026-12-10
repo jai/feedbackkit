@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -378,52 +379,57 @@ func DialogMarker(screen string) string {
 	return ""
 }
 
-// ParseProgramStatusEvent extracts an OSC 7501 status change from one `rex events --json` line.
+// ParseProgramStatusEvent decodes one `rex events --json` line. ok is false for a line that is no program's status.
+// Rex wraps a session's events in a `session_event`; a bare event is read too.
 func ParseProgramStatusEvent(line []byte) (*ProgramStatusEvent, bool) {
-	var envelope struct {
-		Event *struct {
-			Type    string `json:"type"`
+	type blockEvent struct {
+		Type    string `json:"type"`
+		Payload struct {
+			BlockID string `json:"block_id"`
+			Name    string `json:"name"`
 			Payload struct {
-				BlockID string `json:"block_id"`
-				Name    string `json:"name"`
-				Payload struct {
-					ID     string `json:"id"`
-					Record struct {
-						State     string `json:"state"`
-						Kind      string `json:"kind"`
-						App       string `json:"app"`
-						Title     string `json:"title"`
-						Msg       string `json:"msg"`
-						UpdatedAt string `json:"updated_at"`
-					} `json:"record"`
-				} `json:"payload"`
+				ID     string              `json:"id"`
+				IDs    []string            `json:"ids"` // of the records removed
+				Record ProgramStatusRecord `json:"record"`
 			} `json:"payload"`
-		} `json:"event"`
+		} `json:"payload"`
 	}
-	if err := json.Unmarshal(line, &envelope); err != nil || envelope.Event == nil {
+	var envelope struct {
+		Event   *blockEvent `json:"event"`
+		Payload struct {
+			Event *blockEvent `json:"event"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(line, &envelope); err != nil {
 		return nil, false
 	}
-	ev := envelope.Event
-	if ev.Type != "block_event" || ev.Payload.Name != "program_status_changed" {
+	ev := envelope.Payload.Event
+	if ev == nil {
+		ev = envelope.Event
+	}
+	if ev == nil || ev.Type != "block_event" {
 		return nil, false
 	}
-	rec := ev.Payload.Payload.Record
-	var updatedAt time.Time
-	if rec.UpdatedAt != "" {
-		if parsed, err := time.Parse(time.RFC3339Nano, rec.UpdatedAt); err == nil {
-			updatedAt = parsed
+	change := ev.Payload.Payload
+	switch ev.Payload.Name {
+	case "program_status_changed":
+		return &ProgramStatusEvent{
+			BlockID:   ev.Payload.BlockID,
+			ID:        change.ID,
+			State:     change.Record.State,
+			Kind:      change.Record.Kind,
+			App:       change.Record.App,
+			Title:     change.Record.Title,
+			Msg:       change.Record.Msg,
+			UpdatedAt: change.Record.UpdatedAt,
+		}, true
+	case "program_status_removed":
+		// Only the program's own record (the empty ID) says something of the program; a background task's just ended.
+		if slices.Contains(change.IDs, "") {
+			return &ProgramStatusEvent{BlockID: ev.Payload.BlockID, State: "clear"}, true
 		}
 	}
-	return &ProgramStatusEvent{
-		BlockID:   ev.Payload.BlockID,
-		ID:        ev.Payload.Payload.ID,
-		State:     rec.State,
-		Kind:      rec.Kind,
-		App:       rec.App,
-		Title:     rec.Title,
-		Msg:       rec.Msg,
-		UpdatedAt: updatedAt,
-	}, true
+	return nil, false
 }
 
 // StreamProgramStatus runs `rex events -s <sessionID> --json` and emits OSC 7501 updates.

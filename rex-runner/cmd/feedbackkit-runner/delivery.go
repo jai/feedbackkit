@@ -157,7 +157,7 @@ func agentState(state, msg string) string {
 	return state
 }
 
-// readyForInbox reports whether an agent in this state may be sent its inbox.
+// readyForInbox reports whether an agent that just came to this state is worth a drain at once.
 func readyForInbox(state string) bool {
 	return state == "idle" || state == "done" || state == "clear"
 }

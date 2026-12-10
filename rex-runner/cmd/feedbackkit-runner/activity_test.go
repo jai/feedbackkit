@@ -376,6 +376,12 @@ func TestBuilderTrackerDebouncesWorkingAndPushesBlockedImmediately(t *testing.T)
 	}
 	assertLastActivity(t, posts, mu, 2, true, "Building · Run test suite")
 
+	// A background task's status is not the builder's stage.
+	if tracker.HandleStatusEvent(ctx, cfg, rex.ProgramStatusEvent{BlockID: "block:deb", ID: "b1", State: "working", Title: "Wait 25 minutes"}) {
+		t.Fatal("expected a background task's event to push nothing")
+	}
+	assertLastActivity(t, posts, mu, 2, true, "Building · Run test suite")
+
 	// Blocked state pushes immediately even within the debounce window.
 	now = now.Add(1 * time.Second)
 	if !tracker.HandleStatusEvent(ctx, cfg, rex.ProgramStatusEvent{BlockID: "block:deb", State: "blocked", Kind: "permission"}) {

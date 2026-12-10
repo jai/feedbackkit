@@ -1560,14 +1560,12 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	)
 	bTracker := newBuilderTracker()
 
+	// The states above are for the dashboard, and a change to rest triggers a drain at once. They never hold a drain
+	// back: the stream can miss an event, so a drain asks the tab itself whether the agent is at rest (deliverBatch).
 	tryDrainMain := func() {
-		mu.Lock()
-		ready := readyForInbox(coordState)
-		mu.Unlock()
-		if !ready {
-			return
+		if !mainDrainMu.TryLock() {
+			return // a drain is under way; the ticker comes back
 		}
-		mainDrainMu.Lock()
 		defer mainDrainMu.Unlock()
 		cur := getCfg()
 		if n, err := drainInbox(ctx, cur, rc); err != nil {
@@ -1582,13 +1580,9 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 		if !cur.OrchestratorEnabled {
 			return
 		}
-		mu.Lock()
-		ready := readyForInbox(orchState)
-		mu.Unlock()
-		if !ready {
+		if !orchDrainMu.TryLock() {
 			return
 		}
-		orchDrainMu.Lock()
 		defer orchDrainMu.Unlock()
 		if n, err := drainOrchestratorInbox(ctx, cur, rc); err != nil {
 			log.Printf("orchestrator drain error: %v", err)
@@ -1627,7 +1621,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 						mu.Unlock()
 						log.Printf("coordinator status: state=%s kind=%s", next, ev.Kind)
 						if readyForInbox(next) {
-							tryDrainMain()
+							go tryDrainMain() // a drain waits for the agent; the stream must not
 						}
 						return
 					}
@@ -1645,7 +1639,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 						mu.Unlock()
 						log.Printf("orchestrator status: state=%s kind=%s", next, ev.Kind)
 						if readyForInbox(next) {
-							tryDrainOrch()
+							go tryDrainOrch()
 						}
 						return
 					}

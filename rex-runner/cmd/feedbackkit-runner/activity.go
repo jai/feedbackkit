@@ -474,6 +474,9 @@ func (t *builderTracker) HandleStatusEvent(ctx context.Context, cfg config.Confi
 	if ev.BlockID == "" || cfg.WorkerURL == "" || cfg.RunnerToken == "" {
 		return false
 	}
+	if ev.ID != "" {
+		return false // a background task's status is not the builder's stage
+	}
 	if ev.State != "working" && ev.State != "blocked" {
 		return false
 	}
