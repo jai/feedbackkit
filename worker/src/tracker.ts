@@ -931,7 +931,7 @@ function render() {
   const r = DATA.runners;
   document.getElementById("healthStrip").innerHTML =
     '<span class="health-item"><span class="pill ' + (r.rex_connected ? 'live' : 'warn') + '">🦖 Rex ' + (r.rex_connected ? 'Live' : 'Idle') + '</span></span>' +
-    '<span class="health-item">🧭 Fable: <strong>' + esc(r.coordinator_active ? r.coordinator_state : 'offline') + '</strong> (inbox ' + esc(r.inbox_pending) + ')</span>' +
+    '<span class="health-item">🧭 Coordinator: <strong>' + esc(r.coordinator_active ? r.coordinator_state : 'offline') + '</strong> (inbox ' + esc(r.inbox_pending) + ')</span>' +
     '<span class="health-item"><span class="pill ' + (r.orca_online ? 'live' : 'muted') + '">🐋 Orca ' + (r.orca_online ? 'Online' : 'Offline') + '</span></span>' +
     '<span class="health-item" style="margin-left:auto">Updated ' + new Date(DATA.now_ms).toLocaleTimeString() + '</span>';
 
@@ -971,7 +971,7 @@ function render() {
     shownCount += visible.length;
     html += '<section class="app-section">';
     html += '<div class="app-head">';
-    html += '<h2 class="app-title">' + esc(appLabel(g.app)) + ' <span class="pill ' + (g.lane_default === 'rex' ? 'accent' : 'muted') + '">' + (g.lane_default === 'rex' ? '🦖 Rex / Fable' : '🐋 Orca') + '</span></h2>';
+    html += '<h2 class="app-title">' + esc(appLabel(g.app)) + ' <span class="pill ' + (g.lane_default === 'rex' ? 'accent' : 'muted') + '">' + (g.lane_default === 'rex' ? '🦖 Rex' : '🐋 Orca') + '</span></h2>';
     html += '<div class="app-counts">' +
       (g.needs_you ? '<span class="pill warn">🙋 ' + g.needs_you + ' needs you</span>' : '') +
       (g.working ? '<span class="pill live">⚙️ ' + g.working + ' working</span>' : '') +
@@ -987,7 +987,7 @@ function render() {
         const [pillCls, pillTxt] = stateBadge(t);
         const isOpen = OPEN_CHATS.has(t.id);
         const recentlyChanged = CHANGED_AT.has(t.id) && (now - CHANGED_AT.get(t.id) < 25000);
-        const laneLabel = t.builder ? ('🦖 Rex · ' + t.builder.agent + ' (' + t.builder.status + ')') : (t.lane === 'rex' ? '🧭 Rex · Fable' : t.lane === 'orca' ? '🐋 Orca' : '⏳ Queued');
+        const laneLabel = t.builder ? ('🦖 Rex · ' + t.builder.agent + ' (' + t.builder.status + ')') : (t.lane === 'rex' ? '🧭 Rex · Coordinator' : t.lane === 'orca' ? '🐋 Orca' : '⏳ Queued');
 
         html += '<article class="thread-card state-' + esc(t.state) + (isOpen ? ' is-open' : '') + (recentlyChanged ? ' changed-flash' : '') + '" id="card-' + esc(t.id) + '">';
         html += '<button class="thread-summary" type="button" data-chat="' + esc(t.id) + '" aria-expanded="' + isOpen + '">';

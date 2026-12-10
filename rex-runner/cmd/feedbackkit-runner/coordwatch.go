@@ -238,19 +238,31 @@ func coordinatorCommand(cfg config.Config, sessionID string, hasTranscript bool)
 	return tabCommand(cfg, mainTabSpec(cfg), sessionID, hasTranscript)
 }
 
+// tabAgentModel returns the agent and model a persistent tab launches with. The launch command and the status push
+// both use it, so the dashboard names the model the configuration starts.
+func tabAgentModel(spec persistentTabSpec) (agent, model string) {
+	model = strings.TrimSpace(spec.Model)
+	if strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
+		if model == "" || strings.HasPrefix(model, "claude-fable") {
+			model = config.DefaultAgyCoordModel
+			if spec.Target == inbox.TargetOrchestrator {
+				model = config.DefaultOrchestratorModel
+			}
+		}
+		return "agy", model
+	}
+	if model == "" {
+		model = config.DefaultCoordModel
+	}
+	return "claude", model
+}
+
 // tabCommand builds the command that launches or resumes one persistent tab (coordinator or orchestrator)
 // inside Rex without any wrapper shell script. Supports both Claude (`claude-switch`) and Antigravity (`agy`). A new
 // Claude session starts on the account `claude-switch pick` names, else on spec.Launcher.
 func tabCommand(cfg config.Config, spec persistentTabSpec, sessionID string, hasTranscript bool) []string {
-	if strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
-		model := strings.TrimSpace(spec.Model)
-		if model == "" || strings.HasPrefix(model, "claude-fable") {
-			if spec.Target == inbox.TargetOrchestrator {
-				model = config.DefaultOrchestratorModel
-			} else {
-				model = config.DefaultAgyCoordModel
-			}
-		}
+	agent, model := tabAgentModel(spec)
+	if agent == "agy" {
 		args := []string{
 			"env", "REX_SESSION_NAMING=false",
 			resolveAgyBin(), "--dangerously-skip-permissions", "--model", model,
@@ -261,10 +273,6 @@ func tabCommand(cfg config.Config, spec persistentTabSpec, sessionID string, has
 		return args
 	}
 	bin := resolveClaudeSwitchBin(cfg.ClaudeSwitchBin)
-	model := strings.TrimSpace(spec.Model)
-	if model == "" {
-		model = config.DefaultCoordModel
-	}
 	claudeArgs := []string{"--dangerously-skip-permissions", "--model", model}
 	if effort := strings.TrimSpace(spec.Effort); effort != "" {
 		claudeArgs = append(claudeArgs, "--effort", effort)

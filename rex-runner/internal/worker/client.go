@@ -246,10 +246,14 @@ type RexStatusPayload struct {
 	SessionActive            bool            `json:"session_active"`
 	CoordinatorActive        bool            `json:"coordinator_active"`
 	CoordinatorState         string          `json:"coordinator_state"`
+	CoordinatorAgent         string          `json:"coordinator_agent,omitempty"`
+	CoordinatorModel         string          `json:"coordinator_model,omitempty"`
 	InboxPending             int             `json:"inbox_pending"`
 	OrchestratorEnabled      bool            `json:"orchestrator_enabled,omitempty"`
 	OrchestratorActive       bool            `json:"orchestrator_active,omitempty"`
 	OrchestratorState        string          `json:"orchestrator_state,omitempty"`
+	OrchestratorAgent        string          `json:"orchestrator_agent,omitempty"`
+	OrchestratorModel        string          `json:"orchestrator_model,omitempty"`
 	OrchestratorInboxPending int             `json:"orchestrator_inbox_pending,omitempty"`
 	DaemonRunning            bool            `json:"daemon_running"`
 	ClaimApps                []string        `json:"claim_apps"`

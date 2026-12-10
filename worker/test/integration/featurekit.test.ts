@@ -157,10 +157,14 @@ test("GET /about serves the live architecture dashboard HTML and sanitized statu
         session_active: true,
         coordinator_active: true,
         coordinator_state: "idle",
+        coordinator_agent: "claude",
+        coordinator_model: "claude-opus-5-5",
         inbox_pending: 2,
         orchestrator_enabled: true,
         orchestrator_active: true,
         orchestrator_state: "working",
+        orchestrator_agent: "agy",
+        orchestrator_model: "gemini-4-neon-high",
         orchestrator_inbox_pending: 3,
         claim_apps: [],
         runs: [
@@ -194,6 +198,12 @@ test("GET /about serves the live architecture dashboard HTML and sanitized statu
   assert.equal(status.rex.orchestrator_active, true);
   assert.equal(status.rex.orchestrator_state, "working");
   assert.equal(status.rex.orchestrator_inbox_pending, 3);
+  assert.equal(status.rex.coordinator_agent, "claude");
+  assert.equal(status.rex.coordinator_model, "claude-opus-5-5");
+  assert.equal(status.rex.coordinator_label, "Opus 5.5");
+  assert.equal(status.rex.orchestrator_agent, "agy");
+  assert.equal(status.rex.orchestrator_model, "gemini-4-neon-high");
+  assert.equal(status.rex.orchestrator_label, "Gemini 4 Neon High");
   assert.equal(status.rex.runs.length, 31);
   assert.equal(status.rex.runs[0].chat_id, "fb-1a2b");
   assert.equal(status.components.menubar_about, "unbuilt");

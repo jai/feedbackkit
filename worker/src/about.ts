@@ -19,6 +19,7 @@ const ORCA_FRESH_MS = 90_000;
 const REX_FRESH_MS = 120_000;
 const SLUG_RE = /^[a-zA-Z0-9._-]{1,48}$/;
 const STATE_RE = /^[a-z_]{1,24}$/;
+const MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}(?:\[[a-z0-9]{1,8}\])?$/;
 
 export interface RexRunSnapshot {
   chat_id: string;
@@ -34,10 +35,15 @@ export interface StoredRexStatus {
   session_active: boolean;
   coordinator_active: boolean;
   coordinator_state: string;
+  /** Agent and model the runner's live configuration starts Tab 1 with. Absent from older runners. */
+  coordinator_agent?: string;
+  coordinator_model?: string;
   inbox_pending: number;
   orchestrator_enabled?: boolean;
   orchestrator_active?: boolean;
   orchestrator_state?: string;
+  orchestrator_agent?: string;
+  orchestrator_model?: string;
   orchestrator_inbox_pending?: number;
   daemon_running?: boolean;
   claim_apps: string[];
@@ -77,6 +83,36 @@ function safeSlug(v: unknown, fallback = ""): string {
 
 function safeState(v: unknown, fallback: string): string {
   return typeof v === "string" && STATE_RE.test(v) ? v : fallback;
+}
+
+function safeModel(v: unknown): string {
+  return typeof v === "string" && MODEL_RE.test(v) ? v : "";
+}
+
+/**
+ * The name people read for a model id: "claude-opus-5-5" is "Opus 5.5". Empty for an unknown model, so a caller
+ * shows the role alone rather than a guess.
+ */
+export function modelLabel(model: string | undefined): string {
+  const words: string[] = [];
+  let afterNumber = false;
+  for (const part of (model ?? "")
+    .replace(/\[.*$/, "")
+    .replace(/^claude-/, "")
+    .split("-")) {
+    // A release date, such as 20251001, is not part of the name.
+    if (part === "" || /^\d{8}$/.test(part)) {
+      continue;
+    }
+    const isNumber = /^\d+$/.test(part);
+    if (isNumber && afterNumber) {
+      words[words.length - 1] += `.${part}`;
+    } else {
+      words.push(part.charAt(0).toUpperCase() + part.slice(1));
+    }
+    afterNumber = isNumber;
+  }
+  return words.join(" ");
 }
 
 function safeInt(v: unknown, min = 0, max = 100_000): number {
@@ -148,10 +184,14 @@ export async function putRexStatus(request: Request, env: FeatureKitEnv, now: nu
     session_active: obj.session_active === true,
     coordinator_active: obj.coordinator_active === true,
     coordinator_state: safeState(obj.coordinator_state, "idle"),
+    coordinator_agent: safeSlug(obj.coordinator_agent),
+    coordinator_model: safeModel(obj.coordinator_model),
     inbox_pending: safeInt(obj.inbox_pending, 0, 10_000),
     orchestrator_enabled: obj.orchestrator_enabled === true,
     orchestrator_active: obj.orchestrator_active === true,
     orchestrator_state: safeState(obj.orchestrator_state, "offline"),
+    orchestrator_agent: safeSlug(obj.orchestrator_agent),
+    orchestrator_model: safeModel(obj.orchestrator_model),
     orchestrator_inbox_pending: safeInt(obj.orchestrator_inbox_pending, 0, 10_000),
     daemon_running: obj.daemon_running === true,
     claim_apps: claimApps,
@@ -375,10 +415,16 @@ export async function aboutStatusResponse(
             session_active: rex.session_active,
             coordinator_active: rex.coordinator_active,
             coordinator_state: rex.coordinator_state,
+            coordinator_agent: rex.coordinator_agent ?? "",
+            coordinator_model: rex.coordinator_model ?? "",
+            coordinator_label: modelLabel(rex.coordinator_model),
             inbox_pending: rex.inbox_pending,
             orchestrator_enabled: rex.orchestrator_enabled === true,
             orchestrator_active: rex.orchestrator_active === true,
             orchestrator_state: rex.orchestrator_state ?? "offline",
+            orchestrator_agent: rex.orchestrator_agent ?? "",
+            orchestrator_model: rex.orchestrator_model ?? "",
+            orchestrator_label: modelLabel(rex.orchestrator_model),
             orchestrator_inbox_pending: rex.orchestrator_inbox_pending ?? 0,
             claim_apps: rex.claim_apps,
             runs: sortedRuns,
@@ -391,10 +437,16 @@ export async function aboutStatusResponse(
             session_active: false,
             coordinator_active: false,
             coordinator_state: "unknown",
+            coordinator_agent: "",
+            coordinator_model: "",
+            coordinator_label: "",
             inbox_pending: 0,
             orchestrator_enabled: false,
             orchestrator_active: false,
             orchestrator_state: "offline",
+            orchestrator_agent: "",
+            orchestrator_model: "",
+            orchestrator_label: "",
             orchestrator_inbox_pending: 0,
             claim_apps: [],
             runs: [],
@@ -975,7 +1027,7 @@ const ABOUT_HTML = `<!doctype html>
     <span class="sb-sep">·</span>
     <span class="sb-item"><span class="pill standby" id="sbRexPill">Rex —</span></span>
     <span class="sb-sep">·</span>
-    <span class="sb-item"><strong>Fable</strong> <span id="sbFable">—</span></span>
+    <span class="sb-item"><strong>Coordinator</strong> <span id="sbFable">—</span></span>
     <span class="sb-sep">·</span>
     <span class="sb-item"><strong>Live threads</strong> <span id="sbActive">—</span></span>
     <span class="sb-time" id="lastUpdated">Syncing…</span>
@@ -1170,11 +1222,11 @@ const ABOUT_HTML = `<!doctype html>
             <text class="chip-txt" id="chipInboxTxt" x="165" y="24" fill="var(--standby)">Idle</text>
           </g>
 
-          <!-- R3 Inside Rex: Fable 5.2 -->
+          <!-- R3 Inside Rex: Coordinator (JS adds the model the runner reports) -->
           <g class="node state-standby" id="nodeFable" data-id="fable" transform="translate(634, 478)">
             <rect class="box" width="256" height="104"/>
             <text class="n-kicker" x="12" y="22">R3 · Tab 1 (Pinned)</text>
-            <text class="n-title" x="12" y="47">Fable 5.2 Coordinator</text>
+            <text class="n-title" id="nodeFableTitle" x="12" y="47">Coordinator</text>
             <text class="n-metric" id="nodeFableMetric" x="12" y="71">Checking Tab 1…</text>
             <text class="n-sub" x="12" y="91">claude-switch · modal guard</text>
             <rect class="chip-bg" id="chipFableBg" x="196" y="10" width="48" height="20" fill="var(--standby-soft)"/>
@@ -1277,14 +1329,23 @@ function appDisplayName(slug) {
   return APP_LABELS[slug] || ("📦 " + slug);
 }
 
+// The model the runner reports and the role, or the role alone when it reports none. A name too long
+// for the box beside the role stands alone.
+function coordinatorTitle(r) {
+  const model = r && r.coordinator_label;
+  if (!model) return "Coordinator";
+  const title = model + " Coordinator";
+  return title.length <= 24 ? title : clipSvg(model, 24);
+}
+
 const ABOUT_TERMS = {
   runner: "Local Mac daemon (Python runner/ for Orca, Go feedbackkit-runner for Rex) bridging the Worker and your Mac.",
-  agent: "The AI model coordinating or coding (Fable 5.2, Claude Opus, Codex, or Antigravity).",
+  agent: "The AI model coordinating or coding (Claude, Codex, or Antigravity).",
   worker: "featurekit Cloudflare Worker storing chats (D1), media (R2), live rooms (DO), and this dashboard.",
-  fable: "Claude Fable 5.2 in Tab 1 of Rex session feedback-loop — coordinates & validates, never edits app code directly.",
-  inbox: "File-locked FIFO queue (inbox.jsonl) drained into Fable only when OSC 7501 reports idle/done.",
+  coordinator: "The agent in Tab 1 of Rex session feedback-loop — coordinates & validates, never edits app code directly.",
+  inbox: "File-locked FIFO queue (inbox.jsonl) drained into the Coordinator only when OSC 7501 reports idle/done.",
   reaper: "Deterministic cleanup (feedbackkit-runner reap) verifying clean git + pushed commits before closing tabs.",
-  "claude-switch": "Go binary from jai/tools rotating Fable across Claude accounts on usage limits without shell scripts.",
+  "claude-switch": "Go binary from jai/tools rotating the Coordinator across Claude accounts on usage limits without shell scripts.",
   "OSC 7501": "Rex Program Status Protocol escape sequence reporting live idle/working/blocked/done/error states.",
   "run.json": "Per-chat manifest in each builder subfolder enabling exact session resume after reboot."
 };
@@ -1397,7 +1458,7 @@ function collectDiagramThreads() {
             title: t.title || t.id,
             state: t.state,
             rawStatus: t.state,
-            agent: t.builder ? t.builder.agent : (t.lane === "rex" ? "fable" : t.lane),
+            agent: t.builder ? t.builder.agent : (t.lane === "rex" ? "coordinator" : t.lane),
             lane: t.lane,
             asks: t.asks,
             activity: t.activity || (t.lane === "rex" ? "Coordinator / Rex" : t.lane),
@@ -1735,7 +1796,7 @@ function renderGroupedThreads() {
     html += '<article class="app-group' + (isQuiet ? ' quiet' : '') + '">';
     html += '<div class="app-group-head">';
     html += '<h3 class="app-group-title">' + escHtml(appDisplayName(g.app)) +
-      ' <span class="pill ' + (g.lane_default === "rex" ? "accent" : "unbuilt") + '">' + (g.lane_default === "rex" ? "Rex / Fable" : "Orca") + '</span></h3>';
+      ' <span class="pill ' + (g.lane_default === "rex" ? "accent" : "unbuilt") + '">' + (g.lane_default === "rex" ? "Rex" : "Orca") + '</span></h3>';
     html += '<div class="app-group-pills">' +
       (g.needs_you ? '<span class="pill standby">' + g.needs_you + ' needs you</span>' : '') +
       (g.working ? '<span class="pill live">' + g.working + ' working</span>' : '') +
@@ -1878,17 +1939,17 @@ function metaFor(id, data) {
       kicker: "R3 · Serialized Queue",
       title: "Coordinator Inbox (FIFO)",
       state: c.inbox || "standby",
-      summary: "File-locked append-only inbox.jsonl drained into Fable only when Rex OSC 7501 reports idle/done.",
-      live: r ? (r.inbox_pending + " pending event(s) queued for Fable") : "Loading…",
+      summary: "File-locked append-only inbox.jsonl drained into the Coordinator only when Rex OSC 7501 reports idle/done.",
+      live: r ? (r.inbox_pending + " pending event(s) queued for the Coordinator") : "Loading…",
       checklist: [
         [true, "Flocked inbox.jsonl + atomic cursor ack built in Go"],
         [true, "OSC 7501 stream watcher + dialog guard active"]
       ],
-      recovery: "Unacknowledged events stay on disk across crashes and drain cleanly once Fable returns to idle."
+      recovery: "Unacknowledged events stay on disk across crashes and drain cleanly once the Coordinator returns to idle."
     },
     fable: {
       kicker: "R3 · Tab 1 (Pinned UUID)",
-      title: "Fable 5.2 Coordinator",
+      title: coordinatorTitle(r),
       state: c.fable || "standby",
       summary: "Strictly coordinates and validates across apps and shared kit repos from its own isolated folder.",
       live: r ? ((r.coordinator_active ? "Tab 1 Active" : "Tab 1 Offline") + " · state: " + r.coordinator_state) : "Loading…",
@@ -1909,7 +1970,7 @@ function metaFor(id, data) {
         [true, "feedbackkit-runner reap subcommand + git safety tests built"],
         [Boolean(r && r.connected), "Periodic reap running inside LaunchAgent serve"]
       ],
-      recovery: "Never deletes dirty or unpushed folders — marks kept and notifies Fable."
+      recovery: "Never deletes dirty or unpushed folders — marks kept and notifies the Coordinator."
     }
   };
   return catalog[id] || catalog.worker;
@@ -2007,7 +2068,7 @@ function renderInspectDump() {
     targetPane = (INSPECT.panes || []).find((p) => p.kind === "coordinator") || (INSPECT.panes || [])[0];
   }
   if (!targetPane) {
-    meta.textContent = "No live Rex terminal capture for this node yet (snapshot " + age + "). Click Fable 5.2 or an active builder thread.";
+    meta.textContent = "No live Rex terminal capture for this node yet (snapshot " + age + "). Click the Coordinator or an active builder thread.";
     dump.style.display = "none";
     return;
   }
@@ -2064,6 +2125,7 @@ function applyStatus(data) {
   setChip(document.getElementById("chipInboxBg"), document.getElementById("chipInboxTxt"), c.inbox, c.inbox === "live" ? "Live" : "Idle");
 
   setNodeState(document.getElementById("nodeFable"), c.fable);
+  document.getElementById("nodeFableTitle").textContent = coordinatorTitle(r);
   document.getElementById("nodeFableMetric").textContent = r.coordinator_active ? ("Active · " + r.coordinator_state) : "Offline";
   setChip(document.getElementById("chipFableBg"), document.getElementById("chipFableTxt"), c.fable, r.coordinator_active ? (r.connected ? "Live" : "Idle") : "Off");
 

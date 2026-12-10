@@ -24,7 +24,7 @@ Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-r
 All runtime keys hot-reload in `serve` without a restart (environment variables take precedence):
 
 - `claim_apps`: list of app slugs opted into claiming
-- `coord_agent`, `coord_model`, `coord_launcher`, `coord_effort`: Tab 1 coordinator settings. `coord_effort` (`low` to `max`) is for Claude only and applies at the next launch
+- `coord_agent`, `coord_model`, `coord_launcher`, `coord_effort`: Tab 1 coordinator settings. `coord_effort` (`low` to `max`) is for Claude only and applies at the next launch. The `/about` dashboard names the model set here, not one read from the tab, so after a change it is ahead of the tab until the next launch
 - `orchestrator_enabled` (`bool`, default `false`): toggle 3-layer event routing
 - `orchestrator_window` (default `"orchestrator"`), `orchestrator_dir` (default `~/Developer/feedback-orchestrator`), `orchestrator_agent` (default `"agy"`), `orchestrator_model` (default `"gemini-4-neon-high"`), `orchestrator_launcher`, `orchestrator_effort`: Tab 2 orchestrator settings
 - `builder_agent`, `builder_model`, `builder_config_dir`: default builder settings. `builder_model` applies to `builder_agent` only; a builder spawned on another agent without `--model` runs that agent's own default model. Spawning a Claude builder marks the runs folder as trusted for its account, so it does not stop at the folder trust prompt

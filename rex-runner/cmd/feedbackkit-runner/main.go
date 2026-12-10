@@ -199,16 +199,25 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	if cfg.OrchestratorEnabled && orchState == "" {
 		orchState = "idle"
 	}
+	coordAgent, coordModel := tabAgentModel(mainTabSpec(cfg))
+	var orchAgent, orchModel string
+	if cfg.OrchestratorEnabled {
+		orchAgent, orchModel = tabAgentModel(orchestratorTabSpec(cfg))
+	}
 	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 	if err := wc.PushRexStatus(ctx, worker.RexStatusPayload{
 		SessionName:              snap.SessionName,
 		SessionActive:            snap.SessionID != "",
 		CoordinatorActive:        snap.CoordBlockID != "",
 		CoordinatorState:         coordState,
+		CoordinatorAgent:         coordAgent,
+		CoordinatorModel:         coordModel,
 		InboxPending:             snap.InboxPending,
 		OrchestratorEnabled:      cfg.OrchestratorEnabled,
 		OrchestratorActive:       snap.OrchestratorBlockID != "",
 		OrchestratorState:        orchState,
+		OrchestratorAgent:        orchAgent,
+		OrchestratorModel:        orchModel,
 		OrchestratorInboxPending: snap.OrchestratorInboxPending,
 		DaemonRunning:            daemon,
 		ClaimApps:                snap.ClaimApps,
@@ -221,10 +230,6 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	var panes []worker.RexInspectPane
 	if snap.SessionID != "" && snap.CoordBlockID != "" {
 		if capText, err := rc.Capture(ctx, snap.SessionID, snap.CoordBlockID); err == nil {
-			coordAgent := strings.TrimSpace(cfg.CoordAgent)
-			if coordAgent == "" {
-				coordAgent = config.DefaultCoordAgent
-			}
 			panes = append(panes, worker.RexInspectPane{
 				ID:      cfg.CoordWindow,
 				Label:   "Coordinator Main",

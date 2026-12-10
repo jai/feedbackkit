@@ -65,6 +65,8 @@ func TestWorkerClientPollWaitClaimResult(t *testing.T) {
 		SessionActive:     true,
 		CoordinatorActive: true,
 		CoordinatorState:  "idle",
+		CoordinatorAgent:  "claude",
+		CoordinatorModel:  "claude-opus-5-5",
 		DaemonRunning:     true,
 	}); err != nil {
 		t.Fatalf("push rex status: %v", err)
