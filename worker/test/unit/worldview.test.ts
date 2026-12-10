@@ -58,14 +58,15 @@ test("worldviewResponse stays public-safe and free of stale migration details", 
     /rex-apps\.json/,
     /Fable 5\.2/,
     /Library\/Application Support/,
-    /systems-floorplan\.pages\.dev/,
-    /jai-f89\.workers\.dev/,
-    /viators\.net/,
-    /borg-cube/i,
+    // A numbered machine name, such as my-mac-03.
+    /\b[a-z]+(?:-[a-z]+)+-\d{2}\b/i,
     /\/Users\//,
     /@[a-z0-9.-]+\.[a-z]{2,}/i,
   ];
   for (const pattern of forbidden) {
     assert.doesNotMatch(html, pattern, `unexpected stale or private string matching ${pattern}`);
   }
+  // No site is named but the SVG namespace's, so no private domain needs to be listed here.
+  const sites = html.match(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|dev|io|app|ai)\b/gi) ?? [];
+  assert.deepEqual([...new Set(sites)], ["www.w3.org"]);
 });

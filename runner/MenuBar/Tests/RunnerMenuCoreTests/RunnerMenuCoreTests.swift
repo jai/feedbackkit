@@ -12,9 +12,9 @@ func statusJSON(writtenAt: Double = 1_000, pollOK: Bool = true, builderUp: Bool 
      "last_full_tick":{"at":995,"seconds":23.1},"last_fast_tick":null,
      "long_poll":{"on":true,"last_wake":980,"error":null},
      "poll":{"at":995,"ok":\(pollOK),"error":\(pollOK ? "null" : "\"poll answered 503\"")},
-     "builders":\(builders ?? "[{\"host\":\"borg-cube-03\",\"name\":\"Borg Cube 03\",\"up\":\(builderUp),\"detail\":null}]"),
+     "builders":\(builders ?? "[{\"host\":\"builder-01\",\"name\":\"Builder 01\",\"up\":\(builderUp),\"detail\":null}]"),
      "chats":[{"chat":"fb_8ef88036d98cbb5f","app":"agent-pager","login":"jai","title":"Bigger clock",
-       "host":"borg-cube-03","thread":{"host":"borg-cube-03","id":"orca-codex:01a1"},"worktree":"/w",
+       "host":"builder-01","thread":{"host":"builder-01","id":"orca-codex:01a1"},"worktree":"/w",
        "removed":\(removed),"working":\(working),"activity":null,"last_activity":990,
        "messages":[{"id":"m_1","state":"\(state)","detail":"gone","at":\(messageAt),"posted":true}]},
       {"chat":"fb_0000000000000000","app":"prhub","login":"hubot","title":null,"host":null,"thread":null,
@@ -37,7 +37,7 @@ func snapshot(_ json: String, loaded: Bool = true, builders: String = "", log: [
     #expect(status.lastFullTick == .init(at: 995, seconds: 23.1))
     #expect(status.longPoll?.lastWake == 980)
     #expect(status.chats.map(\.name) == ["Bigger clock", "fb_0000000000000000"])
-    #expect(status.chats[0].thread == .init(host: "borg-cube-03", id: "orca-codex:01a1"))
+    #expect(status.chats[0].thread == .init(host: "builder-01", id: "orca-codex:01a1"))
     #expect(status.chats[0].state == "delivered")
 }
 
@@ -73,8 +73,8 @@ func snapshot(_ json: String, loaded: Bool = true, builders: String = "", log: [
 }
 
 @Test func aThreadOpensInAgentPager() throws {
-    let url = try #require(threadLink(.init(host: "borg-cube-03", id: "orca-codex:01a1/x")))
-    #expect(url.absoluteString == "agentpager://thread/borg-cube-03/orca-codex:01a1%2Fx")
+    let url = try #require(threadLink(.init(host: "builder-01", id: "orca-codex:01a1/x")))
+    #expect(url.absoluteString == "agentpager://thread/builder-01/orca-codex:01a1%2Fx")
 }
 
 @Test func agoReadsInWholeUnits() {
@@ -98,11 +98,26 @@ func snapshot(_ json: String, loaded: Bool = true, builders: String = "", log: [
     #expect(lastLine("one\n two \n\n") == "two")
 }
 
-/// Two builders: cube 03 first and up, cube 04 down; `off` turns builders off.
-func twoBuilders(off: Set<String> = [], up03: Bool = true) -> String {
+@Test func theHostComesOnlyFromTheSetting() async {
+    #expect(SSH(host: " my-mac\n").host == "my-mac")
+    #expect(SSH(host: "my-mac").arguments.last == "my-mac")
+    for unset in [nil, "", " \n"] as [String?] {
+        let runner = RunnerHost(ssh: SSH(host: unset))
+        #expect(runner.ssh.host.isEmpty)
+        // Nothing runs, and the menu and its actions say what to set.
+        let (read, why) = await runner.look()
+        #expect(read == nil)
+        #expect(why == SSH.noHost)
+        #expect(Health.of(read, unreachable: why, dismissed: [], now: 1_000) == .problem("Mac mini unreachable: \(SSH.noHost)"))
+        #expect(await runner.restart() == SSH.noHost)
+    }
+}
+
+/// Two builders: builder 01 first and up, builder 02 down; `off` turns builders off.
+func twoBuilders(off: Set<String> = [], firstUp: Bool = true) -> String {
     """
-    [{"host":"borg-cube-03","name":"Borg Cube 03","up":\(up03),"detail":null,"on":\(!off.contains("borg-cube-03"))},
-     {"host":"borg-cube-04","name":"Borg Cube 04","up":false,"detail":"Borg Cube 04: no answer","on":\(!off.contains("borg-cube-04"))}]
+    [{"host":"builder-01","name":"Builder 01","up":\(firstUp),"detail":null,"on":\(!off.contains("builder-01"))},
+     {"host":"builder-02","name":"Builder 02","up":false,"detail":"Builder 02: no answer","on":\(!off.contains("builder-02"))}]
     """
 }
 
@@ -112,7 +127,7 @@ func status(_ json: String) throws -> RunnerStatus {
 
 @Test func anOlderStatusWithoutOnUpdateOrConfigErrorStillReads() throws {
     let read = try status(statusJSON())
-    #expect(read.builders == [.init(host: "borg-cube-03", name: "Borg Cube 03", up: true, on: true)])
+    #expect(read.builders == [.init(host: "builder-01", name: "Builder 01", up: true, on: true)])
     #expect(read.builders[0].state == .up)
     #expect(read.update == nil)
     #expect(read.buildersConfigError == nil)
@@ -122,8 +137,8 @@ func status(_ json: String) throws -> RunnerStatus {
     let extra = """
     "update":{"installed":"v0.12.0","last_check":990,"error":"GitHub answered 502"},"builders_config_error":"order is not a list",
     """
-    let read = try status(statusJSON(builders: twoBuilders(off: ["borg-cube-03"]), extra: extra))
-    #expect(read.builders.map(\.state) == [.off, .down("Borg Cube 04: no answer")])
+    let read = try status(statusJSON(builders: twoBuilders(off: ["builder-01"]), extra: extra))
+    #expect(read.builders.map(\.state) == [.off, .down("Builder 02: no answer")])
     #expect(read.update == .init(installed: "v0.12.0", lastCheck: 990, error: "GitHub answered 502"))
     #expect(read.buildersConfigError == "order is not a list")
     let empty = try status(statusJSON(extra: #""update":{},"builders_config_error":null,"#))
@@ -137,10 +152,10 @@ func status(_ json: String) throws -> RunnerStatus {
         Health.of(Snapshot.parse(snapshot(statusJSON(builders: builders))), unreachable: nil, dismissed: [], now: 1_000)
     }
     #expect(health(twoBuilders()) == .ok)
-    #expect(health(twoBuilders(off: ["borg-cube-04"])) == .ok)
-    #expect(health(twoBuilders(up03: false)) == .problem("No builder's Orca answers"))
-    #expect(health(twoBuilders(off: ["borg-cube-03"])) == .problem("No builder taking new chats answers"))
-    #expect(health(twoBuilders(off: ["borg-cube-03", "borg-cube-04"])) == .problem("Every builder is turned off"))
+    #expect(health(twoBuilders(off: ["builder-02"])) == .ok)
+    #expect(health(twoBuilders(firstUp: false)) == .problem("No builder's Orca answers"))
+    #expect(health(twoBuilders(off: ["builder-01"])) == .problem("No builder taking new chats answers"))
+    #expect(health(twoBuilders(off: ["builder-01", "builder-02"])) == .problem("Every builder is turned off"))
 }
 
 @Test func aDismissedFailedMessageIsNoProblemAndItsChatStays() throws {
@@ -193,21 +208,21 @@ func status(_ json: String) throws -> RunnerStatus {
 }
 
 @Test func buildersConfigStartsFromTheStatusAndChangesOneThing() throws {
-    let read = try status(statusJSON(builders: twoBuilders(off: ["borg-cube-04"])))
+    let read = try status(statusJSON(builders: twoBuilders(off: ["builder-02"])))
     let config = BuildersConfig(read)
-    #expect(config == .init(order: ["borg-cube-03", "borg-cube-04"], off: ["borg-cube-04"]))
-    #expect(config.turning("borg-cube-04", on: true) == .init(order: ["borg-cube-03", "borg-cube-04"], off: []))
-    #expect(config.turning("borg-cube-03", on: false) == .init(order: ["borg-cube-03", "borg-cube-04"], off: ["borg-cube-04", "borg-cube-03"]))
-    #expect(config.turning("borg-cube-04", on: false) == config)
-    #expect(config.makingFirst("borg-cube-04") == .init(order: ["borg-cube-04", "borg-cube-03"], off: ["borg-cube-04"]))
-    #expect(config.makingFirst("borg-cube-03") == config)
+    #expect(config == .init(order: ["builder-01", "builder-02"], off: ["builder-02"]))
+    #expect(config.turning("builder-02", on: true) == .init(order: ["builder-01", "builder-02"], off: []))
+    #expect(config.turning("builder-01", on: false) == .init(order: ["builder-01", "builder-02"], off: ["builder-02", "builder-01"]))
+    #expect(config.turning("builder-02", on: false) == config)
+    #expect(config.makingFirst("builder-02") == .init(order: ["builder-02", "builder-01"], off: ["builder-02"]))
+    #expect(config.makingFirst("builder-01") == config)
     let older = try status(statusJSON())
-    #expect(BuildersConfig(older) == .init(order: ["borg-cube-03"], off: []))
+    #expect(BuildersConfig(older) == .init(order: ["builder-01"], off: []))
 }
 
 @Test func buildersJSONIsWrittenWholeThenMovedIntoPlace() {
-    let config = BuildersConfig(order: ["borg-cube-04", "borg-cube-03"], off: ["borg-cube-04"])
-    #expect(config.json() == #"{"off":["borg-cube-04"],"order":["borg-cube-04","borg-cube-03"]}"#)
+    let config = BuildersConfig(order: ["builder-02", "builder-01"], off: ["builder-02"])
+    #expect(config.json() == #"{"off":["builder-02"],"order":["builder-02","builder-01"]}"#)
     let script = config.writeScript()
     #expect(script.contains("feedbackkit-runner\""))
     #expect(script.contains("umask 077"))
@@ -218,27 +233,27 @@ func status(_ json: String) throws -> RunnerStatus {
 
 @Test func theSnapshotReadsBuildersJSONAsTheRunnerWould() throws {
     let json = statusJSON(builders: twoBuilders())
-    let saved = #"{"off":["borg-cube-04"],"order":["borg-cube-04","borg-cube-03"]}"#
+    let saved = #"{"off":["builder-02"],"order":["builder-02","builder-01"]}"#
     let read = Snapshot.parse(snapshot(json, builders: saved))
-    #expect(read.builders == .init(order: ["borg-cube-04", "borg-cube-03"], off: ["borg-cube-04"]))
+    #expect(read.builders == .init(order: ["builder-02", "builder-01"], off: ["builder-02"]))
     #expect(read.log == ["a", "b"])
     #expect(try #require(read.status).builders.count == 2)
     #expect(Snapshot.parse(snapshot(json)).builders == nil)
-    #expect(Snapshot.parse(snapshot(json, builders: #"{"off":["borg-cube-04"]}"#)).builders == .init(order: [], off: ["borg-cube-04"]))
+    #expect(Snapshot.parse(snapshot(json, builders: #"{"off":["builder-02"]}"#)).builders == .init(order: [], off: ["builder-02"]))
     #expect(Snapshot.parse(snapshot(json, builders: "{}")).builders == .init(order: [], off: []))
     // Of another shape the runner ignores it whole, so the menu does too.
     #expect(Snapshot.parse(snapshot(json, builders: "{")).builders == nil)
     #expect(Snapshot.parse(snapshot(json, builders: "[]")).builders == nil)
     #expect(Snapshot.parse(snapshot(json, builders: #"{"order":null}"#)).builders == nil)
-    #expect(Snapshot.parse(snapshot(json, builders: #"{"off":"borg-cube-04"}"#)).builders == nil)
+    #expect(Snapshot.parse(snapshot(json, builders: #"{"off":"builder-02"}"#)).builders == nil)
     #expect(Snapshot.parse(snapshot(json, builders: #"{"order":[3]}"#)).builders == nil)
 }
 
 @Test func withoutBuildersJSONTheBlockShowsTheRunnersOwn() throws {
-    let read = try status(statusJSON(builders: twoBuilders(off: ["borg-cube-03"])))
+    let read = try status(statusJSON(builders: twoBuilders(off: ["builder-01"])))
     let shown = BuildersDisplay(status: read, saved: nil)
     #expect(shown.builders == read.builders)
-    #expect(shown.firstChoice == "borg-cube-04")
+    #expect(shown.firstChoice == "builder-02")
     #expect(!shown.applying)
     #expect(shown.config == BuildersConfig(read))
     #expect(shown.builders.map(\.state.word) == ["Off", "Not answering"])
@@ -247,21 +262,21 @@ func status(_ json: String) throws -> RunnerStatus {
 
 @Test func aSavedChangeShowsAtOnceAndIsApplyingUntilTheRunnerAgrees() throws {
     let before = try status(statusJSON(builders: twoBuilders()))
-    // Cube 04 turned off: shown off at once, and the runner has yet to apply it.
-    let off = BuildersDisplay(status: before, saved: BuildersConfig(before).turning("borg-cube-04", on: false))
+    // Builder 02 turned off: shown off at once, and the runner has yet to apply it.
+    let off = BuildersDisplay(status: before, saved: BuildersConfig(before).turning("builder-02", on: false))
     #expect(off.builders.map(\.on) == [true, false])
     #expect(off.builders.map(\.up) == [true, false])
-    #expect(off.firstChoice == "borg-cube-03")
+    #expect(off.firstChoice == "builder-01")
     #expect(off.applying)
-    #expect(off.config == .init(order: ["borg-cube-03", "borg-cube-04"], off: ["borg-cube-04"]))
+    #expect(off.config == .init(order: ["builder-01", "builder-02"], off: ["builder-02"]))
     // The runner's next full tick agrees.
-    let after = try status(statusJSON(builders: twoBuilders(off: ["borg-cube-04"])))
+    let after = try status(statusJSON(builders: twoBuilders(off: ["builder-02"])))
     #expect(!BuildersDisplay(status: after, saved: off.config).applying)
     #expect(BuildersDisplay(status: after, saved: off.config).builders == after.builders)
-    // Cube 04 made first choice.
-    let first = BuildersDisplay(status: before, saved: BuildersConfig(before).makingFirst("borg-cube-04"))
-    #expect(first.builders.map(\.host) == ["borg-cube-04", "borg-cube-03"])
-    #expect(first.firstChoice == "borg-cube-04")
+    // Builder 02 made first choice.
+    let first = BuildersDisplay(status: before, saved: BuildersConfig(before).makingFirst("builder-02"))
+    #expect(first.builders.map(\.host) == ["builder-02", "builder-01"])
+    #expect(first.firstChoice == "builder-02")
     #expect(first.applying)
     // The file says what the runner already works by.
     #expect(!BuildersDisplay(status: before, saved: BuildersConfig(before)).applying)
@@ -270,11 +285,11 @@ func status(_ json: String) throws -> RunnerStatus {
 
 @Test func theSavedOrderDropsUnknownHostsAndTheRestFollow() throws {
     let read = try status(statusJSON(builders: twoBuilders()))
-    let shown = BuildersDisplay(status: read, saved: .init(order: ["borg-cube-09", "borg-cube-04", "borg-cube-04"], off: ["borg-cube-09"]))
-    #expect(shown.builders.map(\.host) == ["borg-cube-04", "borg-cube-03"])
+    let shown = BuildersDisplay(status: read, saved: .init(order: ["builder-09", "builder-02", "builder-02"], off: ["builder-09"]))
+    #expect(shown.builders.map(\.host) == ["builder-02", "builder-01"])
     #expect(shown.builders.map(\.on) == [true, true])
-    #expect(shown.config == .init(order: ["borg-cube-04", "borg-cube-03"], off: []))
-    let none = BuildersDisplay(status: read, saved: .init(order: [], off: ["borg-cube-03", "borg-cube-04"]))
+    #expect(shown.config == .init(order: ["builder-02", "builder-01"], off: []))
+    let none = BuildersDisplay(status: read, saved: .init(order: [], off: ["builder-01", "builder-02"]))
     #expect(none.firstChoice == nil)
     #expect(none.applying)
 }

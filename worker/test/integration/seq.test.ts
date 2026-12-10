@@ -48,7 +48,7 @@ test("every change moves the chat's seq on, and the item changed takes it", asyn
         messages: messages.map((one) => ({ ...one, at: "2026-11-15T06:00:00Z" })),
         isWorking,
         activity: null,
-        thread: { host: "borg-cube-03", id: "orca-codex:1" },
+        thread: { host: "builder-01", id: "orca-codex:1" },
       },
       at,
     )!;

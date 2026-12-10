@@ -48,7 +48,7 @@ function r2() {
     messages: [{ id: "a1", text: "ok", at: "2026-11-15T04:32:30.000Z" }],
     isWorking: false,
     activity: null,
-    thread: { host: "borg-cube-03", id: "orca-codex:01a1" },
+    thread: { host: "builder-01", id: "orca-codex:01a1" },
     updatedAt: 1794716960000,
   });
   put(`${P}feedback/chats/${OTHER}/m/1794700000000-${M3}.json`, message(M3, 1794700000000, "pending", true));
@@ -84,7 +84,7 @@ test("every chat, message, state, screenshot, side and receipt moves, and the co
   assert.deepEqual(
     list.threads.map(({ id: chat, title, thread }) => [chat, title, thread]),
     [
-      [CHAT, "Runner cutover test", { host: "borg-cube-03", id: "orca-codex:01a1" }],
+      [CHAT, "Runner cutover test", { host: "builder-01", id: "orca-codex:01a1" }],
       [OTHER, "Bigger clock", null],
     ],
   );
@@ -147,7 +147,7 @@ test("a second run is idempotent, moves states only forward and takes only a new
   const again = await migrate(bucket, db);
   assert.deepEqual(again.d1["agent-pager/jai"].statuses, { delivered: 2, delivering: 1, pending: 1 });
   const chat = (await feedbackChat(store, CHAT, 1794717400001))!;
-  assert.deepEqual(chat.thread, { host: "borg-cube-03", id: "orca-codex:01a1" }, "the older side did not replace it");
+  assert.deepEqual(chat.thread, { host: "builder-01", id: "orca-codex:01a1" }, "the older side did not replace it");
   assert.equal(chat.messages.at(-1)!.text, "late");
   assert.deepEqual(await d1Counts(db, "agent-pager", "jai"), again.d1["agent-pager/jai"]);
 });

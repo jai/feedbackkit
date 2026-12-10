@@ -88,7 +88,7 @@ test("a push goes to each device's APNs host with the app's topic; a gone device
 });
 
 test("an agent side is worth a push when it is the agent's first thread or has new words, and not a resend", () => {
-  const thread = { host: "borg-cube-03", id: "orca-codex:1" };
+  const thread = { host: "builder-01", id: "orca-codex:1" };
   assert.deepEqual(
     agentPush("pager", "fb_1", "Clock", { messages: [], thread: null }, { messages: [], thread })?.data.kind,
     "taken",

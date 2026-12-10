@@ -78,7 +78,7 @@ test("the runner's claim, result and the agent's reply push to the sender's devi
     const whose = { app: "pager", login: "octocat", chat };
     await runner("claim", { ...whose, message: work[0].message });
     await runner("result", { ...whose, message: work[0].message, status: "delivered" });
-    const thread = { host: "borg-cube-03", id: "orca-codex:1" };
+    const thread = { host: "builder-01", id: "orca-codex:1" };
     await runner("agent", { ...whose, messages: [], isWorking: true, activity: null, thread });
     await runner("agent", {
       ...whose,

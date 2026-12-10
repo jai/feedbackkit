@@ -121,12 +121,12 @@ test("the app may name its sender; the runner's work carries the name, and the l
     messages: [],
     isWorking: true,
     activity: null,
-    thread: { host: "borg-cube-03", id: "orca-codex:1" },
+    thread: { host: "builder-01", id: "orca-codex:1" },
   });
   const list = await (await fromApp(e, "/feedback", "octocat", undefined, "pager")).json();
   assert.deepEqual(
     list.threads.map((row: { id: string; thread: unknown }) => [row.id, row.thread]),
-    [[chat.id, { host: "borg-cube-03", id: "orca-codex:1" }]],
+    [[chat.id, { host: "builder-01", id: "orca-codex:1" }]],
   );
 });
 

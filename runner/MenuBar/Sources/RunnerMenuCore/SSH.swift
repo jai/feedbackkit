@@ -12,10 +12,15 @@ public struct SSH: Sendable {
         public var unreachable: Bool { status == 255 }
     }
 
-    public var host: String
+    /// What the menu says until a host is set. The app has no default: the host is each Mac's own setting.
+    public static let noHost =
+        "no host set. Run: defaults write com.jai.feedbackkit-runner-menu host <ssh alias>, then restart this app"
 
-    public init(host: String) {
-        self.host = host
+    public let host: String
+
+    /// `host` is the saved setting; nil or blank means none is set.
+    public init(host: String?) {
+        self.host = (host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public var arguments: [String] {
@@ -33,7 +38,11 @@ public struct SSH: Sendable {
 
     /// Runs `script` on the host; a run past `timeout` is stopped and answers as unreachable. Output goes through
     /// files, so a long answer never fills a pipe.
+    /// Without a host nothing is started: ssh would take `script` for the host's name.
     public func run(_ script: String, timeout: TimeInterval = 20) async -> Result {
+        guard !host.isEmpty else {
+            return Result(status: 255, output: "", error: Self.noHost)
+        }
         let arguments = arguments + [script]
         return await Task.detached {
             SSH.runBlocking(arguments, timeout: timeout)

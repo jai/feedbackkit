@@ -6,8 +6,8 @@ import RunnerMenuCore
 @MainActor
 @Observable
 final class RunnerModel {
-    /// The Mac mini's SSH alias; `defaults write com.jai.feedbackkit-runner-menu host <alias>` changes it.
-    static let defaultHost = "jais-mac-mini"
+    /// The setting with the Mac mini's SSH alias: `defaults write com.jai.feedbackkit-runner-menu host <alias>`.
+    static let hostKey = "host"
     static let every: Duration = .seconds(10)
     static let dismissedKey = "dismissedFailures"
     static let installLog = FileManager.default.homeDirectoryForCurrentUser
@@ -32,8 +32,7 @@ final class RunnerModel {
     private var loop: Task<Void, Never>?
 
     init() {
-        let alias = UserDefaults.standard.string(forKey: "host") ?? Self.defaultHost
-        host = RunnerHost(ssh: SSH(host: alias))
+        host = RunnerHost(ssh: SSH(host: UserDefaults.standard.string(forKey: Self.hostKey)))
         dismissed = Dismissed(UserDefaults.standard.dictionary(forKey: Self.dismissedKey) as? [String: Double] ?? [:])
         version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? Version.dev.description
         commit = Bundle.main.object(forInfoDictionaryKey: "FKCommit") as? String
