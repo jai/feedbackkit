@@ -30,9 +30,9 @@ jobs:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.FEEDBACKKIT_CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.FEEDBACKKIT_CLOUDFLARE_ACCOUNT_ID }}
-      # Not passed yet: SIGNIN_URL (deploy/deploy.sh) stays empty, so the dashboards' 401 state shows a message without
-      # a sign-in link. To link it, add `SIGNIN_URL: ${{ secrets.FEEDBACKKIT_SIGNIN_URL }}` here (a secret, so the public
-      # run logs mask it; wrangler prints every var it deploys).
+      # The signed-in address the dashboards' 401 state links to (deploy/deploy.sh). A secret, not a variable, so the
+      # public run logs mask it; wrangler prints every var it deploys. Unset, the 401 state shows a message only.
+      SIGNIN_URL: ${{ secrets.FEEDBACKKIT_SIGNIN_URL }}
     steps:
       - name: Secrets
         run: |
