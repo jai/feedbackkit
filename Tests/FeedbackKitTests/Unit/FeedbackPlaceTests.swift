@@ -29,6 +29,14 @@ struct FeedbackPlaceTests {
         return model
     }
 
+    /// A host's own route holds any selection and gives back the same one.
+    @Test func aSelectionIsItsKindAndBack() {
+        let draft = UUID()
+        let selections: [FeedbackSelection] = [.coordinator, .thread("a"), .new(draft)]
+        #expect(selections.map(\.kind) == [.coordinator, .thread(id: "a"), .new(draft)])
+        #expect(selections.map(\.kind).map(FeedbackSelection.init) == selections)
+    }
+
     @Test func aPlaceSaysWhoOpenedItsConversation() {
         #expect(FeedbackPlace.list.origin == .none)
         #expect(FeedbackPlace(selection: nil, isAutomatic: true) == .list, "nobody opened nothing")

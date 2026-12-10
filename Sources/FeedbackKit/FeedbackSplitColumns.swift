@@ -23,6 +23,30 @@ public struct FeedbackSelection: Hashable, Sendable {
         FeedbackSelection(route: .new(id))
     }
 
+    /// What a selection names, for a host that keeps it in a route of its own.
+    public enum Kind: Hashable, Sendable {
+        case coordinator
+        case thread(id: String)
+        /// New feedback not sent yet, by its draft's id. It stays this once its first message has made a thread.
+        case new(UUID)
+    }
+
+    public var kind: Kind {
+        switch route {
+        case .coordinator: .coordinator
+        case .thread(let id): .thread(id: id)
+        case .new(let id): .new(id)
+        }
+    }
+
+    public init(_ kind: Kind) {
+        route = switch kind {
+        case .coordinator: .coordinator
+        case .thread(let id): .thread(id)
+        case .new(let id): .new(id)
+        }
+    }
+
     /// True when this selection represents the pinned Coordinator chat.
     public var isCoordinator: Bool {
         route == .coordinator
