@@ -27,6 +27,7 @@ type persistentTabSpec struct {
 	Agent       string
 	Launcher    string
 	Model       string
+	Effort      string
 	ClaudeName  string
 }
 
@@ -43,6 +44,7 @@ func mainTabSpec(cfg config.Config) persistentTabSpec {
 		Agent:       cfg.CoordAgent,
 		Launcher:    cfg.CoordLauncher,
 		Model:       cfg.CoordModel,
+		Effort:      cfg.CoordEffort,
 		ClaudeName:  "feedback-coordinator",
 	}
 }
@@ -72,6 +74,7 @@ func orchestratorTabSpec(cfg config.Config) persistentTabSpec {
 		Agent:       agent,
 		Launcher:    launcher,
 		Model:       model,
+		Effort:      cfg.OrchestratorEffort,
 		ClaudeName:  "feedback-orchestrator",
 	}
 }
@@ -264,18 +267,20 @@ func tabCommand(cfg config.Config, spec persistentTabSpec, sessionID string, has
 	if launcher == "" {
 		launcher = config.DefaultCoordLauncher
 	}
+	claudeArgs := []string{"--dangerously-skip-permissions", "--model", model}
+	if effort := strings.TrimSpace(spec.Effort); effort != "" {
+		claudeArgs = append(claudeArgs, "--effort", effort)
+	}
 	if hasTranscript && sessionID != "" {
-		return []string{
+		return append([]string{
 			"env", "REX_SESSION_NAMING=false",
 			bin, "resume", sessionID, "--next", "--",
-			"--dangerously-skip-permissions", "--model", model,
-		}
+		}, claudeArgs...)
 	}
-	args := []string{
+	args := append([]string{
 		"env", "REX_SESSION_NAMING=false",
 		bin, "run", "--account", launcher, "--",
-		"--dangerously-skip-permissions", "--model", model,
-	}
+	}, claudeArgs...)
 	if sessionID != "" {
 		args = append(args, "--session-id", sessionID)
 	}

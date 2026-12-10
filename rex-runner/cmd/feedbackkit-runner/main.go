@@ -937,7 +937,8 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if strings.TrimSpace(*prompt) != "" {
 		*prompt += builderRules
 	}
-	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, sessionID, *prompt, config.LoadRuntimeBuilderConfigDir(cfg.StateDir, cfg.BuilderConfigDir), false)
+	builderConfigDir := config.LoadRuntimeBuilderConfigDir(cfg.StateDir, cfg.BuilderConfigDir)
+	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, sessionID, *prompt, builderConfigDir, false)
 	if err != nil {
 		return err
 	}
@@ -952,6 +953,15 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if sel.ActualAgent == "agy" {
 		if err := ensureAgyTrustedWorkspace(runDir); err != nil {
 			log.Printf("trust agy run dir %s: %v", runDir, err)
+		}
+	}
+	if sel.ActualAgent == "claude" {
+		// Trust covers the folders below it, so the runs folder is marked once per account. A --dir outside it is
+		// left to the prompt.
+		if rel, relErr := filepath.Rel(cfg.RunsDir, runDir); relErr == nil && filepath.IsLocal(rel) {
+			if err := ensureClaudeTrustedDir(builderConfigDir, cfg.RunsDir); err != nil {
+				log.Printf("trust claude runs dir %s: %v", cfg.RunsDir, err)
+			}
 		}
 	}
 	rc := rex.NewClient(cfg.RexBinary)

@@ -26,12 +26,14 @@ const (
 
 // Config holds runtime paths and options for feedbackkit-runner.
 type Config struct {
-	SessionName     string
-	CoordWindow     string
-	CoordDir        string
-	CoordAgent      string
-	CoordLauncher   string
-	CoordModel      string
+	SessionName   string
+	CoordWindow   string
+	CoordDir      string
+	CoordAgent    string
+	CoordLauncher string
+	CoordModel    string
+	// CoordEffort is the Claude effort level of the coordinator tab. Empty leaves it to Claude Code.
+	CoordEffort     string
 	ClaudeSwitchBin string
 	// Optional 3-layer routing (Main Session -> Orchestrator -> Builders).
 	// Disabled by default for 100% backwards compatibility with 2-layer setups.
@@ -41,8 +43,10 @@ type Config struct {
 	OrchestratorAgent    string
 	OrchestratorLauncher string
 	OrchestratorModel    string
-	BuilderAgent         string
-	BuilderModel         string
+	// OrchestratorEffort is the Claude effort level of the orchestrator tab. Empty leaves it to Claude Code.
+	OrchestratorEffort string
+	BuilderAgent       string
+	BuilderModel       string
 	// BuilderConfigDir is passed to Claude builders as CLAUDE_CONFIG_DIR, so they run on that Claude account.
 	// Empty leaves the builder on the default account.
 	BuilderConfigDir string
@@ -67,6 +71,7 @@ func Default() Config {
 		CoordAgent:           envOr("FEEDBACK_COORD_AGENT", DefaultCoordAgent),
 		CoordLauncher:        envOr("FEEDBACK_COORD_LAUNCHER", DefaultCoordLauncher),
 		CoordModel:           envOr("FEEDBACK_COORD_MODEL", envOr("FABLE_MODEL", DefaultCoordModel)),
+		CoordEffort:          envOr("FEEDBACK_COORD_EFFORT", ""),
 		ClaudeSwitchBin:      envOr("CLAUDE_SWITCH_BIN", ""),
 		OrchestratorEnabled:  envBool("FEEDBACK_ORCHESTRATOR_ENABLED", false),
 		OrchestratorWindow:   envOr("FEEDBACK_ORCHESTRATOR_WINDOW", DefaultOrchestratorWindow),
@@ -74,6 +79,7 @@ func Default() Config {
 		OrchestratorAgent:    envOr("FEEDBACK_ORCHESTRATOR_AGENT", DefaultOrchestratorAgent),
 		OrchestratorLauncher: envOr("FEEDBACK_ORCHESTRATOR_LAUNCHER", ""),
 		OrchestratorModel:    envOr("FEEDBACK_ORCHESTRATOR_MODEL", DefaultOrchestratorModel),
+		OrchestratorEffort:   envOr("FEEDBACK_ORCHESTRATOR_EFFORT", ""),
 		BuilderAgent:         envOr("FEEDBACK_BUILDER_AGENT", DefaultBuilderAgent),
 		BuilderModel:         envOr("FEEDBACK_BUILDER_MODEL", ""),
 		BuilderConfigDir:     envOr("FEEDBACK_BUILDER_CONFIG_DIR", ""),
@@ -226,6 +232,24 @@ func LoadRuntimeCoordModel(stateDir, base string) string {
 	return loadRuntimeString(stateDir, "coord_model", base)
 }
 
+// LoadRuntimeCoordEffort returns the coordinator's Claude effort level: `FEEDBACK_COORD_EFFORT` wins, else
+// `coord_effort` in `<stateDir>/config.json`, else base.
+func LoadRuntimeCoordEffort(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_COORD_EFFORT")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "coord_effort", base)
+}
+
+// LoadRuntimeOrchestratorEffort returns the orchestrator's Claude effort level: `FEEDBACK_ORCHESTRATOR_EFFORT` wins,
+// else `orchestrator_effort` in `<stateDir>/config.json`, else base.
+func LoadRuntimeOrchestratorEffort(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_ORCHESTRATOR_EFFORT")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "orchestrator_effort", base)
+}
+
 // LoadRuntimeBuilderAgent returns the default builder agent (`claude`, `codex`, or `agy`): `FEEDBACK_BUILDER_AGENT`
 // wins, else `builder_agent` in `<stateDir>/config.json`, else base.
 func LoadRuntimeBuilderAgent(stateDir, base string) string {
@@ -367,12 +391,14 @@ func ApplyRuntimeOverrides(cfg Config) Config {
 	cfg.CoordAgent = LoadRuntimeCoordAgent(cfg.StateDir, cfg.CoordAgent)
 	cfg.CoordLauncher = LoadRuntimeCoordLauncher(cfg.StateDir, cfg.CoordLauncher)
 	cfg.CoordModel = LoadRuntimeCoordModel(cfg.StateDir, cfg.CoordModel)
+	cfg.CoordEffort = LoadRuntimeCoordEffort(cfg.StateDir, cfg.CoordEffort)
 	cfg.OrchestratorEnabled = LoadRuntimeOrchestratorEnabled(cfg.StateDir, cfg.OrchestratorEnabled)
 	cfg.OrchestratorWindow = LoadRuntimeOrchestratorWindow(cfg.StateDir, cfg.OrchestratorWindow)
 	cfg.OrchestratorDir = LoadRuntimeOrchestratorDir(cfg.StateDir, cfg.OrchestratorDir)
 	cfg.OrchestratorAgent = LoadRuntimeOrchestratorAgent(cfg.StateDir, cfg.OrchestratorAgent)
 	cfg.OrchestratorLauncher = LoadRuntimeOrchestratorLauncher(cfg.StateDir, cfg.OrchestratorLauncher)
 	cfg.OrchestratorModel = LoadRuntimeOrchestratorModel(cfg.StateDir, cfg.OrchestratorModel)
+	cfg.OrchestratorEffort = LoadRuntimeOrchestratorEffort(cfg.StateDir, cfg.OrchestratorEffort)
 	cfg.BuilderAgent = LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
 	cfg.BuilderModel = LoadRuntimeBuilderModel(cfg.StateDir, cfg.BuilderModel)
 	return cfg
