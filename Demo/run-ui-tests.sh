@@ -4,6 +4,9 @@
 # after a failed test; this wrapper parses the primary xcresult, runs one targeted
 # test-without-building pass (-only-testing:) for any failed test that only got
 # one attempt, and reports every retried pass as "FLAKY: <test> passed on retry".
+# A runner failure (xcresult's "System Failures" suite, e.g. the runner crashing
+# while bootstrapping) names no test, so -only-testing: would select nothing:
+# the wrapper then reruns the whole plan once and needs every test in it to pass.
 set -euo pipefail
 
 if [ "$#" -ne 5 ]; then
@@ -39,6 +42,7 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 flaky_passed = []
 retry_candidates = []
 permanent_failed = []
+runner_errors = []
 
 
 def only_testing_id(bundle, display, url):
@@ -51,13 +55,19 @@ def only_testing_id(bundle, display, url):
     return display
 
 
-def walk(node, bundle=None):
+def walk(node, bundle=None, suite=None):
     node_type = node.get("nodeType", "")
     if node_type in ("UI test bundle", "Unit test bundle"):
         bundle = node.get("name") or bundle
+    if node_type == "Test Suite":
+        suite = node.get("name")
     if node_type == "Test Case":
         raw_id = node.get("nodeIdentifier") or node.get("name") or ""
         display = raw_id.removesuffix("()")
+        if suite == "System Failures":
+            if node.get("result") == "Failed":
+                runner_errors.append(display)
+            return
         target_id = only_testing_id(bundle, display, node.get("nodeIdentifierURL"))
         children = node.get("children") or []
         reps = [c for c in children if c.get("nodeType") == "Repetition"]
@@ -73,7 +83,7 @@ def walk(node, bundle=None):
                 permanent_failed.append(display)
         return
     for child in node.get("children") or []:
-        walk(child, bundle)
+        walk(child, bundle, suite)
 
 
 for root in data.get("testNodes") or []:
@@ -83,6 +93,7 @@ print(json.dumps({
     "flaky_passed": flaky_passed,
     "retry_candidates": retry_candidates,
     "permanent_failed": permanent_failed,
+    "runner_errors": runner_errors,
 }))
 PY
   )
@@ -93,12 +104,13 @@ PY
 verify_retry() {
   local xcresult="$1"
   local candidates_json="$2"
+  local whole_plan="$3"
   local tmp_json
   local output
   tmp_json=$(mktemp)
   xcrun xcresulttool get test-results tests --path "$xcresult" >"$tmp_json"
   output=$(
-    python3 - "$tmp_json" "$candidates_json" <<'PY'
+    python3 - "$tmp_json" "$candidates_json" "$whole_plan" <<'PY'
 import json
 import sys
 
@@ -106,7 +118,9 @@ with open(sys.argv[1], encoding="utf-8") as handle:
     data = json.load(handle)
 
 candidates = json.loads(sys.argv[2])
+whole_plan = sys.argv[3] == "1"
 passed_ids = set()
+failed_ids = []
 
 
 def walk(node):
@@ -115,6 +129,8 @@ def walk(node):
         display = raw_id.removesuffix("()")
         if node.get("result") == "Passed":
             passed_ids.add(display)
+        elif node.get("result") == "Failed":
+            failed_ids.append(display)
         return
     for child in node.get("children") or []:
         walk(child)
@@ -131,6 +147,11 @@ for item in candidates:
         retried_passed.append(display)
     else:
         still_failed.append(display)
+if whole_plan:
+    # A whole-plan rerun passes only if it ran tests and none of them failed.
+    still_failed += [f for f in failed_ids if f not in still_failed]
+    if not passed_ids and not still_failed:
+        still_failed.append("the rerun of the whole plan ran no tests")
 
 print(json.dumps({
     "retried_passed": retried_passed,
@@ -203,25 +224,37 @@ flaky_passed=$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[
 permanent_failed=$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])["permanent_failed"]))' "$primary_summary")
 candidates_json=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["retry_candidates"]))' "$primary_summary")
 candidate_count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$candidates_json")
+runner_errors=$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])["runner_errors"]))' "$primary_summary")
+whole_plan=0
+if [ -n "$runner_errors" ]; then
+  whole_plan=1
+fi
 
 if [ "$primary_status" -eq 0 ]; then
   report_flaky "$flaky_passed"
   exit 0
 fi
 
-if [ -n "$permanent_failed" ] || [ "$candidate_count" -eq 0 ]; then
+if [ -n "$permanent_failed" ] || { [ "$candidate_count" -eq 0 ] && [ "$whole_plan" -eq 0 ]; }; then
   report_flaky "$flaky_passed"
   report_permanent_failures "$permanent_failed"
   exit "$primary_status"
 fi
 
 only_testing_args=()
-while IFS= read -r target_id; do
-  [ -z "$target_id" ] && continue
-  only_testing_args+=("-only-testing:${target_id}")
-done < <(python3 -c 'import json,sys; print("\n".join(c["onlyTesting"] for c in json.loads(sys.argv[1])))' "$candidates_json")
-
-echo "Retrying ${candidate_count} failed UI test(s) once (max 2 attempts per test)..."
+if [ "$whole_plan" -eq 1 ]; then
+  while IFS= read -r runner_error; do
+    [ -z "$runner_error" ] && continue
+    echo "RUNNER FAILURE: ${runner_error}"
+  done <<<"$runner_errors"
+  echo "Rerunning the whole ${plan} plan once: a runner failure names no test to retry..."
+else
+  while IFS= read -r target_id; do
+    [ -z "$target_id" ] && continue
+    only_testing_args+=("-only-testing:${target_id}")
+  done < <(python3 -c 'import json,sys; print("\n".join(c["onlyTesting"] for c in json.loads(sys.argv[1])))' "$candidates_json")
+  echo "Retrying ${candidate_count} failed UI test(s) once (max 2 attempts per test)..."
+fi
 set +e
 xcodebuild test-without-building \
   -project Demo/FeedbackDemo.xcodeproj \
@@ -232,7 +265,7 @@ xcodebuild test-without-building \
   -clonedSourcePackagesDirPath "$packages_dir" \
   -resultBundlePath "$retry_result" \
   -parallel-testing-enabled NO \
-  "${only_testing_args[@]}" \
+  ${only_testing_args[@]+"${only_testing_args[@]}"} \
   -jobs "$jobs"
 retry_status=$?
 set -e
@@ -242,7 +275,7 @@ if [ ! -d "$retry_result" ]; then
   exit 1
 fi
 
-retry_summary=$(verify_retry "$retry_result" "$candidates_json")
+retry_summary=$(verify_retry "$retry_result" "$candidates_json" "$whole_plan")
 retried_passed=$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])["retried_passed"]))' "$retry_summary")
 still_failed=$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])["still_failed"]))' "$retry_summary")
 
@@ -252,6 +285,14 @@ if [ -n "$retried_passed" ]; then
     all_flaky="${all_flaky}"$'\n'"${retried_passed}"
   else
     all_flaky="$retried_passed"
+  fi
+fi
+
+if [ "$whole_plan" -eq 1 ] && [ "$retry_status" -eq 0 ] && [ -z "$still_failed" ]; then
+  if [ -n "$all_flaky" ]; then
+    all_flaky="${all_flaky}"$'\n'"${runner_errors}"
+  else
+    all_flaky="$runner_errors"
   fi
 fi
 
