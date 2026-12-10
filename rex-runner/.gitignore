@@ -1,1 +1,4 @@
 bin/
+# What a plain `go build` leaves behind. A binary holds local paths, so it must not be committed.
+/feedbackkit-runner
+/cmd/feedbackkit-runner/feedbackkit-runner
