@@ -64,6 +64,7 @@ extension FeedbackRequestsModel {
             }
             let file = try await prepareVideo(clip.url)
             defer {
+                // apple-lint: allow no-main-thread-sync-io: one temporary file, gone before the next video is made
                 if file.isCopy { try? FileManager.default.removeItem(at: file.url) }
             }
             let uri: String

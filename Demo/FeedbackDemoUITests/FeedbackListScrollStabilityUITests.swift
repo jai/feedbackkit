@@ -6,7 +6,7 @@ import XCTest
 final class FeedbackListScrollStabilityUITests: XCTestCase {
     private var app: XCUIApplication!
 
-    override func setUp() async throws {
+    override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()", "-DemoScrollStability"]

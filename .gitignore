@@ -11,3 +11,4 @@ node_modules/
 # Local review logs and CI artifacts
 tmp/
 .venv/
+.swiftlint/RemoteConfigCache

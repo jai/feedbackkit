@@ -144,8 +144,10 @@ final class RunnerModel {
                 .appendingPathComponent("FeedbackKitRunnerMenu", isDirectory: true)
             let file = folder.appendingPathComponent("feedbackkit-runner.log")
             do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try Data(text.utf8).write(to: file)
+                try await Task.detached {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try Data(text.utf8).write(to: file)
+                }.value
                 actionError = nil
                 NSWorkspace.shared.open(file)
             } catch {

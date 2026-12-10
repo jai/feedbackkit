@@ -14,7 +14,7 @@ final class FeedbackSearchPullAndKeyboardUITests: XCTestCase {
         "-UIKeyboardAutomaticMinimizationEnabled", "NO",
     ]
 
-    override func setUp() async throws {
+    override func setUp() {
         continueAfterFailure = false
     }
 

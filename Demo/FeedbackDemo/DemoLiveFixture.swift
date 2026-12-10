@@ -18,6 +18,7 @@ actor DemoLiveFixture: HTTPTransport {
 
     @MainActor static func model(scenario: String) -> FeedbackRequestsModel {
         let image = Bundle.main.url(forResource: "live-feedback", withExtension: "png")
+            // apple-lint: allow no-main-thread-sync-io: one small bundled picture, read once
             .flatMap { try? Data(contentsOf: $0) } ?? Data()
         let fixture = DemoLiveFixture(scenario: scenario, screenshot: image)
         let server = fixture.server

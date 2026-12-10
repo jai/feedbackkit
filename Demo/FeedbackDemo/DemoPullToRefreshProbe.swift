@@ -210,6 +210,7 @@ private struct DemoPullToRefreshMonitorView: UIViewRepresentable {
             guard let dir = ProcessInfo.processInfo.environment["FEEDBACKDEMO_PTR_CAPTURE_DIR"], !dir.isEmpty else {
                 return
             }
+            // apple-lint: allow no-main-thread-sync-io: only when a test asks for captures
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             let suffix = ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"].map { "-\($0)" } ?? ""
             let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
@@ -217,6 +218,7 @@ private struct DemoPullToRefreshMonitorView: UIViewRepresentable {
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
             }
             if let data = image.pngData() {
+                // apple-lint: allow no-main-thread-sync-io: only when a test asks for captures
                 try? data.write(to: URL(fileURLWithPath: dir).appending(path: "\(name)\(suffix).png"))
             }
         }

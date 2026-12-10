@@ -47,12 +47,11 @@ kit-lint:
 	$(SWIFTFORMAT) Sources Tests Demo runner/MenuBar Package.swift --lint
 	$(SWIFTLINT) lint --strict --quiet
 	$(OXFMT) --check scripts
-	$(RUN) node scripts/keyboard-dismissal-lint.mjs
+	$(RUN) node scripts/apple-lint.mjs
 kit-typecheck:
 	swift build -j $(JOBS)
 kit-test:
 	swift test -j $(JOBS) --filter FeedbackKitTests
-	$(RUN) node --test scripts/keyboard-dismissal-lint.test.mjs
 
 # The runner's menu bar app: its own Swift package. kit-fmt and kit-lint cover its files.
 menubar_PATHS := runner/MenuBar/%

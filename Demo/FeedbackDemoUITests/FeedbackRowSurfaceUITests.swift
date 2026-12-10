@@ -7,7 +7,7 @@ import XCTest
 final class FeedbackRowSurfaceUITests: XCTestCase {
     private var app: XCUIApplication!
 
-    override func setUp() async throws {
+    override func setUp() {
         continueAfterFailure = false
     }
 

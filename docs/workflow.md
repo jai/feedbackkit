@@ -21,16 +21,16 @@ FeedbackKit follows Jai's personal CI standard ([personal-ci-standard.md](https:
 
 ## Preparation, validation and cleanup
 
-Run `mise trust`, then `make worker-setup sample-setup runner-setup`. Node 26.13.1, Python 3.14 and Python test packages are pinned. `make setup` also installs pre-commit/pre-push hooks. Before commit the native tools fix only staged files, stage their output, then `make lint-kit` validates formatting, static analysis (including `scripts/keyboard-dismissal-lint.mjs`), typechecks, package/menu builds and public API compatibility. Before push `make test-unit-kit` runs isolated units only (including `scripts/keyboard-dismissal-lint.test.mjs`). `make fix FILES=...` is the same native-fix entry point.
+Run `mise trust`, then `make worker-setup sample-setup runner-setup`. Node 26.13.1, Python 3.14 and Python test packages are pinned. `make setup` also installs pre-commit/pre-push hooks. Before commit the native tools fix only staged files, stage their output, then `make lint-kit` validates formatting, static analysis (including [apple-lint](https://github.com/jai/apple-lint)), typechecks, package/menu builds and public API compatibility. Before push `make test-unit-kit` runs isolated units only. `make fix FILES=...` is the same native-fix entry point.
 
-### Keyboard-dismissal CI lint guard
+### apple-lint
 
-`scripts/keyboard-dismissal-lint.mjs` runs as part of `make kit-lint` (`lint-kit` in CI and pre-commit) and its unit suite (`scripts/keyboard-dismissal-lint.test.mjs`) runs in `make kit-test` (`test-unit-kit` in CI and pre-push). It enforces two invariants across `Sources/FeedbackKit/`:
+`scripts/apple-lint.mjs` runs the pinned [apple-lint](https://github.com/jai/apple-lint) release in `make kit-lint`; in CI, `lint-kit` runs it on Linux too. `.apple-lint.json` sets what it checks here. Two rules matter most in this kit:
 
-1. **Sanctioned helper required on scrollable input containers (`missing-keyboard-dismissal`)**: every vertical scrollable container capable of hosting text input (`List`, `Form`, `ChatView`, `ChatScroll`, `ChatThreadList`, or vertical `ScrollView` in a file with text/search input) must apply `.feedbackKeyboardDismissal()`. Horizontal-only pill strips (`ScrollView(.horizontal)`) are excluded automatically.
-2. **No raw dismissal outside the helper (`raw-scroll-dismisses-keyboard`, `raw-keyboard-dismiss-action`)**: raw `.scrollDismissesKeyboard(...)`, `.dismissesKeyboard(...)`, `resignFirstResponder`, `.endEditing(...)`, and naive `.onTapGesture` focus-clearing blocks are forbidden outside `Sources/FeedbackKit/FeedbackKeyboardDismissal.swift`.
+- **`missing-keyboard-dismissal` and `raw-keyboard-dismissal`**: a scrollable container that can hold text input applies `.feedbackKeyboardDismissal()`, and nothing outside `FeedbackKeyboardDismissal.swift` dismisses the keyboard.
+- **`no-main-thread-heavy-call`**: `FeedbackSearchIndex.build` stays off the main actor.
 
-Genuine read-only exceptions may opt out inline with `// keyboard-dismissal-lint: allow <reason>` (a non-empty reason is required; bare opt-outs fail CI).
+An exception is `// apple-lint: allow <rule>: <reason>`. `apple-lint-baseline.json` lists known debt and can only shrink.
 
 Native Swift/AppKit checks, native UI and the menu bundle use GitHub-hosted `xcode-27` runners. Workflow lint, release metadata and Worker deployment run on hosted Ubuntu. Main lint also compiles both Demo platforms and the menu bundle, so every shipped target is built.
 

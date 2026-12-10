@@ -1,0 +1,11 @@
+{
+  "no-blocking-wait": {
+    "runner/MenuBar/Sources/RunnerMenuCore/SSH.swift": 2
+  },
+  "no-main-thread-heavy-call": {
+    "Sources/FeedbackKit/FeedbackSearchCoordinator.swift": 1
+  },
+  "no-raw-timeline-view": {
+    "runner/MenuBar/Sources/FeedbackKitRunnerMenu/App.swift": 1
+  }
+}

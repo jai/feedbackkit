@@ -1,0 +1,27 @@
+{
+  "version": "v1.0.0",
+  "sha256": "b3f98260117f04ba802ee1f1589561c56a1ab991652b4f2b750fb594faf1584e",
+  "roots": ["Sources", "Demo/FeedbackDemo", "runner/MenuBar/Sources"],
+  "heavyCalls": [
+    {
+      "call": "FeedbackSearchIndex.build",
+      "reason": "it takes hundreds of milliseconds on a long list: build it in the background task"
+    }
+  ],
+  "keyboardDismissHelper": ".feedbackKeyboardDismissal",
+  "keyboardDismissHelperFiles": ["Sources/FeedbackKit/FeedbackKeyboardDismissal.swift"],
+  "keyboardInputContainers": ["ChatView", "ChatScroll", "ChatThreadList"],
+  "keyboardInputViews": [
+    "SessionComposer",
+    "ChatTextView",
+    "FeedbackSearchModifier",
+    "LiveQuestionView",
+    "LiveQueuedReplies"
+  ],
+  "ruleOverrides": {
+    "missing-keyboard-dismissal": {
+      "exclude": ["Demo/**"],
+      "reason": "The helper is internal to the kit; the demo's own lists are Mac sidebars and a settings form"
+    }
+  }
+}
