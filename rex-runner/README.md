@@ -24,7 +24,7 @@ All runtime keys hot-reload in `serve` without a restart (environment variables 
 - `coord_agent`, `coord_model`, `coord_launcher`: Tab 1 coordinator settings
 - `orchestrator_enabled` (`bool`, default `false`): toggle 3-layer event routing
 - `orchestrator_window` (default `"orchestrator"`), `orchestrator_dir` (default `~/Developer/feedback-orchestrator`), `orchestrator_agent` (default `"agy"`), `orchestrator_model` (default `"gemini-4-neon-high"`), `orchestrator_launcher`: Tab 2 orchestrator settings
-- `builder_agent`, `builder_model`, `builder_config_dir`: default builder settings
+- `builder_agent`, `builder_model`, `builder_config_dir`: default builder settings. `builder_model` applies to `builder_agent` only; a builder spawned on another agent without `--model` runs that agent's own default model
 - `dependency_consumers`, `dependency_aliases`: two-hop kit-to-app release tracking for `sync-releases`
 
 ## Build & Install

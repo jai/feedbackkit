@@ -17,6 +17,7 @@ const (
 	DefaultAgyCoordModel      = "gemini-4-neon-medium"
 	DefaultAgyBuilderModel    = "gemini-4-neon-high"
 	DefaultBuilderAgent       = "claude"
+	DefaultClaudeBuilderModel = "claude-opus-5-5"
 	DefaultOrchestratorWindow = "orchestrator"
 	DefaultOrchestratorAgent  = "agy"
 	DefaultOrchestratorModel  = "gemini-4-neon-high"
@@ -232,6 +233,19 @@ func LoadRuntimeBuilderAgent(stateDir, base string) string {
 		return base
 	}
 	return loadRuntimeString(stateDir, "builder_agent", base)
+}
+
+// DefaultBuilderModelFor returns the model a builder agent runs when none is configured for it. An empty result
+// leaves the choice to that agent's own CLI.
+func DefaultBuilderModelFor(agent string) string {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "agy":
+		return DefaultAgyBuilderModel
+	case "claude":
+		return DefaultClaudeBuilderModel
+	default:
+		return ""
+	}
 }
 
 // LoadRuntimeBuilderModel returns the default builder model: `FEEDBACK_BUILDER_MODEL` wins, else `builder_model` in

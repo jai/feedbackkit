@@ -847,10 +847,15 @@ func resolveSpawnModelSelection(
 	} else if reqAgent != "" {
 		actualAgent = reqAgent
 	}
-	if modelExplicit {
+	// A model belongs to one agent: the configured default follows the default agent and the requested model
+	// follows the requested agent. Any other agent runs its own default model.
+	switch {
+	case modelExplicit:
 		actualModel = strings.TrimSpace(flagModel)
-	} else if reqModel != "" {
+	case reqModel != "" && (reqAgent == "" || actualAgent == reqAgent):
 		actualModel = reqModel
+	case actualAgent != strings.ToLower(strings.TrimSpace(defaultAgent)):
+		actualModel = config.DefaultBuilderModelFor(actualAgent)
 	}
 
 	agentDiff := reqAgent != "" && actualAgent != reqAgent

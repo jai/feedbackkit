@@ -258,3 +258,40 @@ func TestClaimedWorkAndDelegateSurfaceRequestedModelInInbox(t *testing.T) {
 		t.Fatalf("expected requested model/agent forwarded to orchestrator inbox:\n%s", formattedOrch)
 	}
 }
+
+// Invariant: without an explicit model, a builder never runs with a model configured or requested for another agent.
+func TestResolveSpawnModelSelectionModelFollowsAgent(t *testing.T) {
+	agents := []string{"claude", "agy", "codex"}
+	configured := map[string]string{"claude": "claude-configured", "agy": "gemini-configured", "codex": "gpt-configured"}
+	requested := map[string]string{"claude": "claude-requested", "agy": "gemini-requested", "codex": "gpt-requested"}
+	for _, defaultAgent := range agents {
+		for _, flagAgent := range append([]string{""}, agents...) {
+			for _, reqAgent := range append([]string{""}, agents...) {
+				for _, withReqModel := range []bool{false, true} {
+					reqModel := ""
+					if withReqModel && reqAgent != "" {
+						reqModel = requested[reqAgent]
+					}
+					got := resolveSpawnModelSelection(
+						defaultAgent, configured[defaultAgent],
+						flagAgent, configured[defaultAgent],
+						flagAgent != "", false,
+						reqAgent, reqModel,
+						"",
+					)
+					want := config.DefaultBuilderModelFor(got.ActualAgent)
+					if got.ActualAgent == defaultAgent {
+						want = configured[defaultAgent]
+					}
+					if reqModel != "" && got.ActualAgent == reqAgent {
+						want = reqModel
+					}
+					if got.ActualModel != want {
+						t.Errorf("default=%s flag=%q requested=%q/%q: agent %s got model %q, want %q",
+							defaultAgent, flagAgent, reqAgent, reqModel, got.ActualAgent, got.ActualModel, want)
+					}
+				}
+			}
+		}
+	}
+}
