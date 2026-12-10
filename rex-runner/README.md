@@ -53,4 +53,5 @@ feedbackkit-runner reply --chat fb-1a2b3c4d --text "Which screen do you mean?" -
 feedbackkit-runner drain --target auto
 feedbackkit-runner reap --dry-run
 feedbackkit-runner serve --claim-apps ""
+feedbackkit-runner version   # git commit, build time and dirty flag, also in `status`; "unknown" unless built with make
 ```

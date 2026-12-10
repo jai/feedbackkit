@@ -34,6 +34,10 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+	if os.Args[1] == "version" || os.Args[1] == "--version" {
+		fmt.Println(currentVersion())
+		return
+	}
 	cfg := config.ApplyRuntimeOverrides(config.Default())
 	_ = cfg.LoadCredentials()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -98,6 +102,7 @@ Commands:
   drain          Deliver queued inbox events to coordinator/orchestrator Rex blocks and ack cursors
   reap           Deterministically close/prune clean, pushed runs idle past TTL
   serve          Run the long-lived wake-up loop (boot + OSC 7501 drain + reap + optional opt-in Worker poll)
+  version        Show the git commit, build time and dirty flag of this binary
 `)
 }
 
@@ -109,6 +114,7 @@ func appendRoutedEvent(cfg config.Config, ev inbox.Event) (inbox.Target, inbox.E
 }
 
 type statusSnapshot struct {
+	Version                  versionInfo         `json:"version"`
 	SessionName              string              `json:"session_name"`
 	SessionID                string              `json:"session_id,omitempty"`
 	CoordWindowID            string              `json:"coord_window_id,omitempty"`
@@ -127,6 +133,7 @@ type statusSnapshot struct {
 func buildStatus(ctx context.Context, cfg config.Config, rc *rex.Client) (statusSnapshot, error) {
 	orchSpec := orchestratorTabSpec(cfg)
 	snap := statusSnapshot{
+		Version:             currentVersion(),
 		SessionName:         cfg.SessionName,
 		OrchestratorEnabled: cfg.OrchestratorEnabled,
 		Runs:                []state.RunManifest{},
@@ -486,6 +493,7 @@ func cmdStatus(ctx context.Context, cfg config.Config, args []string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(snap)
 	}
+	fmt.Printf("version:     %s\n", snap.Version)
 	fmt.Printf("session:     %s (%s)\n", snap.SessionName, orNone(snap.SessionID))
 	fmt.Printf("coordinator: %s (window=%s block=%s)\n", cfg.CoordWindow, orNone(snap.CoordWindowID), orNone(snap.CoordBlockID))
 	fmt.Printf("inbox:       %d pending event(s)\n", snap.InboxPending)
