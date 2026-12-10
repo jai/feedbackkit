@@ -79,6 +79,12 @@ FeedbackRequestsView(model: feedback)   // the list and New; a chat pushed on iP
 - Hosts with an outer sidebar (such as a three-column macOS or iPadOS `NavigationSplitView`) can embed
   `FeedbackListColumn(model: feedback, selection: $selection)` in their content column and
   `FeedbackDetailColumn(model: feedback, selection: selection)` in their detail column to avoid nested sidebars.
+- Hosts that keep every tab's navigation themselves (to keep a tab's place, or take it back to its root) own this one
+  too: `FeedbackRequestsView(model: feedback).place($place)`. Where the screen is narrow it is then the list alone, for
+  the host's own `NavigationStack`, which pushes `FeedbackDetailColumn` while `place.selection` is set. Where it is wide
+  it is the same split view.
+- A connection that comes after launch (a token for the direct path) goes into the same model with
+  `feedback.connect(client)`: drafts, pictures and open conversations stay. Do not make a second model for it.
 
 ### 🔔 A badge for chats that need you
 

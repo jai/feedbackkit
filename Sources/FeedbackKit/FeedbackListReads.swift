@@ -151,6 +151,8 @@ extension FeedbackRequestsModel {
         do {
             let read = try await client.list()
             let prepared = await prepareSearchForRefresh(read)
+            // The connection changed meanwhile (`connect`): this answer is the old one's.
+            guard listReads.activeRefresh?.id == active.id else { return }
             let applyingOrder = active.applyingOrder
             let hadDisplayedRows = hasDisplayedFeedbackRows
             let beforeNeedsYouIDs = displayedNeedsYouThreads.map(\.id)
@@ -186,6 +188,8 @@ extension FeedbackRequestsModel {
             }
         } catch where error.isCancellation {
             // The screen that asked went away, or the app left the foreground: no read failed, and the next one says.
+        } catch where listReads.activeRefresh?.id != active.id {
+            // The old connection's problem, not this one's.
         } catch {
             listError = client.direct == nil ? error.localizedDescription : Self.listProblem
         }

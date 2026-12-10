@@ -114,14 +114,16 @@ public final class FeedbackRequestsModel {
     private(set) var sending: Set<String> = []
     /// The boxes the sample screenshot went into once.
     @ObservationIgnored var seeded: Set<String> = []
-    let client: FeedbackClient
+    /// Changed only by `connect` (FeedbackConnectionChange.swift), with everything below that belongs to it.
+    var client: FeedbackClient
+    var connections = 0
     /// Cached state, not a second stream-fed transcript. REST chats are bootstrap/legacy snapshots only.
-    private(set) var liveChats: [String: LiveChatModel] = [:]
-    private(set) var liveControls: [String: LiveChatControls] = [:]
+    var liveChats: [String: LiveChatModel] = [:]
+    var liveControls: [String: LiveChatControls] = [:]
     @ObservationIgnored var followers: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     /// What reads the list and when, beside the screen's own reads (FeedbackListReads.swift).
     @ObservationIgnored var listReads = ListReads()
-    @ObservationIgnored private var bootstrapped: Set<String> = []
+    @ObservationIgnored var bootstrapped: Set<String> = []
     @ObservationIgnored private var attempted: [String: FeedbackMessage] = [:]
     /// The videos already up for a box's message, by their file: a send tried again names them, and does not put them
     /// up a second time.

@@ -115,7 +115,7 @@ struct FeedbackChatView: View {
             }
         }
         .task(id: FollowKey(
-            thread: thread,
+            connection: model.connection, thread: thread,
             isLive: model.client.direct == nil && (chat?.isWorking == true || model.isSending(box)),
             isHosted: hosted != nil, foreground: isForeground
         )) {
@@ -206,13 +206,6 @@ struct FeedbackChatView: View {
     }
 
     private var pendingMedia: [SentMedia] { model.pending[box]?.media ?? [] }
-
-    private struct FollowKey: Hashable {
-        let thread: String?
-        let isLive: Bool
-        let isHosted: Bool
-        let foreground: Bool
-    }
 
     @ViewBuilder private var status: some View {
         if showsWorking {
@@ -358,4 +351,13 @@ struct FeedbackReadOnlyNote: View {
             .accessibilityIdentifier("feedback-read-only")
             .composerBar()
     }
+}
+
+/// What the conversation's reads start again for.
+private struct FollowKey: Hashable {
+    let connection: FeedbackRequestsModel.Connection
+    let thread: String?
+    let isLive: Bool
+    let isHosted: Bool
+    let foreground: Bool
 }

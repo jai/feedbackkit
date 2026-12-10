@@ -141,7 +141,8 @@ extension FeedbackRequestsView {
     }
 
     private func syncCompactPath(targetLayout: FeedbackSelectionPolicy.LayoutClass, route: FeedbackRoute?) {
-        guard targetLayout == .compact else { return }
+        // With a host's place, the host's stack shows the conversation.
+        guard targetLayout == .compact, hostPlace == nil else { return }
         if let route {
             if path.last != route {
                 path = [route]

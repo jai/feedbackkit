@@ -24,8 +24,10 @@ public struct FeedbackRequestsView: View {
     var openRequest: FeedbackOpenRequest?
     /// Incremented only on screen leave so built-in search state stays isolated inside `FeedbackSearchModifier`.
     @State var searchResetRevision = 0
-    /// Unified selection and split-column state driven exclusively by `FeedbackSelectionPolicy`.
-    @State var selectionState = FeedbackSelectionPolicy.State.initial
+    /// Where the person is, when the host keeps it (`place(_:)`, FeedbackPlace.swift).
+    var hostPlace: Binding<FeedbackPlace>?
+    /// The selection and split-column state, read and written through `selectionState`.
+    @State var ownSelectionState = FeedbackSelectionPolicy.State.initial
     /// Defers new-composer keyboard focus while an overlay sidebar is dismissing.
     @State var deferNewComposerFocus = false
     /// Monotonic trigger passed to `FeedbackChatView` to focus an unsent composer once the overlay sidebar clears.
@@ -102,12 +104,17 @@ public struct FeedbackRequestsView: View {
             .onChange(of: configuredDefaultModelOption, initial: true) { _, option in
                 if let option { model.defaultModelOption = option }
             }
-            .task(id: ObjectIdentifier(model)) {
+            .task(id: model.connection) {
                 if let options = configuredModelOptions { model.modelOptions = options }
                 if let option = configuredDefaultModelOption { model.defaultModelOption = option }
                 await model.refresh()
             }
-            .onDisappear { clearScopedSearch() }
+            .onDisappear {
+                // Under a conversation on the host's stack the list is covered, not left.
+                if hostPlace == nil || !isConversationPushed {
+                    clearScopedSearch()
+                }
+            }
             .onChange(of: openRequest, initial: true) { _, request in
                 guard let request else { return }
                 let opened = model.open(request, stacked: path, selected: selection)
@@ -145,6 +152,8 @@ public struct FeedbackRequestsView: View {
         #if os(iOS)
         if sizeClass == .regular {
             split
+        } else if hostPlace != nil {
+            stackedList
         } else {
             stack
                 .background(MoreNavigationProbe { more = $0 })
@@ -158,37 +167,42 @@ public struct FeedbackRequestsView: View {
     /// empty, else a fresh one.
     private var stack: some View {
         NavigationStack(path: $path) {
-            FeedbackListView(
-                model: model, selected: nil, isStacked: true, isConversationPushed: !path.isEmpty,
-                searchMode: searchMode, searchResetRevision: searchResetRevision,
-                onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
-            ) { applySelection(.userSelect($0)) }
-                .inlineNavigationTitle()
-                .featureTitle("Feedback")
-                .toolbar {
-                    #if os(iOS)
-                    if let more {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(action: more.back) {
-                                Image(systemName: theme.symbols.back)
-                            }
-                            .accessibilityLabel("More")
-                            .accessibilityIdentifier("feedback-back-to-more")
-                        }
-                    }
-                    #endif
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("New feedback", systemImage: theme.symbols.compose) {
-                            newRoute = model.compose(reusing: newRoute)
-                            applySelection(.userCompose(newRoute))
-                        }
-                        .accessibilityIdentifier("feedback-new")
-                    }
-                }
+            stackedList
                 .navigationDestination(for: FeedbackRoute.self) { route in
                     FeedbackChatView(model: model, route: route, conversation: conversation, identifiers: liveIdentifiers)
                 }
         }
+    }
+
+    /// The narrow layout's list, at the root of a stack: this view's own, or the host's.
+    private var stackedList: some View {
+        FeedbackListView(
+            model: model, selected: nil, isStacked: true, isConversationPushed: isConversationPushed,
+            searchMode: searchMode, searchResetRevision: searchResetRevision,
+            onLeaveScreen: clearScopedSearch, customLabel: rowLabel, actions: rowActions
+        ) { applySelection(.userSelect($0)) }
+            .inlineNavigationTitle()
+            .featureTitle("Feedback")
+            .toolbar {
+                #if os(iOS)
+                if let more {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: more.back) {
+                            Image(systemName: theme.symbols.back)
+                        }
+                        .accessibilityLabel("More")
+                        .accessibilityIdentifier("feedback-back-to-more")
+                    }
+                }
+                #endif
+                ToolbarItem(placement: .primaryAction) {
+                    Button("New feedback", systemImage: theme.symbols.compose) {
+                        newRoute = model.compose(reusing: newRoute)
+                        applySelection(.userCompose(newRoute))
+                    }
+                    .accessibilityIdentifier("feedback-new")
+                }
+            }
     }
 
     private var split: some View {

@@ -159,7 +159,7 @@ public struct FeedbackListColumn: View {
         .onChange(of: configuredDefaultModelOption, initial: true) { _, option in
             if let option { model.defaultModelOption = option }
         }
-        .task(id: ObjectIdentifier(model)) {
+        .task(id: model.connection) {
             if let options = configuredModelOptions { model.modelOptions = options }
             if let option = configuredDefaultModelOption { model.defaultModelOption = option }
             await model.refresh()

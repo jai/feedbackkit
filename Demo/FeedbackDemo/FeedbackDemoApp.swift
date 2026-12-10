@@ -36,7 +36,6 @@ struct DemoRootView: View {
     }
 
     private var showsThreadControls: Bool { ProcessInfo.processInfo.arguments.contains("-DemoThreadControls") }
-    private var isMoreTab: Bool { ProcessInfo.processInfo.arguments.contains("-DemoMoreTab") }
     private var isDelayedSwapModel: Bool { ProcessInfo.processInfo.arguments.contains("-DemoDelayedSwapModel") }
     private var isSearchHostShell: Bool { ProcessInfo.processInfo.arguments.contains("-DemoSearchHostShell") }
     private var isSearchDisabled: Bool { ProcessInfo.processInfo.arguments.contains("-DemoSearchDisabled") }
@@ -60,7 +59,9 @@ struct DemoRootView: View {
                     disablesSearch: isSearchDisabled,
                     usesExternalSearch: isSearchExternal
                 )
-            } else if isMoreTab {
+            } else if DemoHostNavigation.isRequested {
+                DemoHostNavigation(demo: demo)
+            } else if ProcessInfo.processInfo.arguments.contains("-DemoMoreTab") {
                 DemoMoreTabShell(feedback: feedback)
             } else {
                 demoContent
