@@ -131,7 +131,7 @@ struct FeedbackSelectionScopingTests {
         #expect(model.selectionListSnapshot.displayedVisibleUserIDs == ["t-new", "t1", "t2"])
     }
 
-    @Test func topNeedsYouFallbackReusesUnifiedNeedsYouPartitionPredicate() {
+    @Test func needsYouIsItsOwnPartitionAndTheFallbackIsTheMostRecentChat() {
         let working = FeedbackThread(
             id: "t-working", title: "Building feature", createdAt: "2026-12-08T11:00:00Z", thread: nil,
             agent: FeedbackThreadAgent(state: .working, activity: "Testing", isQueued: false, asks: false),
@@ -158,7 +158,36 @@ struct FeedbackSelectionScopingTests {
         #expect(model.selectionListSnapshot.displayedNeedsYouIDs == ["t-needs-reply"])
         #expect(
             FeedbackSelectionPolicy.resolveSavedOrFallback(savedID: nil, list: model.selectionListSnapshot)
-                == .thread("t-needs-reply")
+                == .thread("t-working")
+        )
+    }
+
+    /// A message from either side makes a chat the most recent; where none has one, the last made is.
+    @Test func theMostRecentChatIsTheOneWithTheNewestMessage() {
+        let model = FeedbackRequestsModel(client: FeedbackHTTP().client, defaults: nil)
+        model.hasReadList = true
+        func mostRecent(_ threads: FeedbackThread...) -> String? {
+            model.list = FeedbackList(threads: threads, builderOnline: true)
+            return model.selectionListSnapshot.mostRecentID
+        }
+        let asks = dated("asks", made: "01", asks: true)
+        #expect(mostRecent(asks, dated("new", made: "03"), dated("old", made: "02")) == "new")
+        #expect(mostRecent(asks, dated("new", made: "03"), dated("answered", made: "02", agent: "04")) == "answered")
+        #expect(mostRecent(asks, dated("wrote", made: "02", sent: "05"), dated("answered", made: "02", agent: "04")) == "wrote")
+        #expect(mostRecent(dated("asks", made: "01", agent: "06", asks: true), dated("new", made: "03")) == "asks")
+        #expect(mostRecent(dated("first", made: "03"), dated("second", made: "03")) == "first")
+        #expect(mostRecent() == nil)
+    }
+
+    private func dated(
+        _ id: String, made: String, agent: String? = nil, sent: String? = nil, asks: Bool = false
+    ) -> FeedbackThread {
+        func day(_ day: String) -> String { "2026-12-\(day)T10:00:00Z" }
+        return FeedbackThread(
+            id: id, title: id, createdAt: day(made), thread: nil,
+            agent: FeedbackThreadAgent(state: asks ? .needsYou : .idle, activity: nil, isQueued: false, asks: asks),
+            shipped: nil, ended: false, initialMessage: nil, isCoordinator: false, area: nil,
+            lastAgentAt: agent.map(day), lastSentAt: sent.map(day)
         )
     }
 

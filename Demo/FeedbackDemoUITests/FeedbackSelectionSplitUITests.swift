@@ -12,7 +12,7 @@ final class FeedbackSelectionSplitUITests: XCTestCase {
         app = XCUIApplication()
     }
 
-    func testRegularWidthShowsSidebarAutoSelectsTopNeedsYouAndRestoresSavedSelection() throws {
+    func testRegularWidthShowsSidebarAutoSelectsMostRecentAndRestoresSavedSelection() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Regular-width split check requires iPad")
         app.launchArguments = [
             "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()",
@@ -20,7 +20,7 @@ final class FeedbackSelectionSplitUITests: XCTestCase {
         ]
         app.launch()
 
-        // Sidebar is visible by default (never collapsed) and detail is non-blank (top Needs you auto-selected).
+        // Sidebar is visible by default (never collapsed) and detail is non-blank (most recent chat auto-selected).
         let newButton = app.buttons["feedback-new"].firstMatch
         XCTAssertTrue(newButton.waitForExistence(timeout: 10), "Sidebar must be visible on initial regular-width entry")
         XCTAssertTrue(newButton.isHittable, "Sidebar controls must be immediately interactive on entry")
@@ -28,10 +28,10 @@ final class FeedbackSelectionSplitUITests: XCTestCase {
             app.staticTexts["No feedback open"].exists,
             "Detail pane must not show empty placeholder when chats exist"
         )
-        let digestAnswer = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Should the digest group notes by folder or by date?")
-        ).firstMatch
-        XCTAssertTrue(digestAnswer.waitForExistence(timeout: 10), "Top Needs you conversation must be open in detail")
+        XCTAssertTrue(
+            app.navigationBars["Fix swipe-to-archive animation stutter"].waitForExistence(timeout: 10),
+            "The most recent conversation must be open in detail, not the top Needs you"
+        )
 
         // Select a different conversation to persist it, then relaunch and confirm it restores with sidebar visible.
         let shippedRow = row("Settings should follow dark mode")

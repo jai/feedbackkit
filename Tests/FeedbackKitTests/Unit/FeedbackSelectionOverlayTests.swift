@@ -40,7 +40,7 @@ struct FeedbackSelectionOverlayTests {
 
     @Test(arguments: [
         OverlayRowCase(
-            testDescription: "overlay initial reconcile keeps sidebar visible while auto-selecting top Needs you",
+            testDescription: "overlay initial reconcile keeps sidebar visible while auto-selecting a chat",
             presentation: .overlay,
             initial: .initial,
             action: .reconcile,
@@ -52,7 +52,7 @@ struct FeedbackSelectionOverlayTests {
             expectedPersistID: nil
         ),
         OverlayRowCase(
-            testDescription: "beside initial reconcile keeps sidebar visible while auto-selecting top Needs you",
+            testDescription: "beside initial reconcile keeps sidebar visible while auto-selecting a chat",
             presentation: .beside,
             initial: .initial,
             action: .reconcile,

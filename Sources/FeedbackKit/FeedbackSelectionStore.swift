@@ -125,9 +125,22 @@ extension FeedbackRequestsModel {
             displayedVisibleUserIDs: remainingVisibleIDs,
             allUserThreadIDs: Set(feedbackThreads.map(\.id)),
             coordinatorThreadID: coordinatorThread?.id,
+            mostRecentID: mostRecentID(among: needsYouIDs + remainingVisibleIDs),
             isIssueMode: isIssueMode,
             hasActiveSearch: hasActiveSearchQuery,
             hasLoadedList: hasReadList || !list.threads.isEmpty
         )
+    }
+
+    /// The chat of `ids` with the newest message, from either side, or else made last; the first listed where two match.
+    private func mostRecentID(among ids: [String]) -> String? {
+        let dates = Dictionary(feedbackThreads.map { ($0.id, Self.lastActivity(of: $0)) }, uniquingKeysWith: max)
+        let newest = ids.compactMap { dates[$0] }.max()
+        return newest.flatMap { newest in ids.first { dates[$0] == newest } }
+    }
+
+    private static func lastActivity(of thread: FeedbackThread) -> Date {
+        [thread.lastAgentAt, thread.lastSentAt, thread.createdAt]
+            .compactMap { FeedbackUnreadPolicy.parseISO8601($0) }.max() ?? .distantPast
     }
 }

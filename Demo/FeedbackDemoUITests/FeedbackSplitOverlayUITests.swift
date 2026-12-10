@@ -24,7 +24,7 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         let screen = app.windows.firstMatch.frame
         let isOverlayWidth = screen.width - 375 < 440
 
-        // On initial entry, the sidebar is visible and the top "Needs you" chat is auto-selected (never blank detail).
+        // On initial entry, the sidebar is visible and the most recent chat is auto-selected (never blank detail).
         let newButton = app.buttons["feedback-new"].firstMatch
         XCTAssertTrue(newButton.waitForExistence(timeout: 10), "New feedback button should be visible on entry")
         XCTAssertTrue(newButton.isHittable, "New feedback button should be hittable on entry")
@@ -35,10 +35,10 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         screenshot(isOverlayWidth ? "after-overlay-1-initial" : "after-beside-1-initial")
 
         if isOverlayWidth {
-            // Tapping the already auto-selected top row in overlay mode must still dismiss the sidebar.
-            let topNeedsYou = row("Group daily digest notes cleanly")
-            XCTAssertTrue(topNeedsYou.waitForExistence(timeout: 5))
-            topNeedsYou.tap()
+            // Tapping the already auto-selected row in overlay mode must still dismiss the sidebar.
+            let mostRecent = row("Fix swipe-to-archive animation stutter")
+            XCTAssertTrue(mostRecent.waitForExistence(timeout: 5))
+            mostRecent.tap()
             XCTAssertTrue(
                 waitForSidebarDismissed(newButton: newButton, timeout: 5),
                 "Overlay sidebar must dismiss when tapping the already-selected conversation"

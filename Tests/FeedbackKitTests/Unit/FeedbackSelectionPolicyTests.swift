@@ -38,15 +38,16 @@ struct FeedbackSelectionPolicyTests {
             expected: .coordinator
         ),
         RestoreCase(
-            testDescription: "saved ID missing falls back to top Needs you chat",
+            testDescription: "saved ID missing falls back to the most recent chat, not the top Needs you",
             savedID: "gone",
             list: .init(
                 displayedNeedsYouIDs: ["ny1", "ny2"],
                 displayedVisibleUserIDs: ["t1", "t2"],
                 allUserThreadIDs: ["ny1", "ny2", "t1", "t2"],
-                coordinatorThreadID: "coord"
+                coordinatorThreadID: "coord",
+                mostRecentID: "t2"
             ),
-            expected: .thread("ny1")
+            expected: .thread("t2")
         ),
         RestoreCase(
             testDescription: "saved ID missing without Needs you falls back to top visible chat",
@@ -60,15 +61,16 @@ struct FeedbackSelectionPolicyTests {
             expected: .thread("t1")
         ),
         RestoreCase(
-            testDescription: "nothing saved prefers top Needs you over top regular chat",
+            testDescription: "nothing saved selects the most recent chat, not the top Needs you",
             savedID: nil,
             list: .init(
                 displayedNeedsYouIDs: ["ny1"],
                 displayedVisibleUserIDs: ["t1", "t2"],
                 allUserThreadIDs: ["ny1", "t1", "t2"],
-                coordinatorThreadID: nil
+                coordinatorThreadID: nil,
+                mostRecentID: "t1"
             ),
-            expected: .thread("ny1")
+            expected: .thread("t1")
         ),
         RestoreCase(
             testDescription: "nothing saved with no user chats selects Coordinator when present",
@@ -200,13 +202,13 @@ struct FeedbackSelectionTransitionTests {
             expectedVisibility: .all
         ),
         TransitionCase(
-            testDescription: "unfold from compact list with no saved ID selects top Needs you with sidebar visible",
+            testDescription: "unfold from compact list with no saved ID selects the most recent chat with sidebar visible",
             from: .compact,
             target: .regular,
             presentation: .beside,
             initial: .initial,
             savedID: nil,
-            expectedSelection: .thread("ny1"),
+            expectedSelection: .thread("t1"),
             expectedOrigin: .automatic,
             expectedVisibility: .all
         ),
@@ -260,7 +262,8 @@ struct FeedbackSelectionTransitionTests {
             displayedNeedsYouIDs: ["ny1"],
             displayedVisibleUserIDs: ["t1", "t2"],
             allUserThreadIDs: ["ny1", "t1", "t2"],
-            coordinatorThreadID: "coord"
+            coordinatorThreadID: "coord",
+            mostRecentID: "t1"
         )
         let output = FeedbackSelectionPolicy.reduce(
             state: testCase.initial,

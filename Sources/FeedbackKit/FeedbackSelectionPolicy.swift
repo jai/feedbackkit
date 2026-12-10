@@ -7,7 +7,7 @@ import SwiftUI
 /// Platform convention enforced for size-class transitions:
 /// - **Compact launch / appear / list refresh**: never auto-pushes into a chat; lands on the list.
 /// - **Regular launch / appear / list refresh**: sidebar is visible by default (`.all`). Restores the per-app saved
-///   chat ID if present in the list; otherwise selects the top "Needs you" chat, else the top visible chat, else the
+///   chat ID if present in the list; otherwise selects the most recent chat shown, whichever section it is in, else the
 ///   Coordinator chat when no user chats exist, else `nil` (empty state) when the list is empty.
 /// - **Unfold (`compact -> regular`)**: when nothing is selected on compact, restores saved ID or falls back per above
 ///   with `.all` visibility (sidebar visible). When the user explicitly opened a chat on compact, keeps it open.
@@ -55,6 +55,8 @@ enum FeedbackSelectionPolicy {
         var displayedVisibleUserIDs: [String]
         var allUserThreadIDs: Set<String>
         var coordinatorThreadID: String?
+        /// The shown chat with the newest message.
+        var mostRecentID: String? = nil
         var isIssueMode: Bool = false
         var hasActiveSearch: Bool = false
         var hasLoadedList: Bool = true
@@ -138,8 +140,8 @@ enum FeedbackSelectionPolicy {
         }
     }
 
-    /// Resolves the regular-width selection from `savedID` if present in `list`, otherwise falls back to the top
-    /// "Needs you" chat, else top visible chat, else Coordinator when no user chats exist, else `nil` (empty state).
+    /// Resolves the regular-width selection from `savedID` if present in `list`, otherwise falls back to the most recent
+    /// chat shown, else Coordinator when no user chats exist, else `nil` (empty state).
     static func resolveSavedOrFallback(savedID: String?, list: ListSnapshot) -> FeedbackRoute? {
         if let saved = normalizedID(savedID), let restored = restoreSaved(saved, in: list) {
             return restored
@@ -330,11 +332,9 @@ private extension FeedbackSelectionPolicy {
     }
 
     static func resolveFallback(in list: ListSnapshot) -> FeedbackRoute? {
-        if let topNeedsYou = list.displayedNeedsYouIDs.first(where: { list.allUserThreadIDs.contains($0) }) {
-            return .thread(topNeedsYou)
-        }
-        if let topVisible = list.displayedVisibleUserIDs.first(where: { list.allUserThreadIDs.contains($0) }) {
-            return .thread(topVisible)
+        let shown = [list.mostRecentID].compactMap(\.self) + list.displayedNeedsYouIDs + list.displayedVisibleUserIDs
+        if let id = shown.first(where: { list.allUserThreadIDs.contains($0) }) {
+            return .thread(id)
         }
         if !list.isIssueMode, !list.hasActiveSearch, list.allUserThreadIDs.isEmpty, list.coordinatorThreadID != nil {
             return .coordinator

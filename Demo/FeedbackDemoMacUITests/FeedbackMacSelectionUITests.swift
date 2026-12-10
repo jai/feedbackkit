@@ -2,23 +2,23 @@ import XCTest
 
 @MainActor
 final class FeedbackMacSelectionUITests: XCTestCase {
-    func testDefaultSidebarVisibilityAutoSelectsTopNeedsYouAndRestoresAcrossRelaunch() {
+    func testDefaultSidebarVisibilityAutoSelectsMostRecentAndRestoresAcrossRelaunch() {
         let app = XCUIApplication()
         app.launchArguments += [
             "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()", "-DemoResetSavedSelection",
         ]
         app.launch()
 
-        // Regular width opens with sidebar visible and top "Needs you" chat auto-selected (never blank detail).
+        // Regular width opens with sidebar visible and the most recent chat auto-selected (never blank detail).
         let newButton = app.buttons["feedback-new"].firstMatch
         XCTAssertTrue(newButton.waitForExistence(timeout: 10), "Sidebar New feedback button must be visible on launch")
         // On macOS, StaticText exposes its body words in `value` rather than `label`.
-        let digestPrompt = "Should the digest group notes by folder or by date?"
+        let message = "Swiping a note to archive drops frames on older phones."
         XCTAssertTrue(
             app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", digestPrompt, digestPrompt)
+                NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", message, message)
             ).firstMatch.waitForExistence(timeout: 10),
-            "Regular width must auto-select the top Needs you conversation on fresh launch"
+            "Regular width must auto-select the most recent conversation on fresh launch"
         )
         XCTAssertFalse(
             app.staticTexts["No feedback open"].exists,
