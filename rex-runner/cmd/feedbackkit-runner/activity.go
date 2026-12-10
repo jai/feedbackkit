@@ -146,9 +146,22 @@ func isRunnerManagedActivity(activity string) bool {
 	return strings.HasPrefix(act, ActivityBuilderWorking+" · ")
 }
 
+// isPassingBuilderActivity reports whether activity only holds until the next builder event, so that event replaces it
+// at once.
+func isPassingBuilderActivity(activity string) bool {
+	switch activity {
+	case ActivityBuilderStarting, ActivityBuilderWaiting, ActivityBuilderWaitingPerm, ActivityBuilderWaitingAuth,
+		ActivityBuilderStalled:
+		return true
+	}
+	return false
+}
+
 type activityOpts struct {
 	onlyIfWorking          bool
 	preserveCustomActivity bool
+	limited                bool
+	now                    time.Time
 }
 
 type activityOption func(*activityOpts)
@@ -161,6 +174,13 @@ func preserveCustomActivity() activityOption {
 	return func(o *activityOpts) { o.preserveCustomActivity = true }
 }
 
+// builderStageAt marks an update as a builder's stage seen at now. Unless it is urgent, it waits until the chat's
+// activity is builderUpdateInterval old. The limit is the chat's, not the builder's: several builders can share a chat,
+// and both the event stream and the periodic check report their stages.
+func builderStageAt(now time.Time, urgent bool) activityOption {
+	return func(o *activityOpts) { o.now, o.limited = now, !urgent }
+}
+
 // setChatActivity updates one chat's live working/activity state on disk and on the Worker.
 // No-ops without calling the Worker when nothing changed, when Worker credentials are absent,
 // or when the chat has no recorded routing metadata yet.
@@ -171,7 +191,7 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 	if chatID == "" || cfg.WorkerURL == "" || cfg.RunnerToken == "" {
 		return false, nil
 	}
-	var o activityOpts
+	o := activityOpts{now: time.Now()}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -200,6 +220,10 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 		if rec.Working == working && rec.Activity == normAct {
 			return nil
 		}
+		if age := o.now.Sub(rec.ActivityAt); o.limited && age >= 0 && age < builderUpdateInterval &&
+			!isPassingBuilderActivity(rec.Activity) {
+			return nil
+		}
 
 		msgs := make([]worker.AgentMessage, 0, len(rec.Messages))
 		for _, m := range rec.Messages {
@@ -226,6 +250,7 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 		}
 		rec.Working = working
 		rec.Activity = normAct
+		rec.ActivityAt = o.now.UTC()
 		if err := state.SaveChat(cfg.StateDir, rec); err != nil {
 			return err
 		}
@@ -412,22 +437,18 @@ func primaryStatusRecord(records []rex.ProgramStatusRecord) *rex.ProgramStatusRe
 	return best
 }
 
-// builderTracker throttles live OSC 7501 builder events inside `serve` so real stage
-// transitions surface promptly without spamming the Worker on rapid tool bursts.
+// builderTracker turns live OSC 7501 builder events inside `serve` into stage updates. setChatActivity limits how
+// often a chat's stage changes.
 type builderTracker struct {
-	mu          sync.Mutex
-	blockToDir  map[string]string
-	lastPush    map[string]time.Time
-	now         func() time.Time
-	minInterval time.Duration
+	mu         sync.Mutex
+	blockToDir map[string]string
+	now        func() time.Time
 }
 
 func newBuilderTracker() *builderTracker {
 	return &builderTracker{
-		blockToDir:  map[string]string{},
-		lastPush:    map[string]time.Time{},
-		now:         time.Now,
-		minInterval: builderUpdateInterval,
+		blockToDir: map[string]string{},
+		now:        time.Now,
 	}
 }
 
@@ -497,36 +518,7 @@ func (t *builderTracker) HandleStatusEvent(ctx context.Context, cfg config.Confi
 		return false
 	}
 
-	// Check current chat activity to decide whether this is an immediate coarse transition
-	// (starting/waiting/stalled -> working, or any -> blocked) vs a debounced working refresh.
-	targetChatID := m.ChatID
-	if base := baseFeedbackChatID(targetChatID); base != "" {
-		targetChatID = base
-	}
-	rec, err := state.LoadChat(cfg.StateDir, targetChatID)
-	if err != nil || !rec.Working {
-		return false
-	}
-	if rec.Activity == act {
-		return false
-	}
-	immediate := ev.State == "blocked" ||
-		rec.Activity == ActivityBuilderStarting ||
-		rec.Activity == ActivityBuilderWaiting ||
-		rec.Activity == ActivityBuilderWaitingPerm ||
-		rec.Activity == ActivityBuilderWaitingAuth ||
-		rec.Activity == ActivityBuilderStalled
-
-	now := t.now()
-	t.mu.Lock()
-	last := t.lastPush[m.ChatID]
-	if !immediate && !last.IsZero() && now.Sub(last) < t.minInterval {
-		t.mu.Unlock()
-		return false
-	}
-	t.mu.Unlock()
-
-	opts := []activityOption{onlyIfWorking()}
+	opts := []activityOption{onlyIfWorking(), builderStageAt(t.now(), ev.State == "blocked")}
 	if !specific {
 		opts = append(opts, preserveCustomActivity())
 	}
@@ -534,11 +526,6 @@ func (t *builderTracker) HandleStatusEvent(ctx context.Context, cfg config.Confi
 	if err != nil {
 		log.Printf("builder live activity %s: %v", m.ChatID, err)
 		return false
-	}
-	if changed {
-		t.mu.Lock()
-		t.lastPush[m.ChatID] = now
-		t.mu.Unlock()
 	}
 	return changed
 }

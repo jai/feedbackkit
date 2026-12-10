@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -388,6 +389,84 @@ func TestBuilderTrackerDebouncesWorkingAndPushesBlockedImmediately(t *testing.T)
 		t.Fatal("expected blocked event to push immediately")
 	}
 	assertLastActivity(t, posts, mu, 3, true, ActivityBuilderWaitingPerm)
+}
+
+// Invariant: builders that share a chat change its stage at most once per builderUpdateInterval, whether the event stream
+// or the periodic check reports them. A blocked builder still shows at once.
+func TestBuildersSharingAChatShareItsStageLimit(t *testing.T) {
+	cfg, posts, mu := testWorkerServer(t)
+	ctx := context.Background()
+	const chatID = "fb_50a09cbadaccc84b"
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{
+		ChatID: chatID, App: "demo-app", Login: "octocat", Working: true, Activity: ActivityBuilderStarting,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var runs []state.RunManifest
+	for _, id := range []string{chatID, chatID + "_second"} {
+		m := state.RunManifest{
+			ChatID: id, App: "demo-app", Repo: "owner/repo", Dir: filepath.Join(cfg.RunsDir, id), Agent: "claude",
+			RexSessionID: "session:1", RexBlockID: "block:" + id, Status: state.StatusActive,
+		}
+		if err := state.Save(m); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, m)
+	}
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tracker := newBuilderTracker()
+	tracker.now = func() time.Time { return now }
+	msg := ""
+	rc := &rex.Client{Bin: "rex", Exec: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+		switch args[len(args)-1] {
+		case "process":
+			return []byte(`{"last_exit":null}`), nil
+		case "program_status":
+			return []byte(`{"records":[{"state":"working","msg":"` + msg + `","updated_at":"` + now.Format(time.RFC3339) + `"}]}`), nil
+		}
+		return []byte("working\n"), nil
+	}}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(*posts)
+	}
+
+	var changes []time.Time
+	for second := range 90 {
+		for i, m := range runs {
+			before := count()
+			msg = fmt.Sprintf("Builder %d step %d", i, second)
+			if second%10 == 9 {
+				if reason, err := checkBuilder(ctx, cfg, rc, m, now); err != nil || reason != "" {
+					t.Fatalf("checkBuilder: reason=%q err=%v", reason, err)
+				}
+			} else {
+				tracker.HandleStatusEvent(ctx, cfg, rex.ProgramStatusEvent{BlockID: m.RexBlockID, State: "working", Msg: msg})
+			}
+			if count() > before {
+				changes = append(changes, now)
+			}
+		}
+		now = now.Add(time.Second)
+	}
+	if len(changes) != 6 { // 90 s at one change every 15 s
+		t.Fatalf("the stage changed %d times, want 6: %v", len(changes), changes)
+	}
+	for i := 1; i < len(changes); i++ {
+		if gap := changes[i].Sub(changes[i-1]); gap < builderUpdateInterval {
+			t.Fatalf("two changes %v apart: %v", gap, changes)
+		}
+	}
+
+	blocked := rex.ProgramStatusEvent{BlockID: runs[1].RexBlockID, State: "blocked", Kind: "permission"}
+	tracker.HandleStatusEvent(ctx, cfg, rex.ProgramStatusEvent{BlockID: runs[0].RexBlockID, State: "working", Msg: "Last step"})
+	before := count()
+	if !tracker.HandleStatusEvent(ctx, cfg, blocked) {
+		t.Fatal("a blocked builder must show at once")
+	}
+	assertLastActivity(t, posts, mu, before+1, true, ActivityBuilderWaitingPerm)
 }
 
 func TestBuilderWatchStaleAndDeadDetection(t *testing.T) {

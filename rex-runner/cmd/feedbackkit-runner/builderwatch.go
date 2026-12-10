@@ -194,7 +194,7 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 				}
 			}
 			if act, specific := deriveBuilderActivity(m, ps, blockTitle); act != "" {
-				opts := []activityOption{onlyIfWorking()}
+				opts := []activityOption{onlyIfWorking(), builderStageAt(now, ps != nil && ps.State == "blocked")}
 				if !specific {
 					opts = append(opts, preserveCustomActivity())
 				}

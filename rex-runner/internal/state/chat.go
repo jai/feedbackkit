@@ -47,9 +47,11 @@ type ChatRecord struct {
 	// of the sender's clears it.
 	Asks bool `json:"asks,omitempty"`
 	// Working and Activity track the last live status pushed to the Worker so poll loops skip no-op updates.
-	Working   bool      `json:"working,omitempty"`
-	Activity  string    `json:"activity,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Working  bool   `json:"working,omitempty"`
+	Activity string `json:"activity,omitempty"`
+	// ActivityAt is when a live status update last changed Activity; it limits how often builders change it.
+	ActivityAt time.Time `json:"activity_at,omitzero"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // PutUserMessage keeps one message of the sender's. A message already kept (the same ID) is replaced in place.
