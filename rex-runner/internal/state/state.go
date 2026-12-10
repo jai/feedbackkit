@@ -40,8 +40,8 @@ type RunManifest struct {
 	OverriddenByAgent bool   `json:"overridden_by_agent,omitempty"`
 	OverrideReason    string `json:"override_reason,omitempty"`
 	SessionID         string `json:"session_id,omitempty"`
-	// ClaudeAccount is the account a Claude builder was started on through claude-switch; empty when it was started in
-	// the configured config dir.
+	// ClaudeAccount is the account a Claude builder was started on through claude-switch; empty when it uses the sign-in
+	// of the configured config dir.
 	ClaudeAccount  string    `json:"claude_account,omitempty"`
 	RexSessionID   string    `json:"rex_session_id,omitempty"`
 	RexWindowID    string    `json:"rex_window_id,omitempty"`

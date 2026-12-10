@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,12 +44,12 @@ func TestNewSessionsUsePickElseConfiguredAccount(t *testing.T) {
 			cfg := config.Config{ClaudeSwitchBin: bin, BuilderConfigDir: "/home/x/.claude-two", StateDir: t.TempDir()}
 
 			launch := newBuilderLaunch(context.Background(), cfg, "claude-opus-5-5")
-			want, wantState := claudeLaunch{ConfigDir: "/home/x/.claude-two"}, "/home/x/.claude-two"
+			want := claudeLaunch{ConfigDir: "/home/x/.claude-two"}
 			if tc.picked != "" {
-				want, wantState = claudeLaunch{SwitchBin: bin, Account: tc.picked}, ""
+				want.SwitchBin, want.Account = bin, tc.picked
 			}
-			if launch != want || launch.stateDir() != wantState {
-				t.Errorf("builder launch = %+v (state in %q), want %+v (%q)", launch, launch.stateDir(), want, wantState)
+			if launch != want {
+				t.Errorf("builder launch = %+v, want %+v", launch, want)
 			}
 
 			tabAccount := tc.picked
@@ -93,13 +94,14 @@ func TestResumedTabDoesNotPick(t *testing.T) {
 }
 
 func TestBuilderCommandThroughClaudeSwitch(t *testing.T) {
-	launch := claudeLaunch{SwitchBin: "/opt/claude-switch", Account: "second"}
+	launch := claudeLaunch{SwitchBin: "/opt/claude-switch", Account: "second", ConfigDir: "/home/x/.claude-two"}
 	start, err := builderCommand("claude", "claude-opus-5-5", "sid", "do it", launch, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{
-		"env", "REX_SESSION_NAMING=false", "/opt/claude-switch", "run", "--account", "second", "--",
+		"env", "REX_SESSION_NAMING=false", "/opt/claude-switch", "run", "--account", "second",
+		"--config-dir", "/home/x/.claude-two", "--",
 		"--dangerously-skip-permissions", "--model", "claude-opus-5-5", "--session-id", "sid", "do it",
 	}; !reflect.DeepEqual(start, want) {
 		t.Errorf("start = %q, want %q", start, want)
@@ -109,20 +111,29 @@ func TestBuilderCommandThroughClaudeSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := []string{
-		"env", "REX_SESSION_NAMING=false", "/opt/claude-switch", "resume", "sid", "--next", "--",
+		"env", "REX_SESSION_NAMING=false", "/opt/claude-switch", "resume", "sid", "--next",
+		"--config-dir", "/home/x/.claude-two", "--",
 		"--dangerously-skip-permissions", "--model", "claude-opus-5-5",
 	}; !reflect.DeepEqual(resume, want) {
 		t.Errorf("resume = %q, want %q", resume, want)
 	}
+	launch.ConfigDir = ""
+	plain, err := builderCommand("claude", "", "sid", "", launch, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(plain, "--config-dir") {
+		t.Errorf("without a configured folder = %q", plain)
+	}
 }
 
-// A builder is resumed the way it was started: its session is in the folder of that way.
+// A builder is resumed through claude-switch only if it was started through it, and in the configured folder either way.
 func TestBuilderLaunchOnResumeFollowsManifest(t *testing.T) {
 	cfg := config.Config{ClaudeSwitchBin: "/opt/claude-switch", BuilderConfigDir: "/home/x/.claude-two", StateDir: t.TempDir()}
 	if got, want := builderLaunch(cfg, ""), (claudeLaunch{ConfigDir: "/home/x/.claude-two"}); got != want {
 		t.Errorf("without an account = %+v, want %+v", got, want)
 	}
-	if got, want := builderLaunch(cfg, "second"), (claudeLaunch{SwitchBin: "/opt/claude-switch", Account: "second"}); got != want {
+	if got, want := builderLaunch(cfg, "second"), (claudeLaunch{SwitchBin: "/opt/claude-switch", Account: "second", ConfigDir: "/home/x/.claude-two"}); got != want {
 		t.Errorf("with an account = %+v, want %+v", got, want)
 	}
 }

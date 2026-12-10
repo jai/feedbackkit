@@ -611,7 +611,7 @@ func findCoordSession(ctx context.Context, cfg config.Config, rc *rex.Client) (*
 }
 
 // builderCommand is the builder's command line. launch picks the account of a Claude builder: `claude-switch` with an
-// account, or `env CLAUDE_CONFIG_DIR=<dir>`. REX_SESSION_NAMING=false is read by the Rex
+// account, or the sign-in of its config dir. REX_SESSION_NAMING=false is read by the Rex
 // SessionStart hook in that home: builders share one Rex session, so they must not be told to name it.
 func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch, resume bool) ([]string, error) {
 	switch agent {
@@ -621,9 +621,11 @@ func builderCommand(agent, model, sessionID, prompt string, launch claudeLaunch,
 		switch {
 		case launch.Account != "" && resumed:
 			// claude-switch keeps the session on its account unless that account is out.
-			args = append(args, launch.SwitchBin, "resume", sessionID, "--next", "--")
+			args = append(args, launch.SwitchBin, "resume", sessionID, "--next")
+			args = append(append(args, launch.switchConfigDirArgs()...), "--")
 		case launch.Account != "":
-			args = append(args, launch.SwitchBin, "run", "--account", launch.Account, "--")
+			args = append(args, launch.SwitchBin, "run", "--account", launch.Account)
+			args = append(append(args, launch.switchConfigDirArgs()...), "--")
 		case launch.ConfigDir != "":
 			args = append(args, "CLAUDE_CONFIG_DIR="+launch.ConfigDir, "claude")
 		default:
@@ -973,7 +975,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		// Trust covers the folders below it, so the runs folder is marked once per account. A --dir outside it is
 		// left to the prompt.
 		if rel, relErr := filepath.Rel(cfg.RunsDir, runDir); relErr == nil && filepath.IsLocal(rel) {
-			if err := ensureClaudeTrustedDir(launch.stateDir(), cfg.RunsDir); err != nil {
+			if err := ensureClaudeTrustedDir(launch.ConfigDir, cfg.RunsDir); err != nil {
 				log.Printf("trust claude runs dir %s: %v", cfg.RunsDir, err)
 			}
 		}
