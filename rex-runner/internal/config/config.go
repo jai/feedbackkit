@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,6 +57,10 @@ type Config struct {
 	RexBinary        string
 	WorkerURL        string
 	RunnerToken      string
+	// PublicBaseURL is the browser-facing origin for links the runner hands to people (`/changelog#<chat>`, proof
+	// links). It may sit behind an SSO proxy that the API client cannot pass, so API calls keep using WorkerURL.
+	// Empty falls back to WorkerURL.
+	PublicBaseURL string
 	// ClaimApps restricts which apps feedbackkit-runner may claim from the Worker.
 	// Empty by default so feedbackkit-runner is strictly nondestructive to the existing Python/Orca runner.
 	ClaimApps map[string]bool
@@ -83,6 +88,7 @@ func Default() Config {
 		BuilderAgent:         envOr("FEEDBACK_BUILDER_AGENT", DefaultBuilderAgent),
 		BuilderModel:         envOr("FEEDBACK_BUILDER_MODEL", ""),
 		BuilderConfigDir:     envOr("FEEDBACK_BUILDER_CONFIG_DIR", ""),
+		PublicBaseURL:        envOr("FEEDBACKKIT_PUBLIC_URL", ""),
 		RunsDir:              envOr("FEEDBACK_RUNS_DIR", filepath.Join(home, "Developer", "feedback-runs")),
 		StateDir:             envOr("FEEDBACK_RUNNER_STATE_DIR", envOr("FEEDBACK_REX_STATE_DIR", filepath.Join(home, "Library", "Application Support", "feedbackkit-rex-runner"))),
 		CredsPath:            envOr("FEEDBACK_CREDS_PATH", filepath.Join(home, ".credentials", "feedbackkit")),
@@ -385,6 +391,37 @@ func LoadRuntimeOrchestratorModel(stateDir, base string) string {
 	return loadRuntimeString(stateDir, "orchestrator_model", base)
 }
 
+// LoadRuntimePublicBaseURL returns the browser-facing base URL for links: `FEEDBACKKIT_PUBLIC_URL` (already in base)
+// wins, else `public_base_url` in `<stateDir>/config.json`, else base. Values that are not absolute http(s) URLs
+// are ignored.
+func LoadRuntimePublicBaseURL(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACKKIT_PUBLIC_URL")) != "" {
+		return normalizeBaseURL(base)
+	}
+	if v := normalizeBaseURL(loadRuntimeString(stateDir, "public_base_url", "")); v != "" {
+		return v
+	}
+	return normalizeBaseURL(base)
+}
+
+// PublicURL returns the base URL for links shown to people: PublicBaseURL when set, else WorkerURL, without a
+// trailing slash.
+func (c Config) PublicURL() string {
+	if v := normalizeBaseURL(c.PublicBaseURL); v != "" {
+		return v
+	}
+	return strings.TrimRight(strings.TrimSpace(c.WorkerURL), "/")
+}
+
+func normalizeBaseURL(raw string) string {
+	v := strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return v
+}
+
 // ApplyRuntimeOverrides reloads runtime agent, model, and orchestrator overrides from `<stateDir>/config.json`
 // while preserving explicit environment-variable overrides.
 func ApplyRuntimeOverrides(cfg Config) Config {
@@ -401,6 +438,7 @@ func ApplyRuntimeOverrides(cfg Config) Config {
 	cfg.OrchestratorEffort = LoadRuntimeOrchestratorEffort(cfg.StateDir, cfg.OrchestratorEffort)
 	cfg.BuilderAgent = LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
 	cfg.BuilderModel = LoadRuntimeBuilderModel(cfg.StateDir, cfg.BuilderModel)
+	cfg.PublicBaseURL = LoadRuntimePublicBaseURL(cfg.StateDir, cfg.PublicBaseURL)
 	return cfg
 }
 

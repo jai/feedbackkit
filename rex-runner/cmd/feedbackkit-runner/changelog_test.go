@@ -257,3 +257,58 @@ func TestBaseFeedbackChatIDAndSuffixedReportAttribution(t *testing.T) {
 		t.Fatalf("expected builder attribution from run.json, got %+v", entryBody)
 	}
 }
+
+func TestReportChangelogLinkUsesPublicBaseURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfg := config.Config{
+		StateDir:      filepath.Join(dir, "state"),
+		RunsDir:       filepath.Join(dir, "runs"),
+		WorkerURL:     srv.URL,
+		RunnerToken:   "tok",
+		PublicBaseURL: "https://feedback.example.com/",
+	}
+	chatID := "fb_0123456789abcdef"
+	if err := cmdReport(context.Background(), cfg, []string{
+		"--chat", chatID + "_followup",
+		"--status", "done",
+		"--summary", "done",
+		"--category", "fix",
+		"--changelog-title", "Fix it",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending, _, err := inbox.New(cfg.StateDir).Pending()
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%d err=%v", len(pending), err)
+	}
+	want := "changelog updated -> https://feedback.example.com/changelog#" + chatID
+	if pending[0].Attachments != want {
+		t.Fatalf("attachments = %q, want %q", pending[0].Attachments, want)
+	}
+	if strings.Contains(pending[0].Attachments, srv.URL) {
+		t.Fatalf("link must not use the API host: %q", pending[0].Attachments)
+	}
+}
+
+func TestChangelogEntryURLFallsBackToWorkerURL(t *testing.T) {
+	cases := []struct {
+		name   string
+		cfg    config.Config
+		expect string
+	}{
+		{"public wins", config.Config{WorkerURL: "https://api.example.com", PublicBaseURL: "https://feedback.example.com"}, "https://feedback.example.com/changelog#fb_0123456789abcdef"},
+		{"no public", config.Config{WorkerURL: "https://api.example.com/"}, "https://api.example.com/changelog#fb_0123456789abcdef"},
+		{"invalid public ignored", config.Config{WorkerURL: "https://api.example.com", PublicBaseURL: "feedback.example.com"}, "https://api.example.com/changelog#fb_0123456789abcdef"},
+	}
+	for _, tc := range cases {
+		if got := changelogEntryURL(tc.cfg, "fb_0123456789abcdef"); got != tc.expect {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.expect)
+		}
+	}
+}

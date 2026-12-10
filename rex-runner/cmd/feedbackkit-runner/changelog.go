@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
@@ -30,6 +31,12 @@ func baseFeedbackChatID(raw string) string {
 		return ""
 	}
 	return m[1]
+}
+
+// changelogEntryURL is the browser link to one chat's changelog entry. It uses the configured public base URL (which
+// may require a sign-in the API client cannot do) and falls back to the Worker URL.
+func changelogEntryURL(cfg config.Config, chatID string) string {
+	return cfg.PublicURL() + "/changelog#" + url.PathEscape(chatID)
 }
 
 // findLatestRunForChat looks up the most recently updated builder run manifest matching chatID

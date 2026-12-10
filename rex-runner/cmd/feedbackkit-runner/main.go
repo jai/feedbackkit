@@ -1175,11 +1175,11 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		}); entryErr != nil {
 			log.Printf("report changelog entry %s: %v", targetChatID, entryErr)
 		} else {
-			base := strings.TrimRight(cfg.WorkerURL, "/")
+			link := changelogEntryURL(cfg, targetChatID)
 			if len(uploaded) > 0 {
-				attachmentsNote = fmt.Sprintf("%d visual proof item(s) uploaded -> %s/changelog#%s", len(uploaded), base, targetChatID)
+				attachmentsNote = fmt.Sprintf("%d visual proof item(s) uploaded -> %s", len(uploaded), link)
 			} else {
-				attachmentsNote = fmt.Sprintf("changelog updated -> %s/changelog#%s", base, targetChatID)
+				attachmentsNote = fmt.Sprintf("changelog updated -> %s", link)
 			}
 		}
 	}

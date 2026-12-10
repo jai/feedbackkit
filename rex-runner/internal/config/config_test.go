@@ -86,3 +86,33 @@ func TestLoadRuntimeOrchestratorOverrides(t *testing.T) {
 		t.Fatalf("env model should win, got %q", gotEnv.OrchestratorModel)
 	}
 }
+
+func TestLoadRuntimePublicBaseURL(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FEEDBACKKIT_PUBLIC_URL", "")
+	if got := LoadRuntimePublicBaseURL(dir, ""); got != "" {
+		t.Fatalf("no file: got %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"public_base_url": " https://feedback.example.com/ "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadRuntimePublicBaseURL(dir, ""); got != "https://feedback.example.com" {
+		t.Fatalf("from file: got %q", got)
+	}
+	base := Default()
+	base.StateDir = dir
+	if got := ApplyRuntimeOverrides(base).PublicBaseURL; got != "https://feedback.example.com" {
+		t.Fatalf("ApplyRuntimeOverrides: got %q", got)
+	}
+	t.Setenv("FEEDBACKKIT_PUBLIC_URL", "https://env.example.com")
+	if got := LoadRuntimePublicBaseURL(dir, "https://env.example.com"); got != "https://env.example.com" {
+		t.Fatalf("env wins: got %q", got)
+	}
+	t.Setenv("FEEDBACKKIT_PUBLIC_URL", "")
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"public_base_url": "not a url"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadRuntimePublicBaseURL(dir, ""); got != "" {
+		t.Fatalf("invalid value must be ignored: got %q", got)
+	}
+}

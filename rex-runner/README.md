@@ -26,6 +26,7 @@ All runtime keys hot-reload in `serve` without a restart (environment variables 
 - `orchestrator_window` (default `"orchestrator"`), `orchestrator_dir` (default `~/Developer/feedback-orchestrator`), `orchestrator_agent` (default `"agy"`), `orchestrator_model` (default `"gemini-4-neon-high"`), `orchestrator_launcher`, `orchestrator_effort`: Tab 2 orchestrator settings
 - `builder_agent`, `builder_model`, `builder_config_dir`: default builder settings. `builder_model` applies to `builder_agent` only; a builder spawned on another agent without `--model` runs that agent's own default model. Spawning a Claude builder marks the runs folder as trusted for its account, so it does not stop at the folder trust prompt
 - `dependency_consumers`, `dependency_aliases`: two-hop kit-to-app release tracking for `sync-releases`
+- `public_base_url` (or `FEEDBACKKIT_PUBLIC_URL`): browser-facing origin for links the runner hands out, such as `changelog updated -> <url>/changelog#<chat>`. Set it when people reach the Worker through a sign-in proxy on another hostname; API calls still use `FEEDBACKKIT_URL`. Empty falls back to the Worker URL
 
 ## Build & Install
 
