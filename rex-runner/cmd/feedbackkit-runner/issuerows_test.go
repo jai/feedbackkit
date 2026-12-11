@@ -163,3 +163,30 @@ func TestABadRowStopsTheListBeforeAnythingIsWritten(t *testing.T) {
 		t.Fatalf("wrote %v", gh.Writes)
 	}
 }
+
+func TestGroupedRowsShareOneIssueAndReleasedRowsGetNone(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t,
+		`{"row":1,"repo":"owner/repo","group":"ci-alarms","title":"CI alarms repeat","labels":["overhaul"]}`,
+		`{"row":2,"repo":"owner/repo","group":"ci-alarms","title":"another alarm"}`,
+		`{"row":3,"repo":"owner/repo","state":"released"}`,
+		`{"row":4,"repo":"owner/repo","group":"ci-alarms","title":"a third"}`,
+	)
+	dry, err := openRows(context.Background(), cfg, path, "", 0, true)
+	if err != nil || dry[0].Action != issues.RowCreated || dry[1].Action != "grouped" || dry[2].Skipped == "" || dry[3].Action != "grouped" {
+		t.Fatalf("dry run: %+v %v", dry, err)
+	}
+	if !strings.Contains(dry[0].Rendered.Body, "feedbackkit-row: overhaul/ledger.jsonl#group-ci-alarms") {
+		t.Fatalf("marker: %s", dry[0].Rendered.Body)
+	}
+	got, err := openRows(context.Background(), cfg, path, "", 1, false)
+	if err != nil || got[0].Issue == 0 || got[1].Issue != got[0].Issue || got[3].Issue != got[0].Issue || len(gh.Writes) != 1 {
+		t.Fatalf("%+v %v %v", got, err, gh.Writes)
+	}
+	again, err := openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil || again[1].Action != "recorded" || again[1].Issue != got[0].Issue || len(gh.Writes) != 1 {
+		t.Fatalf("rerun: %+v %v", again, err)
+	}
+}

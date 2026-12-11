@@ -79,7 +79,14 @@ type Row struct {
 	Labels        []string  `json:"labels"`
 	Closed        bool      `json:"closed"`
 	FirstSeen     time.Time `json:"first_seen"`
+	// Group joins rows that are one bug: they share one issue, written from the group's first row.
+	Group string `json:"group"`
+	// State "released" marks a bug already fixed and released that wants no issue.
+	State string `json:"state"`
 }
+
+// GroupKey names a group's shared issue.
+func (row Row) GroupKey(source string) string { return source + "#group-" + row.Group }
 
 var (
 	rowIDRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -106,9 +113,13 @@ func (row *Row) Normalize(source string) error {
 		return fmt.Errorf("row %s: repo %q is not owner/name", row.ID, row.Repo)
 	case row.Chat != "" && !chatRe.MatchString(row.Chat):
 		return fmt.Errorf("row %s: chat %q is not a chat ID", row.ID, row.Chat)
+	case row.Group != "" && !rowIDRe.MatchString(row.Group):
+		return fmt.Errorf("row %s: group %q: letters, digits and ._- only", row.ID, row.Group)
+	case row.State != "" && row.State != "released":
+		return fmt.Errorf("row %s: state %q: only \"released\" is known", row.ID, row.State)
 	case row.ExistingIssue < 0 || row.Related < 0:
 		return fmt.Errorf("row %s: issue numbers cannot be negative", row.ID)
-	case row.ExistingIssue == 0 && strings.TrimSpace(row.Title) == "":
+	case row.ExistingIssue == 0 && row.State == "" && strings.TrimSpace(row.Title) == "":
 		return fmt.Errorf("row %s: a new issue needs a title", row.ID)
 	}
 	for _, l := range row.Labels {

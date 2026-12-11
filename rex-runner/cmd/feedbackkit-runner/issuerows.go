@@ -144,6 +144,7 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 	}
 	var results []rowResult
 	writes := 0
+	planned := map[string]issues.RowOutcome{} // groups already given their issue in this run
 	err = state.WithChatLock(cfg.StateDir, "issue-rows", func() error {
 		ledger, err := loadRowLedger(cfg)
 		if err != nil {
@@ -155,9 +156,36 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo}, Skipped: "the chat's own bug: `issue open --chat " + r.Chat + "` or `issue link` covers it"})
 				continue
 			}
+			if r.State == "released" && r.ExistingIssue == 0 {
+				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo}, Skipped: "released: no issue wanted"})
+				continue
+			}
 			if rec, ok := ledger[key]; ok {
 				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL, Action: "recorded"}})
 				continue
+			}
+			grouped := r.Group != "" && r.ExistingIssue == 0
+			if grouped {
+				gk := r.GroupKey(source)
+				shared, ok := planned[gk]
+				if !ok {
+					if rec, done := ledger[gk]; done {
+						shared, ok = issues.RowOutcome{Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL}, true
+					}
+				}
+				if ok {
+					if shared.Repo != r.Repo {
+						return fmt.Errorf("row %s: group %s spans %s and %s", key, r.Group, shared.Repo, r.Repo)
+					}
+					results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo, Issue: shared.Issue, URL: shared.URL, Action: "grouped", Plan: []string{"shares " + gk}}})
+					if !dryRun {
+						ledger[key] = rowRecord{Repo: r.Repo, Issue: shared.Issue, URL: shared.URL, At: issueNow()}
+						if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), ledger); err != nil {
+							return err
+						}
+					}
+					continue
+				}
 			}
 			if limit > 0 && writes >= limit {
 				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo}, Skipped: "past --limit"})
@@ -168,7 +196,12 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 					r.Related = c.Triage.Issue
 				}
 			}
-			out, err := tr.OpenRow(ctx, r.Row, source, issues.Options{DryRun: dryRun})
+			row := r.Row
+			if grouped {
+				row.ID = "group-" + r.Group // the issue is the group's: its marker names the group
+			}
+			out, err := tr.OpenRow(ctx, row, source, issues.Options{DryRun: dryRun})
+			out.Key = key
 			results = append(results, rowResult{RowOutcome: out})
 			if err != nil {
 				return fmt.Errorf("row %s: %w", key, err)
@@ -176,15 +209,21 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 			if out.Action == issues.RowCreated || out.Action == issues.RowLabelled {
 				writes++
 			}
-			if dryRun {
-				continue
-			}
-			if out.Action == issues.RowCreated {
+			if !dryRun && out.Action == issues.RowCreated {
 				if err := readBackRow(r.Row, out); err != nil {
 					return fmt.Errorf("row %s: %w", key, err)
 				}
 			}
+			if grouped {
+				planned[r.GroupKey(source)] = out
+			}
+			if dryRun {
+				continue
+			}
 			ledger[key] = rowRecord{Repo: out.Repo, Issue: out.Issue, URL: out.URL, At: issueNow()}
+			if grouped {
+				ledger[r.GroupKey(source)] = ledger[key]
+			}
 			if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), ledger); err != nil {
 				return err
 			}
