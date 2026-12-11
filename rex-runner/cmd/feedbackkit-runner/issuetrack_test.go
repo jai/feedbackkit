@@ -866,6 +866,14 @@ func TestABackfilledChatsOwnShippedFixCountsFromWhenTheChatBegan(t *testing.T) {
 	if got := triageOf(t, cfg, "fb_1").FixCommits; len(got) != 1 || got[0] != "owner/repo@eeeeeeeeeeee" {
 		t.Fatalf("fix commits %v: only the one shipped since the chat began", got)
 	}
+	// Once the issue reopens as a regression, the old fix no longer counts.
+	if err := gh.SetState("owner/repo", out.Triage.Issue, "open", "reopened"); err != nil {
+		t.Fatal(err)
+	}
+	gh.Issue("owner/repo", out.Triage.Issue).OpenedAt = now.Add(time.Hour)
+	if err := requireFix(cfg, "fb_1", ""); err == nil {
+		t.Fatal("the old shipped fix passed the gate after the issue reopened")
+	}
 	// A live chat still needs a commit that names its issue: its shipped commits alone do not count.
 	j.Answers = []issuestest.Answer{issuestest.Bug("Replies are lost again", "s", "Sync"), issuestest.MatchAnswer(0, 0)}
 	save("fb_2")

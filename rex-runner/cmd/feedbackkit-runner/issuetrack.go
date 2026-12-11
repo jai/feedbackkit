@@ -404,10 +404,11 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 	cur := *rec.Triage
 	t := &cur
 	// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
+	reopened := false
 	if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil {
 		return nil, nil, fmt.Errorf("read when %s was last opened: %w", t.IssueRef(), err)
 	} else if opened.After(t.CycleStart) {
-		t.CycleStart = opened
+		t.CycleStart, reopened = opened, true
 	}
 	refs, branchErr, err := issueRefs(*t)
 	if err != nil {
@@ -424,9 +425,10 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 		seen[r.Repo+"@"+r.SHA] = true
 	}
 	// A chat whose issue was opened already fixed (the backfill: `issue open --closed`) shipped its fix before the
-	// issue existed, so no commit of that fix can name it. Its own shipped commits count from when the chat began.
+	// issue existed, so no commit of that fix can name it. Its own shipped commits count from when the chat began,
+	// until the issue reopens: a regression needs a fix of its own.
 	own := map[string]bool{}
-	alreadyFixed := t.Finished && !t.ReportAt.IsZero()
+	alreadyFixed := t.Finished && !t.ReportAt.IsZero() && !reopened
 	if len(rec.Shipped) > 0 {
 		var s shipped
 		if json.Unmarshal(rec.Shipped, &s) == nil {
