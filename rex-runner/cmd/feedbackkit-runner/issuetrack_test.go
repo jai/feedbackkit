@@ -1023,3 +1023,47 @@ func TestACutOffListEndingOnTheCycleStartIsNotWhole(t *testing.T) {
 		t.Error("a list reaching before the cycle covers it")
 	}
 }
+
+func TestAChatLinkedToAReopenedIssueNeedsAFixForTheRegression(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	i := gh.Add("owner/repo", 5, "Save does nothing", "open", "", "bug")
+	i.CreatedAt, i.OpenedAt = now.Add(-30*24*time.Hour), now.Add(-5*24*time.Hour) // reopened before the chat joined
+	old := strings.Repeat("9", 40)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: old, Date: now.Add(-8 * 24 * time.Hour).Format(time.RFC3339), Message: "fix: save", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "")
+	tr := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "owner/repo", Issue: 5, Action: issues.ActionLinked, Finished: true, ReportAt: now.Add(-10 * 24 * time.Hour), DecidedAt: now, CycleStart: now.Add(-5 * 24 * time.Hour)}
+	shippedRec := fmt.Sprintf(`{"commits":[{"sha":"%s","url":"https://github.com/owner/repo/commit/%s"}]}`, old, old)
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", Triage: &tr, Shipped: json.RawMessage(shippedRec)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireFix(cfg, "fb_1", ""); err == nil {
+		t.Fatal("a fix shipped before the issue reopened passed for the regression")
+	}
+}
+
+func TestTheReleaseSweepReadsTheBranchFromEachIssuesSettledCycle(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-time.Hour)) // no cycle start saved: the cycle is the issue's own opening
+	gh.Issue("owner/repo", 1).CreatedAt = now.Add(-72 * time.Hour)
+	sha := strings.Repeat("c", 40)
+	gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: sha, Date: now.Add(-48 * time.Hour).Format(time.RFC3339), Message: "fix(save): keep the form\n\nRefs #1"})
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch {
+		case path == "repos/owner/repo/releases?per_page=100":
+			return []byte(`[{"tag_name":"v1.4.0","name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"2026-03-09T12:00:00Z"}]`), nil
+		case strings.HasPrefix(path, "repos/owner/repo/compare/"+sha+"..."):
+			return []byte(`{"status":"ahead"}`), nil
+		}
+		return []byte(`{}`), nil
+	}
+	if n, err := closeReleasedIssues(context.Background(), cfg); err != nil || n != 1 {
+		t.Fatalf("a fix between the issue's opening and the triage was missed: n=%d err=%v", n, err)
+	}
+}

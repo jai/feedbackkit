@@ -426,9 +426,10 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 	}
 	// A chat whose issue was opened already fixed (the backfill: `issue open --closed`) shipped its fix before the
 	// issue existed, so no commit of that fix can name it. Its own shipped commits count from when the chat began,
-	// until the issue reopens: a regression needs a fix of its own.
+	// until the issue reopens: a regression needs a fix of its own. Only an issue this chat's triage opened qualifies:
+	// an existing issue it joined has a history of its own, and its fixes must name it.
 	own := map[string]bool{}
-	alreadyFixed := t.Finished && !t.ReportAt.IsZero() && !reopened
+	alreadyFixed := t.Finished && t.Action == issues.ActionOpened && !t.ReportAt.IsZero() && !reopened
 	if len(rec.Shipped) > 0 {
 		var s shipped
 		if json.Unmarshal(rec.Shipped, &s) == nil {
@@ -606,12 +607,26 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 	files := map[string][]string{}
 	closed := 0
 	// Each repo's default branch is read once a sweep, from the earliest cycle any of its issues needs.
+	// Each issue's cycle is settled first: it may have been closed and reopened since its chat joined it, and fixes
+	// count from its last reopen.
 	branchFrom := map[string]time.Time{}
+	cycles := map[string]time.Time{}
 	for _, rec := range recs {
-		if t := rec.Triage; releaseWatched(t) {
-			if from, ok := branchFrom[t.Repo]; !ok || branchSince(*t).Before(from) {
-				branchFrom[t.Repo] = branchSince(*t)
-			}
+		t := rec.Triage
+		if !releaseWatched(t) {
+			continue
+		}
+		opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue)
+		if err != nil {
+			continue
+		}
+		c := *t
+		if opened.After(c.CycleStart) {
+			c.CycleStart = opened
+		}
+		cycles[rec.ChatID] = c.CycleStart
+		if from, ok := branchFrom[t.Repo]; !ok || branchSince(c).Before(from) {
+			branchFrom[t.Repo] = branchSince(c)
 		}
 	}
 	branchLog := map[string][]issues.CommitInfo{}
@@ -621,17 +636,11 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 			return closed, ctx.Err()
 		}
 		t := rec.Triage
-		if !releaseWatched(t) {
+		cycle, ok := cycles[rec.ChatID]
+		if !releaseWatched(t) || !ok {
 			continue
 		}
-		// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
-		opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue)
-		if err != nil {
-			continue
-		}
-		if opened.After(t.CycleStart) {
-			t.CycleStart = opened
-		}
+		t.CycleStart = cycle
 		refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
 		if err != nil {
 			log.Printf("issues: references of %s: %v", t.IssueRef(), err)
