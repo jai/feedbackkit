@@ -18,6 +18,7 @@ final class DemoState {
     private var liveModel: FeedbackRequestsModel?
 
     init(live: LiveWorker = .load()) {
+        DemoStderr.discardIfRequested()
         self.live = live
         // Each launch of the demo starts with no list kept from the one before: its UI tests count on what they see.
         FeedbackKeep.standard()?.clear()
