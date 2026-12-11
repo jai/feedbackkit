@@ -301,3 +301,13 @@ func TestAnUnlinkedChatsNewIssueCarriesNothingOfTheOldOnesLife(t *testing.T) {
 		t.Fatalf("%+v", un.Triage)
 	}
 }
+
+func TestANonLatinPrivateNameIsCaught(t *testing.T) {
+	g, err := issues.NewGate(nil, []string{"สมชาย"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Check("สมชาย cannot save")) == 0 {
+		t.Fatal("a Thai name went through")
+	}
+}

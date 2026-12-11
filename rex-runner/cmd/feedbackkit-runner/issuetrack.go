@@ -586,11 +586,11 @@ func auditDue(cfg config.Config, now time.Time) (string, bool) {
 // orchestrator one event that names the file.
 func runIssueAudit(cfg config.Config, day string, days int) (string, []string, error) {
 	lines := issueAudit(cfg, days)
-	if err := state.WriteAtomic(filepath.Join(cfg.StateDir, "issue-audit.json"), map[string]any{"day": day, "gaps": len(lines)}); err != nil {
-		return "", lines, err
+	mark := func() error {
+		return state.WriteAtomic(filepath.Join(cfg.StateDir, "issue-audit.json"), map[string]any{"day": day, "gaps": len(lines)})
 	}
 	if len(lines) == 0 {
-		return "", nil, nil
+		return "", nil, mark()
 	}
 	dir := filepath.Join(cfg.RunsDir, "_issue-audit")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -601,11 +601,13 @@ func runIssueAudit(cfg config.Config, day string, days int) (string, []string, e
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		return "", lines, err
 	}
-	_, _, err := appendRoutedEvent(cfg, inbox.Event{
+	if _, _, err := appendRoutedEvent(cfg, inbox.Event{
 		Kind:    "issue_audit",
 		Summary: fmt.Sprintf("Daily issue audit: %d gap(s) in bug-chat issues. First: %s. Full list: %s", len(lines), lines[0], path),
-	})
-	return path, lines, err
+	}); err != nil {
+		return path, lines, err
+	}
+	return path, lines, mark()
 }
 
 // issueChores is the serve loop's issue tracking tick: pending triage, issues to close, and the daily audit.

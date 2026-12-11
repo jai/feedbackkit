@@ -171,7 +171,7 @@ func (tr Tracker) link(t *Triage, out *Outcome, r Report, repo string, c Candida
 		}
 		return nil
 	}
-	t.Issue, t.URL, t.Action = c.Number, IssueURL(repo, c.Number), ActionLinked
+	t.Issue, t.URL, t.Action, t.Finished = c.Number, IssueURL(repo, c.Number), ActionLinked, opt.Closed
 	out.Plan = append(out.Plan, fmt.Sprintf("link to %s#%d (%s)", repo, c.Number, c.State))
 	if !opt.DryRun {
 		_ = tr.GH.Comment(repo, c.Number, fmt.Sprintf("Also seen in Feedback chat %s on %s.", r.Chat, day))

@@ -47,7 +47,7 @@ func NewGate(patterns, names []string) (Gate, error) {
 		if n = strings.TrimSpace(n); n == "" {
 			continue
 		}
-		g.rules = append(g.rules, rule{"a private name", regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(n) + `\b`)})
+		g.rules = append(g.rules, rule{"a private name", regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_])` + regexp.QuoteMeta(n) + `(?:$|[^\p{L}\p{N}_])`)})
 	}
 	return g, nil
 }
