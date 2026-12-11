@@ -16,8 +16,8 @@ extension FeedbackRequestsModel {
     public func connect(_ client: FeedbackClient) {
         self.client = client
         connections += 1
-        listReads.activeRefresh?.task?.cancel()
-        listReads.activeRefresh = nil
+        listInbox = Self.listInbox(client: client, keep: keep)
+        listReads.appliesOrder = false
         for follower in followers.values {
             follower.task.cancel()
         }

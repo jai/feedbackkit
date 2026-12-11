@@ -1,31 +1,37 @@
+import DurableNetworking
 import Foundation
 
 /// Where a `FeedbackRequestsModel` keeps its list between launches, so Feedback opens on the requests it last had and
 /// reads again behind them, never on an empty list (Jai, 2026-11-24: "I never want to see this loading screen we must
 /// cache aggressively locally"). The model made with a client alone keeps to `standard()`; a host with more than one
 /// account names a place for each, and clears it when the account leaves.
+///
+/// A file keep is a DurableNetworking `ReadStore` and the key of the list in it (#40): the model's list is an `Inbox`
+/// read that opens on the answer kept there and says how fresh it is.
 public struct FeedbackKeep: Sendable {
-    let load: @Sendable () -> Data?
-    let save: @Sendable (Data) -> Void
-    let remove: @Sendable () -> Void
+    /// Nil for a keep made of closures.
+    let store: ReadStore?
+    let key: InboxKey
     let scopeName: String?
+    /// Only for a keep made of closures: what the model opens on, and where each list it reads is copied.
+    let copy: Copy?
 
-    /// Keeps to something else than a file: a test's own memory.
+    struct Copy: Sendable {
+        let load: @Sendable () -> Data?
+        let save: @Sendable (Data) -> Void
+        let remove: @Sendable () -> Void
+    }
+
+    /// Keeps to something else than a file: a test's own memory. The model opens on `load` and copies each list it
+    /// reads to `save`; its inbox keeps nothing, so the list says no freshness until its first read.
     public init(
         load: @escaping @Sendable () -> Data?, save: @escaping @Sendable (Data) -> Void,
         remove: @escaping @Sendable () -> Void = {}
     ) {
-        self.init(load: load, save: save, remove: remove, scopeName: nil)
-    }
-
-    init(
-        load: @escaping @Sendable () -> Data?, save: @escaping @Sendable (Data) -> Void,
-        remove: @escaping @Sendable () -> Void = {}, scopeName: String?
-    ) {
-        self.load = load
-        self.save = save
-        self.remove = remove
-        self.scopeName = scopeName
+        store = nil
+        key = Self.listKey
+        scopeName = nil
+        copy = Copy(load: load, save: save, remove: remove)
     }
 
     /// Keeps to one file, made with its folder at the first save.
@@ -33,22 +39,17 @@ public struct FeedbackKeep: Sendable {
         self.init(file: file, scopeName: nil)
     }
 
+    /// The file's folder is the store, and its name without `.json` the key, so a file named `list.json` is the
+    /// same file a keep wrote before the store.
     init(file: URL, scopeName: String?) {
-        self.init(
-            load: { try? Data(contentsOf: file) },
-            save: { data in
-                let manager = FileManager.default
-                try? manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                #if os(iOS)
-                try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                #else
-                try? data.write(to: file, options: .atomic)
-                #endif
-            },
-            remove: { try? FileManager.default.removeItem(at: file) },
-            scopeName: scopeName
-        )
+        store = ReadStore(directory: file.deletingLastPathComponent())
+        key = InboxKey(file.pathExtension == "json" ? file.deletingPathExtension().lastPathComponent
+            : file.lastPathComponent)
+        self.scopeName = scopeName
+        copy = nil
     }
+
+    static let listKey = InboxKey("list")
 
     /// In Application Support, which the system never clears: `FeedbackKit/<name>/list.json`, under the app's own
     /// folder on the Mac. Nil where the app has no such folder.
@@ -68,18 +69,22 @@ public struct FeedbackKeep: Sendable {
 
     /// What is kept goes: an account signed out.
     public func clear() {
-        remove()
+        store?.remove(key)
+        copy?.remove()
     }
 
     func list() -> FeedbackList? {
-        load().flatMap { try? JSONDecoder().decode(FeedbackList.self, from: $0) }
+        let data = copy.map { $0.load() } ?? store?.load(key)?.data
+        return data.flatMap { try? JSONDecoder().decode(FeedbackList.self, from: $0) }
     }
 
-    func keep(_ list: FeedbackList) {
+    /// Writes `list` as the kept answer, read from the server at `savedAt` (now when nil).
+    func keep(_ list: FeedbackList, savedAt: Date? = nil) {
         guard let data = try? JSONEncoder().encode(list) else {
             return
         }
-        save(data)
+        try? store?.save(KeptAnswer(data: data, savedAt: savedAt ?? Date()), for: key)
+        copy?.save(data)
     }
 }
 

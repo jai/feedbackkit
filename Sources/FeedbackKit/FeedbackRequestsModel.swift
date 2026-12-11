@@ -1,5 +1,6 @@
 import AgentChatKit
 import AgentChatLive
+import DurableNetworking
 import Foundation
 import Observation
 import SwiftUI
@@ -53,9 +54,11 @@ public final class FeedbackRequestsModel {
     /// taking work is not known yet, so the list does not say it is offline.
     var hasReadList = false
     /// True while a list read is currently in flight.
-    var isLoadingList = false
+    var isLoadingList: Bool { listInbox.isRefreshing }
+    /// The list's read (#40), opened on what `keep` has; a new one with each connection (FeedbackListReads.swift).
+    var listInbox: Inbox<FeedbackList>
     @ObservationIgnored let keep: FeedbackKeep?
-    /// The write of the list just read, for a test to wait on.
+    /// The write of a list changed on the device, for a test to wait on.
     @ObservationIgnored var keeping: Task<Void, Never>?
     private(set) var chats: [String: FeedbackChat] = [:]
     var error: String?
@@ -189,12 +192,9 @@ public final class FeedbackRequestsModel {
         self.now = now
         self.wait = wait
         self.keep = keep
+        listInbox = Self.listInbox(client: client, keep: keep)
         archived = Set(defaults?.stringArray(forKey: Self.archivedKey) ?? [])
-        // The requests it last had, on screen at once; `refresh` reads again behind them.
-        if let kept = keep?.list() {
-            list = kept
-            seedUnreadBaselineIfNeeded(from: kept.threads)
-        }
+        openKeptList()
         if !list.threads.isEmpty {
             scheduleSearchIndexWarm()
         }

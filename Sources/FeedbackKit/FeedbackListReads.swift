@@ -1,4 +1,5 @@
 import AgentChatLive
+import DurableNetworking
 import Foundation
 import Observation
 
@@ -6,28 +7,6 @@ import Observation
 struct ChatMark: Equatable {
     let messages: Int
     let isWorking: Bool
-}
-
-/// Tracks one in-flight `/feedback` list fetch shared by overlapping callers (for example a container `.task` and a
-/// newly appeared `FeedbackListView`). The underlying request only cancels once every waiting caller has cancelled.
-@MainActor
-final class ActiveListRefresh {
-    let id = UUID()
-    var applyingOrder: Bool
-    var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
-    var task: Task<Void, Never>?
-
-    init(applyingOrder: Bool) {
-        self.applyingOrder = applyingOrder
-    }
-
-    func finishAllWaiters() {
-        let pending = waiters.values
-        waiters.removeAll()
-        for continuation in pending {
-            continuation.finish()
-        }
-    }
 }
 
 /// The reads of the list an open chat's changes ask for, one at a time.
@@ -38,8 +17,10 @@ struct ListReads {
     var task: Task<Void, Never>?
     /// A chat changed during that read: one more follows it.
     var again = false
-    /// In-flight `/feedback` list read shared across overlapping callers.
-    var activeRefresh: ActiveListRefresh?
+    /// A caller of the read under way asked for its order to apply (pull-to-refresh, a new chat).
+    var appliesOrder = false
+    /// When the answer last put in the list was read: callers that shared its read put it in once.
+    var appliedAt: Date?
 }
 
 extension Error {
@@ -61,15 +42,9 @@ extension FeedbackRequestsModel {
         await refresh(applyingOrder: false)
     }
 
-    /// Ensures the list has loaded at least once for a newly mounted `FeedbackListView`, joining any in-flight refresh
-    /// without starting duplicate network requests and keeping the fetch alive if an outer container task cancels.
+    /// Ensures the list has loaded at least once for a newly mounted `FeedbackListView`, joining any read under way
+    /// (the inbox shares it) and leaving a failed first read to an explicit retry.
     func ensureInitialLoad() async {
-        if let active = listReads.activeRefresh {
-            await waitForListRefresh(active)
-            if hasReadList || listError != nil {
-                return
-            }
-        }
         guard !hasReadList, listError == nil else {
             return
         }
@@ -79,6 +54,9 @@ extension FeedbackRequestsModel {
     /// Reads the list again, optionally applying any deferred row or section order changes (for pull-to-refresh or a
     /// newly created thread). Background refreshes pin the existing row and section order while projecting live status
     /// and metadata changes in place so the viewport never jumps.
+    ///
+    /// The read is the list inbox's: overlapping callers share one request, and it runs on, and its answer reaches
+    /// the list, even when every caller has gone (a `.task` whose view went). A caller that is cancelled stops waiting.
     func refresh(applyingOrder: Bool) async {
         if let samples = client.samples {
             if list.threads.isEmpty {
@@ -95,122 +73,125 @@ extension FeedbackRequestsModel {
         guard !Task.isCancelled else {
             return
         }
-        let active: ActiveListRefresh
-        if let existing = listReads.activeRefresh {
-            if applyingOrder {
-                existing.applyingOrder = true
-            }
-            active = existing
-        } else {
-            let started = ActiveListRefresh(applyingOrder: applyingOrder)
-            listReads.activeRefresh = started
-            isLoadingList = true
-            started.task = Task { [weak self] in
-                await self?.executeListRefresh(started)
-            }
-            active = started
+        if applyingOrder {
+            listReads.appliesOrder = true
         }
-        await waitForListRefresh(active)
+        let inbox = listInbox
+        let (done, finish) = AsyncStream<Void>.makeStream()
+        Task { [weak self] in
+            await inbox.refresh()
+            await self?.applyListRead(from: inbox)
+            finish.finish()
+        }
+        for await _ in done {}
     }
 
-    private func waitForListRefresh(_ active: ActiveListRefresh) async {
-        guard listReads.activeRefresh?.id == active.id else {
+    /// The inbox's answer, or why it brought none, into the list.
+    private func applyListRead(from inbox: Inbox<FeedbackList>) async {
+        // The connection changed meanwhile (`connect`): this answer is the old one's.
+        guard inbox === listInbox else { return }
+        guard case .fresh(let read, let readAt) = inbox.state else {
+            if let failure = inbox.state.failure, let problem = Self.listProblem(failure) {
+                listError = problem
+            }
             return
         }
-        let waiterID = UUID()
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        active.waiters[waiterID] = continuation
-        await withTaskCancellationHandler {
-            for await _ in stream {}
-        } onCancel: {
-            continuation.finish()
-            Task { @MainActor [weak self] in
-                self?.cancelListRefreshWaiter(waiterID, refreshID: active.id)
-            }
+        guard listReads.appliedAt != readAt else { return }
+        listReads.appliedAt = readAt
+        let prepared = await prepareSearchForRefresh(read)
+        guard inbox === listInbox else { return }
+        let applyingOrder = listReads.appliesOrder
+        listReads.appliesOrder = false
+        let hadDisplayedRows = hasDisplayedFeedbackRows
+        let beforeNeedsYouIDs = displayedNeedsYouThreads.map(\.id)
+        let isNew = read != list || !hasReadList
+        if applyingOrder || !hadDisplayedRows {
+            listPresentation.reset()
+            listOrderResetRevision += 1
+        } else if !hasReadList, !isListScrolledDown, !isListScrolling, !isConversationPushed {
+            listPresentation.reset()
+        } else if !list.threads.isEmpty {
+            pinCurrentPresentation()
         }
-    }
-
-    private func cancelListRefreshWaiter(_ waiterID: UUID, refreshID: UUID) {
-        guard let active = listReads.activeRefresh, active.id == refreshID else {
-            return
+        applyRead(read, prepared: prepared)
+        seedUnreadBaselineIfNeeded(from: read.threads)
+        pruneUnreadWatermarks(toLive: read.threads)
+        listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
+        listPresentation.syncPromotedNeedsYou(
+            needsYouFeedbackThreads,
+            canonicalFlat: filteredFeedbackThreads,
+            canonicalGroups: groupedFeedbackThreads
+        )
+        recordLiveNeedsYouTransition(
+            hadDisplayedRows: hadDisplayedRows,
+            applyingOrder: applyingOrder,
+            beforeNeedsYouIDs: beforeNeedsYouIDs
+        )
+        hasReadList = true
+        listError = nil
+        if isNew, !applyingOrder, hadDisplayedRows {
+            listContentRevision += 1
         }
-        active.waiters.removeValue(forKey: waiterID)?.finish()
-        if active.waiters.isEmpty {
-            active.task?.cancel()
-        }
-    }
-
-    private func executeListRefresh(_ active: ActiveListRefresh) async {
-        defer {
-            if listReads.activeRefresh?.id == active.id {
-                listReads.activeRefresh = nil
-            }
-            isLoadingList = listReads.activeRefresh != nil
-            active.finishAllWaiters()
-        }
-        do {
-            let read = try await client.list()
-            let prepared = await prepareSearchForRefresh(read)
-            // The connection changed meanwhile (`connect`): this answer is the old one's.
-            guard listReads.activeRefresh?.id == active.id else { return }
-            let applyingOrder = active.applyingOrder
-            let hadDisplayedRows = hasDisplayedFeedbackRows
-            let beforeNeedsYouIDs = displayedNeedsYouThreads.map(\.id)
-            let isNew = read != list || !hasReadList
-            if applyingOrder || !hadDisplayedRows {
-                listPresentation.reset()
-                listOrderResetRevision += 1
-            } else if !hasReadList, !isListScrolledDown, !isListScrolling, !isConversationPushed {
-                listPresentation.reset()
-            } else if !list.threads.isEmpty {
-                pinCurrentPresentation()
-            }
-            applyRead(read, prepared: prepared)
-            seedUnreadBaselineIfNeeded(from: read.threads)
-            pruneUnreadWatermarks(toLive: read.threads)
-            listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
-            listPresentation.syncPromotedNeedsYou(
-                needsYouFeedbackThreads,
-                canonicalFlat: filteredFeedbackThreads,
-                canonicalGroups: groupedFeedbackThreads
-            )
-            recordLiveNeedsYouTransition(
-                hadDisplayedRows: hadDisplayedRows,
-                applyingOrder: applyingOrder,
-                beforeNeedsYouIDs: beforeNeedsYouIDs
-            )
-            hasReadList = true
-            listError = nil
-            if isNew {
-                if !applyingOrder, hadDisplayedRows {
-                    listContentRevision += 1
-                }
-                keepList()
-            }
-        } catch where error.isCancellation {
-            // The screen that asked went away, or the app left the foreground: no read failed, and the next one says.
-        } catch where listReads.activeRefresh?.id != active.id {
-            // The old connection's problem, not this one's.
-        } catch {
-            listError = client.direct == nil ? error.localizedDescription : Self.listProblem
+        // The inbox kept the answer; a keep of closures is copied to.
+        if isNew, keep?.copy != nil {
+            keepList()
         }
     }
 
     /// What the list says under its rows when a read of it failed on the direct path, whose errors can carry signed
     /// URLs. The rows above it are the last ones read; the list is read again at each opening, pull and foreground.
-    static let listProblem = "Could not refresh this list. It is read again each time you open it."
+    nonisolated static let listProblem = "Could not refresh this list. It is read again each time you open it."
 
-    /// The list as it stands, written for the next launch. Off the main actor: the encode and the write, chained so
-    /// an earlier snapshot never overtakes and overwrites a newer one.
+    /// The list's read for `client`, opened on what `keep` has.
+    static func listInbox(client: FeedbackClient, keep: FeedbackKeep?) -> Inbox<FeedbackList> {
+        let isDirect = client.direct != nil
+        let inboxes = Inboxes(store: keep?.store, classify: { error in
+            // A cancelled read failed at nothing; the empty reason says nothing under the rows.
+            if error.isCancellation { return .failed(reason: "") }
+            return .failed(reason: isDirect ? listProblem : error.localizedDescription)
+        })
+        return inboxes.inbox(
+            keep?.key ?? FeedbackKeep.listKey,
+            decode: { try JSONDecoder().decode(FeedbackList.self, from: $0) },
+            fetch: { try JSONEncoder().encode(try await client.list()) }
+        )
+    }
+
+    /// What a failed read says under the list's rows; nil for a read that was only cancelled.
+    static func listProblem(_ failure: ReadFailure) -> String? {
+        switch failure {
+        case .failed(let reason): reason.isEmpty ? nil : reason
+        case .offline, .unreadable, .refused: listProblem
+        }
+    }
+
+    /// The requests it last had, on screen at once at launch; `refresh` reads again behind them.
+    func openKeptList() {
+        guard let kept = listInbox.state.value ?? keep?.copy.flatMap({ _ in keep?.list() }) else {
+            return
+        }
+        list = kept
+        seedUnreadBaselineIfNeeded(from: kept.threads)
+    }
+
+    /// How fresh the list's last answer is: kept from an earlier launch, read since launch, or held after a failed
+    /// read.
+    var listState: ReadState<FeedbackList> {
+        listInbox.state
+    }
+
+    /// The list as changed on the device, written for the next launch with its read's time. Off the main actor: the
+    /// encode and the write, chained so an earlier snapshot never overtakes and overwrites a newer one.
     private func keepList() {
         guard let keep else {
             return
         }
         let list = list
+        let savedAt = listInbox.state.savedAt
         let previous = keeping
         keeping = Task.detached(priority: .utility) {
             await previous?.value
-            keep.keep(list)
+            keep.keep(list, savedAt: savedAt)
         }
     }
 
