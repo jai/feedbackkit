@@ -25,8 +25,11 @@ type GitHub struct {
 	BranchErr   error
 	BranchCalls int
 	BranchSince time.Time // the since of the last call
-	Writes      []string
-	FailList    error
+	// FailOpenedAt fails OpenedAt; OpenedAtCalls counts its calls.
+	FailOpenedAt  error
+	OpenedAtCalls int
+	Writes        []string
+	FailList      error
 	// FailCreate fails the next Create once.
 	FailCreate error
 	// FailClose fails the next SetState to "closed" once.
@@ -238,6 +241,10 @@ func (g *GitHub) Comment(repo string, n int, body string) error {
 func (g *GitHub) OpenedAt(repo string, n int) (time.Time, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.OpenedAtCalls++
+	if g.FailOpenedAt != nil {
+		return time.Time{}, g.FailOpenedAt
+	}
 	i, ok := g.Issues[key(repo, n)]
 	if !ok {
 		return time.Time{}, errors.New("no such issue")

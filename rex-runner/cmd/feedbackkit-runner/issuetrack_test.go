@@ -1067,3 +1067,17 @@ func TestTheReleaseSweepReadsTheBranchFromEachIssuesSettledCycle(t *testing.T) {
 		t.Fatalf("a fix between the issue's opening and the triage was missed: n=%d err=%v", n, err)
 	}
 }
+
+func TestACancelledReleaseSweepMakesNoCalls(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-time.Hour))
+	gh.FailOpenedAt = errors.New("must not be called")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := closeReleasedIssues(ctx, cfg); !errors.Is(err, context.Canceled) || gh.OpenedAtCalls != 0 {
+		t.Fatalf("err=%v, %d calls after cancel", err, gh.OpenedAtCalls)
+	}
+}

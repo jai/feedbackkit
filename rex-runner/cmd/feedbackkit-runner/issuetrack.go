@@ -612,6 +612,9 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 	branchFrom := map[string]time.Time{}
 	cycles := map[string]time.Time{}
 	for _, rec := range recs {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		t := rec.Triage
 		if !releaseWatched(t) {
 			continue
