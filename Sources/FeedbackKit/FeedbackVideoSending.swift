@@ -70,6 +70,8 @@ extension FeedbackRequestsModel {
             let uri: String
             if let uploadVideo {
                 uri = try await uploadVideo(file, clip.url.lastPathComponent)
+            } else if let direct = client.direct, let route = videoRoute {
+                uri = try await uploadInBackground(file, name: clip.url.lastPathComponent, direct: direct, route: route)
             } else if let direct = client.direct {
                 uri = try await direct.upload(file, name: clip.url.lastPathComponent)
             } else {

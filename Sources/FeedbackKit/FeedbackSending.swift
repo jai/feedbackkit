@@ -73,10 +73,10 @@ extension FeedbackRequestsModel {
             switch try await enqueue(message, route: route, thread: thread, text: text, taken: taken) {
             case .sent(let chat):
                 await recordSent(chat, route: route, existingThread: thread, taken: taken, message: message)
-            case .waiting:
+            case .waiting(let words):
                 waits = true
                 attempted[box] = nil
-                error = Self.waitingToSend
+                error = words
             case .refused(let why):
                 attempted[box] = nil
                 drafts[box] = text

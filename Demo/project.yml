@@ -23,7 +23,7 @@ packages:
     from: 0.12.0
   DurableNetworking:
     url: https://github.com/jai/durable-networking
-    from: 0.1.0
+    from: 0.13.0
 targets:
   FeedbackDemo:
     type: application

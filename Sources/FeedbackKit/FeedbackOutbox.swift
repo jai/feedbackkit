@@ -54,8 +54,9 @@ public struct FeedbackOutbox: Sendable {
 /// What came of a send the outbox holds, for the `send` that waits on its first try.
 enum FeedbackSendOutcome: Sendable {
     case sent(FeedbackChat)
-    /// It failed in a way that may pass: it stays queued and goes again by itself.
-    case waiting
+    /// It failed in a way that may pass, or waits for its video: it stays queued and goes again by itself. The
+    /// words say which.
+    case waiting(String)
     case refused(String)
 }
 
@@ -129,7 +130,7 @@ extension FeedbackRequestsModel {
         }
         return await withCheckedContinuation { waiter in
             guard var queued = queuedSends[item.id] else {
-                waiter.resume(returning: .waiting)
+                waiter.resume(returning: .waiting(Self.waitingToSend))
                 return
             }
             if let early = queued.early {
@@ -148,14 +149,18 @@ extension FeedbackRequestsModel {
         let client = client
         do {
             let body = try JSONDecoder().decode(JSONValue.self, from: item.body)
+            if let verdict = await videosGate(body, item: item) {
+                return verdict
+            }
             let chat = try await client.connection.send(item.path, body, as: FeedbackChat.self)
+            await forgetVideos(body)
             settle(item.id, lane: item.lane, .sent(chat))
             return .accepted(Data())
         } catch {
             let verdict = Self.verdict(error)
             // A refusal comes back through the outbox's `rejected`; a cancelled try is made again at once.
             if case .retry = verdict, !error.isCancellation {
-                settle(item.id, lane: item.lane, .waiting)
+                settle(item.id, lane: item.lane, .waiting(Self.waitingToSend))
             }
             return verdict
         }
@@ -247,7 +252,7 @@ extension FeedbackRequestsModel {
     func endWaiting(_ box: String) {
         sending.remove(box)
         pending[box] = nil
-        if error == Self.waitingToSend { error = nil }
+        if error == Self.waitingToSend || error == Self.videoGoingUp { error = nil }
     }
 
     /// At launch: what the outbox kept shows as on its way in its chat, then it starts sending. One refused before
@@ -265,6 +270,7 @@ extension FeedbackRequestsModel {
             )
             sending.insert(item.lane)
         }
+        await resumeVideoUploads()
         await outbox.start()
     }
 }

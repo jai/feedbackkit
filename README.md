@@ -66,6 +66,11 @@ FeedbackRequestsView(model: feedback)   // the list and New; a chat pushed on iP
   beside the kept list (`outbox.json`), in memory with `keep: nil`, or where `FeedbackOutbox` says:
   `FeedbackRequestsModel(client: client, keep: keep, outbox: .standard(named: accountID))`. Unsent drafts of a chat
   and of the Coordinator are kept too.
+- With the outbox on disk, a video goes up from its file through the system's background session
+  (DurableNetworking `BackgroundUploads`), so it keeps going while the app is away, and its message follows it. An app
+  delegate that passes on `application(_:handleEventsForBackgroundURLSession:completionHandler:)` lets FeedbackKit
+  finish while the app is in the background: `model.handleBackgroundEvents(forSession: identifier, completion:
+  completionHandler)` answers true for its own session.
 - `workerURL` is the app's own backend. It serves `GET/POST /feedback` and `/feedback/<id>` and forwards each call to
   the FeedbackKit Worker. [docs/api.md](docs/api.md) has the routes.
 - An app with its own backend client can conform it to `FeedbackConnection` and pass
