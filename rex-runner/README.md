@@ -6,6 +6,7 @@ Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-r
 
 - **Zero external dependencies:** standard library Go (`go 1.25+`), compiled to a single binary (`~/.local/bin/feedbackkit-runner`) with a backwards-compatible `~/.local/bin/rex-runner -> feedbackkit-runner` symlink so existing scripts and in-flight builders keep working.
 - **Nondestructive by default:** `feedbackkit-runner serve` leaves `--claim-apps` empty by default so it never claims Worker messages belonging to another runner until apps are explicitly opted in via `config.json` (`claim_apps`) or `--claim-apps`.
+- For an opted-in [test app](../docs/api.md#the-test-app), the Rex runner replies with `echo: <text>` and marks the message delivered without involving a coordinator, builder, or issue tracker.
 - **Per-run isolation & reboot recovery:** every spawned builder gets its own folder (`~/Developer/feedback-runs/<chat>/`) and `run.json` manifest (`chat_id`, `repo`, `agent`, `session_id`, `rex_window_id`, `status`). `feedbackkit-runner boot` restores the `feedback-loop` Rex session, Tab 1 coordinator, optional Tab 2 orchestrator, and any unfinished Claude, Codex, or Antigravity builder tabs.
 - **Serialized FIFO inbox (2-layer or 3-layer):**
   - **2-layer mode (default, 100% backwards-compatible):** all events append to `inbox.jsonl` (file-locked) and drain into Tab 1 (`coordinator`) when OSC 7501 reports `idle` or `done`.

@@ -1858,25 +1858,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 					log.Printf("worker poll error: %v", err)
 					continue
 				}
-				for _, item := range work {
-					if !activeApps[item.App] {
-						continue // Leave non-opted-in apps untouched for Python Orca runner.
-					}
-					if !item.First {
-						if _, err := state.LoadChat(cur.StateDir, item.Chat); err != nil {
-							continue // A reply in a chat Orca started: Orca keeps it.
-						}
-					}
-					claimed, err := wc.Claim(ctx, item)
-					if err != nil || claimed == nil {
-						continue
-					}
-					if err := handleClaimedWork(ctx, cur, wc, item, claimed); err != nil {
-						log.Printf("handle claimed %s: %v", claimed.Chat, err)
-						continue
-					}
-					tryDrainMain()
-				}
+				handlePolledWork(ctx, cur, wc, activeApps, work, tryDrainMain)
 				if !supported {
 					time.Sleep(15 * time.Second)
 				}

@@ -312,6 +312,8 @@ type AgentMessage struct {
 	At   string `json:"at"`
 }
 
+const AgentMessageLimit = 500
+
 // AgentSidePayload matches FeedbackKit Worker's `POST /runner/agent` contract.
 type AgentSidePayload struct {
 	App       string         `json:"app"`
@@ -359,6 +361,7 @@ const (
 type AgentAnswer struct {
 	Title      string `json:"title"`
 	TitleSetBy string `json:"title_set_by"`
+	StatusCode int    `json:"-"`
 }
 
 // PostAgentAnswer posts the agent side like PostAgent and answers the chat's name as the Worker kept it.
@@ -368,10 +371,17 @@ func (c *Client) PostAgentAnswer(ctx context.Context, payload AgentSidePayload) 
 	}
 	var answer AgentAnswer
 	code, err := c.postJSON(ctx, "agent", payload, &answer)
+	answer.StatusCode = code
 	if code == http.StatusNotFound {
-		return AgentAnswer{}, nil
+		return answer, nil
 	}
 	return answer, err
+}
+
+type DeliveryResult struct {
+	Status string  `json:"status"`
+	How    string  `json:"how,omitempty"`
+	Detail *string `json:"detail"`
 }
 
 // Result reports delivered/failed back to `POST /runner/result`.
@@ -380,14 +390,17 @@ func (c *Client) Result(ctx context.Context, item WorkItem, status, detail strin
 	if detail != "" {
 		d = &detail
 	}
-	code, err := c.postJSON(ctx, "result", map[string]any{
-		"app":     item.App,
-		"login":   item.Login,
-		"chat":    item.Chat,
-		"message": item.Message,
-		"status":  status,
-		"detail":  d,
-	}, nil)
+	return c.PostResult(ctx, item, DeliveryResult{Status: status, Detail: d})
+}
+
+func (c *Client) PostResult(ctx context.Context, item WorkItem, result DeliveryResult) error {
+	code, err := c.postJSON(ctx, "result", struct {
+		App     string `json:"app"`
+		Login   string `json:"login"`
+		Chat    string `json:"chat"`
+		Message string `json:"message"`
+		DeliveryResult
+	}{App: item.App, Login: item.Login, Chat: item.Chat, Message: item.Message, DeliveryResult: result}, nil)
 	if code == http.StatusNotFound || code == http.StatusConflict {
 		return nil
 	}
