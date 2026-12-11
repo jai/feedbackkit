@@ -20,6 +20,9 @@ type Tracker struct {
 
 // Options change one triage.
 type Options struct {
+	// FirstSeen is when the chat began, given by hand (`issue open --first-seen`) for a chat whose record keeps no
+	// time; zero leaves the report's own.
+	FirstSeen time.Time
 	// ForceBug skips the bug/request question: someone said it is a bug.
 	ForceBug bool
 	// Closed is for a chat that already finished (the backfill): a new issue is closed at once, and a closed match is

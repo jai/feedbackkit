@@ -703,3 +703,22 @@ func TestAFinishedChatsNewIssueThatFailsToCloseIsClosedOnRetryNotOpenedAgain(t *
 		t.Fatalf("%+v %v", out.Triage, err)
 	}
 }
+
+func TestFirstSeenGivenByHandDatesTheIssueAndSurvivesARetry(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{{When: "You sort", Err: errors.New("model unavailable")}}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", Title: "Save does nothing"}); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if out, _ := triageChat(context.Background(), cfg, "fb_1", "", "save broke", issues.Options{ForceBug: true, FirstSeen: seen}); out.Triage.Status != issues.StatusPending || !out.Triage.ReportAt.Equal(seen) {
+		t.Fatalf("%+v", out.Triage)
+	}
+	j.Answers = []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(0, 0)}
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{})
+	if err != nil || out.Triage.Issue == 0 || !strings.Contains(gh.Issue("owner/repo", out.Triage.Issue).Body, "First seen:** 2026-01-02") {
+		t.Fatalf("%+v %v %s", out.Triage, err, gh.Issue("owner/repo", out.Triage.Issue).Body)
+	}
+}
