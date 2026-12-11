@@ -59,13 +59,25 @@ func TestBuilderEffortTable(t *testing.T) {
 	}
 }
 
-func TestCodexEffortGoesBeforeTheResumedSession(t *testing.T) {
-	got, err := builderCommand("codex", "", "high", "sid", "", claudeLaunch{}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"codex", "resume", "-c", "model_reasoning_effort=high", "sid"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q, want %q", got, want)
+func TestIssue414CodexBuilderApprovalBypass(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		resume bool
+		want   []string
+	}{
+		{"fresh", false, []string{"codex", "--yolo", "-c", "model_reasoning_effort=high", "do it"}},
+		{"resume", true, []string{"codex", "resume", "--yolo", "-c", "model_reasoning_effort=high", "sid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := builderCommand("codex", "", "high", "sid", "do it", claudeLaunch{}, tc.resume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			t.Logf("argv: %q", got)
+		})
 	}
 }
 

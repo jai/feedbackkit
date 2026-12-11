@@ -710,10 +710,12 @@ func builderCommand(agent, model, effort, sessionID, prompt string, launch claud
 		}
 		return args, nil
 	case "codex":
+		// Builders have no Codex approval-wait hook, so bypass approvals on every launch.
+		const bypassApprovals = "--yolo"
 		if resume && sessionID != "" {
-			return append(append([]string{"codex", "resume"}, effortArgs...), sessionID), nil
+			return append(append([]string{"codex", "resume", bypassApprovals}, effortArgs...), sessionID), nil
 		}
-		args := []string{"codex", "--yolo"}
+		args := []string{"codex", bypassApprovals}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
