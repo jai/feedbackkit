@@ -44,6 +44,8 @@ type Issue struct {
 	StateReason string
 	Title       string
 	Labels      []string
+	// PullRequest says the number is a pull request, which GitHub's issues API also serves.
+	PullRequest bool
 }
 
 // CommitRef names a commit.
@@ -168,7 +170,7 @@ func (i ghIssue) issue() Issue {
 	for _, l := range i.Labels {
 		labels = append(labels, l.Name)
 	}
-	return Issue{Number: i.Number, URL: i.HTMLURL, State: i.State, StateReason: reason, Title: i.Title, Labels: labels}
+	return Issue{Number: i.Number, URL: i.HTMLURL, State: i.State, StateReason: reason, Title: i.Title, Labels: labels, PullRequest: i.PullRequest != nil}
 }
 
 // maxCandidatePages bounds Candidates: 100 issues a page, per label.

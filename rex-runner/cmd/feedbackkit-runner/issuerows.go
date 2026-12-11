@@ -112,6 +112,11 @@ func readRows(path, source string) ([]listRow, error) {
 		if err := r.Normalize(source); err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
+		if !(r.Primary && r.Chat != "") {
+			if err := r.NeedsTitle(); err != nil {
+				return nil, fmt.Errorf("line %d: %w", n, err)
+			}
+		}
 		if seen[r.ID] {
 			return nil, fmt.Errorf("line %d: row id %s appears twice", n, r.ID)
 		}
@@ -217,7 +222,7 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 			if err != nil {
 				return fmt.Errorf("row %s: %w", key, err)
 			}
-			if out.Action == issues.RowCreated || out.Action == issues.RowLabelled {
+			if out.Wrote {
 				writes++
 			}
 			if !dryRun && (out.Action == issues.RowCreated || out.Action == issues.RowFound) {

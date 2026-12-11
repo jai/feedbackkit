@@ -259,3 +259,53 @@ func TestALinkKeepsTheChatsOwnWordsForAnUndo(t *testing.T) {
 		t.Fatalf("%+v %v %+v", out.Triage, err, gh.Issue("owner/repo", out.Triage.Issue))
 	}
 }
+
+func TestALabelThatFailsTheGateStopsTheRow(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t, `{"row":1,"repo":"owner/repo","title":"x","labels":["office.internal"]}`)
+	if _, err := openRows(context.Background(), cfg, path, "", 0, false); err == nil || len(gh.Writes) != 0 {
+		t.Fatalf("%v %v", err, gh.Writes)
+	}
+	ok := writeRows(t, `{"row":1,"repo":"owner/repo","title":"x","labels":["overhaul","cause-1-proof","cause-2-one-owner","cause-3-performance","cause-4-silent","cause-5-scaffolding","cause-6-work-system"]}`)
+	if _, err := openRows(context.Background(), cfg, ok, "plain/list.jsonl", 0, true); err != nil {
+		t.Fatalf("plain labels were refused: %v", err)
+	}
+}
+
+func TestAPullRequestIsNeverTakenForAnIssue(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 7, "Some change", "open", "").PullRequest = true
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{}); err == nil {
+		t.Fatal("linked a chat to a pull request")
+	}
+	path := writeRows(t, `{"row":1,"repo":"owner/repo","existing_issue":7}`)
+	if _, err := openRows(context.Background(), cfg, path, "", 0, false); err == nil || len(gh.Writes) != 0 {
+		t.Fatalf("%v %v", err, gh.Writes)
+	}
+}
+
+func TestARecoveryCloseCountsTowardTheLimitAndABarePrimaryRowIsSkipped(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t,
+		`{"row":1,"chat":"fb_00000000000000aa","primary":true,"repo":"owner/repo"}`,
+		`{"row":2,"repo":"owner/repo","title":"Fixed already","closed":true}`,
+		`{"row":3,"repo":"owner/repo","title":"Another"}`,
+	)
+	gh.FailClose = errors.New("server error")
+	if _, err := openRows(context.Background(), cfg, path, "", 0, false); err == nil {
+		t.Fatal("the failed close was not reported")
+	}
+	got, err := openRows(context.Background(), cfg, path, "", 1, false)
+	if err != nil || got[0].Skipped == "" || got[1].Action != issues.RowFound || got[2].Skipped != "past --limit" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

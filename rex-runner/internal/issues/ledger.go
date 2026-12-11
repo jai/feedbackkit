@@ -22,6 +22,9 @@ func (tr Tracker) LinkTo(ctx context.Context, r Report, prev *Triage, repo strin
 	if err != nil {
 		return Outcome{}, fmt.Errorf("read %s#%d: %w", repo, number, err)
 	}
+	if issue.PullRequest {
+		return Outcome{}, fmt.Errorf("%s#%d is a pull request, not an issue", repo, number)
+	}
 	t := Triage{Status: StatusPending, Kind: KindBug, Repo: repo, Attempts: 1, Since: tr.now(), Forced: true}
 	if prev != nil {
 		t.Attempts, t.Overrides = prev.Attempts+1, prev.Overrides
@@ -134,13 +137,19 @@ func (row *Row) Normalize(source string) error {
 		return fmt.Errorf("row %s: state %q: only \"released\" is known", row.ID, row.State)
 	case row.ExistingIssue < 0 || row.Related < 0:
 		return fmt.Errorf("row %s: issue numbers cannot be negative", row.ID)
-	case row.ExistingIssue == 0 && row.State == "" && strings.TrimSpace(row.Title) == "":
-		return fmt.Errorf("row %s: a new issue needs a title", row.ID)
 	}
 	for _, l := range row.Labels {
 		if !labelRe.MatchString(l) {
 			return fmt.Errorf("row %s: label %q: lower-case letters, digits and :._- only", row.ID, l)
 		}
+	}
+	return nil
+}
+
+// NeedsTitle says why a row that may open an issue cannot: it has no title.
+func (row Row) NeedsTitle() error {
+	if row.ExistingIssue == 0 && row.State == "" && strings.TrimSpace(row.Title) == "" {
+		return fmt.Errorf("row %s: a new issue needs a title", row.ID)
 	}
 	return nil
 }
@@ -167,11 +176,13 @@ func RenderRow(row Row, key string, private bool, g Gate) Rendered {
 
 // RowOutcome is what one row did, or would do.
 type RowOutcome struct {
-	Key      string    `json:"key"`
-	Repo     string    `json:"repo"`
-	Issue    int       `json:"issue,omitempty"`
-	URL      string    `json:"url,omitempty"`
-	Action   string    `json:"action"`
+	Key    string `json:"key"`
+	Repo   string `json:"repo"`
+	Issue  int    `json:"issue,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Action string `json:"action"`
+	// Wrote says the row changed GitHub; it counts toward a run's limit.
+	Wrote    bool      `json:"wrote,omitempty"`
 	Plan     []string  `json:"plan"`
 	Rendered *Rendered `json:"rendered,omitempty"`
 }
@@ -192,15 +203,27 @@ func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, opt Options)
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
+	// A label is published as it is, on any repo: it passes the gate or the row stops.
+	for _, l := range row.Labels {
+		if len(tr.Gate.Check(l)) > 0 {
+			return out, fmt.Errorf("label %q fails the privacy gate", l)
+		}
+	}
+	if err := row.NeedsTitle(); err != nil {
+		return out, err
+	}
 	labels := append(append([]string(nil), Labels...), row.Labels...)
 	if row.ExistingIssue > 0 {
 		issue, err := tr.GH.Get(row.Repo, row.ExistingIssue)
 		if err != nil {
 			return out, fmt.Errorf("read %s#%d: %w", row.Repo, row.ExistingIssue, err)
 		}
+		if issue.PullRequest {
+			return out, fmt.Errorf("%s#%d is a pull request, not an issue", row.Repo, row.ExistingIssue)
+		}
 		out.Issue, out.URL, out.Action = issue.Number, issue.URL, RowExisting
 		if missing := missingLabels(issue.Labels, labels); len(missing) > 0 {
-			out.Action = RowLabelled
+			out.Action, out.Wrote = RowLabelled, true
 			out.Plan = append(out.Plan, fmt.Sprintf("label %s#%d %s", row.Repo, issue.Number, strings.Join(missing, ",")))
 			if !opt.DryRun {
 				if err := tr.GH.AddLabels(row.Repo, issue.Number, missing); err != nil {
@@ -223,6 +246,7 @@ func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, opt Options)
 			}
 			if issue.State != "closed" {
 				out.Plan = append(out.Plan, "close it: the bug is already fixed")
+				out.Wrote = true
 				if !opt.DryRun {
 					if err := tr.GH.SetState(row.Repo, n, "closed", "completed"); err != nil {
 						return out, fmt.Errorf("close %s#%d: %w", row.Repo, n, err)
@@ -237,7 +261,7 @@ func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, opt Options)
 		private = false // unknown counts as public
 	}
 	rendered := RenderRow(row, key, private, tr.Gate)
-	out.Rendered, out.Action = &rendered, RowCreated
+	out.Rendered, out.Action, out.Wrote = &rendered, RowCreated, true
 	out.Plan = append(out.Plan, fmt.Sprintf("open an issue on %s (private=%v, gated=%v)", row.Repo, private, rendered.Gated))
 	if row.Closed {
 		out.Plan = append(out.Plan, "close it at once: the bug is already fixed")
