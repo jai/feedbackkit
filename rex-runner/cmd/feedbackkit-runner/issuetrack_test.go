@@ -1012,3 +1012,14 @@ func TestAFinishedChatsShippedFixThatNamesItsIssueStillCounts(t *testing.T) {
 		t.Fatalf("a fix that names its issue in its cycle was refused: %v", err)
 	}
 }
+
+func TestACutOffListEndingOnTheCycleStartIsNotWhole(t *testing.T) {
+	since := time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC)
+	at := func(d time.Time) []issues.CommitInfo { return []issues.CommitInfo{{Date: d.Format(time.RFC3339)}} }
+	if coversSince(at(since), since) {
+		t.Error("a list cut off at the cycle's own second may have left a commit of that second out")
+	}
+	if !coversSince(at(since.Add(-time.Second)), since) {
+		t.Error("a list reaching before the cycle covers it")
+	}
+}

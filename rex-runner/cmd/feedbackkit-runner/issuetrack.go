@@ -476,14 +476,14 @@ func releaseWatched(t *issues.Triage) bool {
 	return t != nil && t.Kind == issues.KindBug && t.Issue != 0 && t.ClosedTag == "" && !t.Finished && issueNow().Sub(t.DecidedAt) <= issueWatchDays*24*time.Hour
 }
 
-// coversSince says whether a cut-off list, newest first, still reaches back to since: its oldest commit is no later
-// than since, so nothing the issue needs was left out.
+// coversSince says whether a cut-off list, newest first, still reaches back past since: its oldest commit is strictly
+// earlier, so no commit left out (all older than the oldest kept, or as old) can fall in the issue's cycle.
 func coversSince(list []issues.CommitInfo, since time.Time) bool {
 	if len(list) == 0 {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, list[len(list)-1].Date)
-	return err == nil && !at.After(since)
+	return err == nil && at.Before(since)
 }
 
 // branchSince is when t's issue cycle began, for reading the default branch from.
