@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -68,11 +69,28 @@ type Event struct {
 }
 
 // cursorFile counts events from the queue's start, across compactions: AckedLines are acked, and the first Compacted
-// of them are no longer in the log. A line count from before a compaction still names the same events.
+// of them are no longer in the log. A line count from before a compaction still names the same events. FirstKept is
+// the ID of the first event the last compaction kept: in a log the compaction did not get to rewrite (a crash between
+// the cursor and the log), the events before it count as compacted.
 type cursorFile struct {
 	AckedLines int       `json:"acked_lines"`
 	Compacted  int       `json:"compacted,omitempty"`
+	FirstKept  string    `json:"first_kept,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// entry is one event of the log and its line as written.
+type entry struct {
+	ev  Event
+	raw []byte
+}
+
+func events(entries []entry) []Event {
+	out := make([]Event, len(entries))
+	for i, e := range entries {
+		out[i] = e.ev
+	}
+	return out
 }
 
 // keepAcked is how many acked events a compaction keeps, for Recent.
@@ -161,21 +179,20 @@ func (q *Queue) Append(ev Event) (Event, error) {
 
 // Pending returns all unacknowledged events and the next cursor line count.
 func (q *Queue) Pending() ([]Event, int, error) {
-	var events []Event
+	var pending []Event
 	var total int
 	err := q.withLock(func() error {
-		c := q.readCursorLocked()
-		all, err := q.readAllLocked()
+		c, all, err := q.readLocked()
 		if err != nil {
 			return err
 		}
 		total = c.Compacted + len(all)
 		if acked := c.AckedLines - c.Compacted; acked < len(all) {
-			events = append(events, all[max(acked, 0):]...)
+			pending = events(all[max(acked, 0):])
 		}
 		return nil
 	})
-	return events, total, err
+	return pending, total, err
 }
 
 // Recent returns up to limit most recent events in inbox.jsonl.
@@ -185,14 +202,14 @@ func (q *Queue) Recent(limit int) ([]Event, error) {
 	}
 	var out []Event
 	err := q.withLock(func() error {
-		all, err := q.readAllLocked()
+		_, all, err := q.readLocked()
 		if err != nil {
 			return err
 		}
 		if len(all) > limit {
 			all = all[len(all)-limit:]
 		}
-		out = append(out, all...)
+		out = events(all)
 		return nil
 	})
 	return out, err
@@ -202,35 +219,47 @@ func (q *Queue) Recent(limit int) ([]Event, error) {
 // last keepAcked events.
 func (q *Queue) Ack(nextLine int) error {
 	return q.withLock(func() error {
-		c := q.readCursorLocked()
+		c, all, err := q.readLocked()
+		if err != nil {
+			return err
+		}
 		if nextLine <= c.AckedLines {
 			return nil
 		}
 		c.AckedLines = nextLine
 		c.UpdatedAt = time.Now().UTC()
-		all, err := q.readAllLocked()
-		if err != nil {
-			return err
-		}
 		drop := len(all) - keepAcked
 		if c.AckedLines < c.Compacted+len(all) || drop <= 0 {
 			return writeSynced(q.cursorPath(), c)
 		}
-		// The cursor first: a crash before the log is rewritten delivers the dropped events again, never skips one.
+		// The cursor first, naming the first event kept: a crash before the log is rewritten leaves the old log, read
+		// from that event on, so nothing is delivered again or skipped.
 		c.Compacted += drop
+		c.FirstKept = all[drop].ev.ID
 		if err := writeSynced(q.cursorPath(), c); err != nil {
 			return err
 		}
 		var log []byte
-		for _, ev := range all[drop:] {
-			raw, err := json.Marshal(ev)
-			if err != nil {
-				return err
-			}
-			log = append(append(log, raw...), '\n')
+		for _, e := range all[drop:] {
+			log = append(append(log, e.raw...), '\n')
 		}
 		return writeFileSynced(q.logPath(), log)
 	})
+}
+
+// readLocked reads the cursor and the log's events from the cursor's first kept event on.
+func (q *Queue) readLocked() (cursorFile, []entry, error) {
+	c := q.readCursorLocked()
+	all, err := q.readAllLocked()
+	if err != nil || c.FirstKept == "" {
+		return c, all, err
+	}
+	for i, e := range all {
+		if e.ev.ID == c.FirstKept {
+			return c, all[i:], nil
+		}
+	}
+	return c, all, nil
 }
 
 func (q *Queue) readCursorLocked() cursorFile {
@@ -283,7 +312,7 @@ func writeFileSynced(path string, data []byte) error {
 	return dir.Sync()
 }
 
-func (q *Queue) readAllLocked() ([]Event, error) {
+func (q *Queue) readAllLocked() ([]entry, error) {
 	f, err := os.Open(q.logPath())
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -293,20 +322,20 @@ func (q *Queue) readAllLocked() ([]Event, error) {
 	}
 	defer f.Close()
 
-	var out []Event
+	var out []entry
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var ev Event
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		if err := json.Unmarshal(line, &ev); err != nil {
 			// Skip malformed lines rather than deadlocking the inbox.
 			continue
 		}
-		out = append(out, ev)
+		out = append(out, entry{ev: ev, raw: bytes.Clone(line)})
 	}
 	return out, sc.Err()
 }

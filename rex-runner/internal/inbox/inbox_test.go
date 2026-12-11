@@ -176,3 +176,65 @@ func TestATruncatedLineCostsOnlyItselfAndAFullAckCompacts(t *testing.T) {
 		t.Fatalf("pending after a stale ack = %+v (next %d), want fb-later at %d", rem, after, next+1)
 	}
 }
+
+// A compaction writes the cursor first, then the log. A crash between the two leaves the old log: the cursor names the
+// first event the compaction kept, so the events before it count as compacted and none is delivered again.
+func TestACrashBeforeTheCompactedLogIsWrittenRepeatsNothing(t *testing.T) {
+	q := New(t.TempDir())
+	for i := range 30 {
+		if _, err := q.Append(Event{ID: fmt.Sprintf("ev-%02d", i), Kind: "builder_update", Summary: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, err := os.ReadFile(q.logPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, next, _ := q.Pending()
+	if err := q.Ack(next); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(q.logPath(), old, 0o600); err != nil { // the rewrite never happened
+		t.Fatal(err)
+	}
+	if rem, after, _ := q.Pending(); len(rem) != 0 || after != next {
+		t.Fatalf("pending after the crash = %d events (next %d), want none at %d", len(rem), after, next)
+	}
+	if _, err := q.Append(Event{ID: "ev-new", Kind: "user_reply", Summary: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	if rem, _, _ := q.Pending(); len(rem) != 1 || rem[0].ID != "ev-new" {
+		t.Fatalf("pending = %+v, want only ev-new", rem)
+	}
+	if recent, _ := q.Recent(50); len(recent) != 21 || recent[0].ID != "ev-10" {
+		t.Fatalf("recent = %d events from %v, want the 21 from ev-10", len(recent), recent)
+	}
+}
+
+// A compaction keeps each kept line as it was written, with fields this version does not know.
+func TestACompactionKeepsLinesAsWritten(t *testing.T) {
+	q := New(t.TempDir())
+	line := `{"id":"ev-future","kind":"user_reply","summary":"x","created_at":"2026-12-11T00:00:00Z","from_later":true}`
+	for i := range 25 {
+		if _, err := q.Append(Event{ID: fmt.Sprintf("ev-%02d", i), Kind: "builder_update"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(q.logPath(), append(must(os.ReadFile(q.logPath())), line+"\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, next, _ := q.Pending()
+	if err := q.Ack(next); err != nil {
+		t.Fatal(err)
+	}
+	if raw := string(must(os.ReadFile(q.logPath()))); !strings.HasSuffix(raw, line+"\n") {
+		t.Fatalf("compacted log does not end in the line as written:\n%s", raw)
+	}
+}
+
+func must(raw []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
