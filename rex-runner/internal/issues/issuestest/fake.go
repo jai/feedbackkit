@@ -20,6 +20,7 @@ type GitHub struct {
 	Issues   map[string]*FakeIssue
 	Commits  map[string]issues.CommitInfo  // "repo@sha"
 	Refs     map[string][]issues.CommitRef // "repo#n"
+	Branch   map[string][]string           // repo: the default branch's commit SHAs, oldest first
 	Writes   []string
 	FailList error
 	// FailCreate fails the next Create once.
@@ -43,7 +44,7 @@ type FakeIssue struct {
 
 // NewGitHub makes an empty fake with these repos (true: private).
 func NewGitHub(repos map[string]bool) *GitHub {
-	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, nextIssue: map[string]int{}}
+	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, nextIssue: map[string]int{}}
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -68,6 +69,28 @@ func (g *GitHub) AddCommit(c issues.CommitInfo, refsIssue string) {
 	if refsIssue != "" {
 		g.Refs[refsIssue] = append(g.Refs[refsIssue], issues.CommitRef{Repo: c.Repo, SHA: c.SHA})
 	}
+}
+
+// AddBranchCommit puts a commit on the repo's default branch, with no timeline reference to any issue.
+func (g *GitHub) AddBranchCommit(c issues.CommitInfo) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.Commits[c.Repo+"@"+c.SHA] = c
+	g.Branch[c.Repo] = append(g.Branch[c.Repo], c.SHA)
+}
+
+func (g *GitHub) BranchCommits(repo string, since time.Time) ([]issues.CommitInfo, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []issues.CommitInfo
+	for i := len(g.Branch[repo]) - 1; i >= 0; i-- {
+		c := g.Commits[repo+"@"+g.Branch[repo][i]]
+		if at, err := time.Parse(time.RFC3339, c.Date); err == nil && !at.Before(since) {
+			c.Files = nil // the list gives no files
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // Issue returns an issue the fake keeps.

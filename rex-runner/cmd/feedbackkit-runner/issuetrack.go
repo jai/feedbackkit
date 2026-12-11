@@ -409,7 +409,7 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 	} else if opened.After(t.CycleStart) {
 		t.CycleStart = opened
 	}
-	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+	refs, err := issueRefs(*t)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s's references: %w", t.IssueRef(), err)
 	}
@@ -441,6 +441,36 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 		}
 	}
 	return withTest, withoutTest, nil
+}
+
+// issueRefs are the commits that may fix t's issue: those GitHub's timeline links to it, from any repo, and those on
+// the issue repo's default branch since t's cycle began whose message names it. GitHub does not always record a
+// reference: commits pushed to a repo's main can leave no `referenced` event at all, so the timeline alone misses
+// fixes. Callers still check each commit's message, date and files.
+func issueRefs(t issues.Triage) ([]issues.CommitRef, error) {
+	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+	if err != nil {
+		return nil, err
+	}
+	since := t.CycleStart
+	if since.IsZero() {
+		since = issueNow().Add(-issueWatchDays * 24 * time.Hour)
+	}
+	onBranch, err := issueGitHub.BranchCommits(t.Repo, since)
+	if err != nil {
+		return nil, fmt.Errorf("list %s's default branch: %w", t.Repo, err)
+	}
+	seen := map[string]bool{}
+	for _, r := range refs {
+		seen[r.Repo+"@"+r.SHA] = true
+	}
+	for _, c := range onBranch {
+		if !seen[c.Repo+"@"+c.SHA] && issues.References(c.Message, c.Repo, t.Repo, t.Issue) {
+			seen[c.Repo+"@"+c.SHA] = true
+			refs = append(refs, issues.CommitRef{Repo: c.Repo, SHA: c.SHA})
+		}
+	}
+	return refs, nil
 }
 
 func shortSHA(sha string) string {
@@ -532,7 +562,7 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 		if opened.After(t.CycleStart) {
 			t.CycleStart = opened
 		}
-		refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+		refs, err := issueRefs(*t)
 		if err != nil {
 			log.Printf("issues: references of %s: %v", t.IssueRef(), err)
 			continue
@@ -727,7 +757,7 @@ func issueAudit(cfg config.Config, days int) []string {
 // fixNamesIssue says whether any fix commit's test names the issue.
 func fixNamesIssue(rec state.ChatRecord) bool {
 	t := rec.Triage
-	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+	refs, err := issueRefs(*t)
 	if err != nil {
 		return true // unknown: no warning
 	}

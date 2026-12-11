@@ -36,6 +36,9 @@ type GitHub interface {
 	// Referencing lists the commits GitHub saw referencing the issue, in any repo. A timeline too long to read whole
 	// is an error, never a partial list.
 	Referencing(repo string, number int) ([]CommitRef, error)
+	// BranchCommits lists the commits on the repo's default branch since then, newest first, with their messages
+	// but not their files. A list too long to read whole is an error, never a partial list.
+	BranchCommits(repo string, since time.Time) ([]CommitInfo, error)
 	Commit(repo, sha string) (CommitInfo, error)
 }
 
@@ -352,6 +355,38 @@ func (g GH) Referencing(repo string, number int) ([]CommitRef, error) {
 		}
 	}
 	return out, nil
+}
+
+// maxBranchPages bounds BranchCommits: 3,000 commits since a cycle began is more than any repo here makes.
+const maxBranchPages = 30
+
+func (g GH) BranchCommits(repo string, since time.Time) ([]CommitInfo, error) {
+	var out []CommitInfo
+	for page := 1; page <= maxBranchPages; page++ {
+		q := url.Values{}
+		q.Set("since", since.UTC().Format(time.RFC3339))
+		q.Set("per_page", "100")
+		q.Set("page", strconv.Itoa(page))
+		var list []struct {
+			SHA    string `json:"sha"`
+			Commit struct {
+				Message   string `json:"message"`
+				Committer struct {
+					Date string `json:"date"`
+				} `json:"committer"`
+			} `json:"commit"`
+		}
+		if err := g.call(repo, "GET", "repos/"+repo+"/commits?"+q.Encode(), nil, &list); err != nil {
+			return nil, err
+		}
+		for _, c := range list {
+			out = append(out, CommitInfo{Repo: repo, SHA: c.SHA, Message: c.Commit.Message, Date: c.Commit.Committer.Date})
+		}
+		if len(list) < 100 {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("more than %d commits on %s's default branch since %s", maxBranchPages*100, repo, since.UTC().Format(time.RFC3339))
 }
 
 func (g GH) Commit(repo, sha string) (CommitInfo, error) {

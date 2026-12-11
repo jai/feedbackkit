@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -781,5 +782,56 @@ func TestAResumedIssueKeepsThePublishedFirstSeen(t *testing.T) {
 	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{FirstSeen: time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)})
 	if err != nil || !out.Triage.ReportAt.Equal(first) || !strings.Contains(gh.Issue("owner/repo", out.Triage.Issue).Body, "2026-01-02") {
 		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}
+
+func TestTheDoneGateFindsAFixOnMainThatGitHubDidNotLinkToTheIssue(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Replies are lost", "s", "Sync"), issuestest.MatchAnswer(0, 0)}}
+	withIssueTracking(t, cfg, gh, j, now)
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "replies vanish"}}}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{ForceBug: true, Closed: true})
+	if err != nil || out.Triage.Issue == 0 {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	n := out.Triage.Issue
+	gh.Issue("owner/repo", n).CreatedAt = now
+	// A later fix on main names the issue in its message, but GitHub's timeline never recorded the reference.
+	gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("a", 40), Date: now.Add(time.Hour).Format(time.RFC3339), Message: fmt.Sprintf("perf: read replies by key\n\nRefs owner/repo#%d", n), Files: []issues.File{{Name: "worker/test/replies.test.ts"}}})
+	gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("b", 40), Date: now.Add(time.Hour).Format(time.RFC3339), Message: fmt.Sprintf("docs: note\n\nRefs #%d0", n), Files: []issues.File{{Name: "test/x.test.ts"}}})
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatalf("the fix on main does not count: %v", err)
+	}
+	rec, _ := state.LoadChat(cfg.StateDir, "fb_1")
+	if got := rec.Triage.FixCommits; len(got) != 1 || got[0] != "owner/repo@aaaaaaaaaaaa" {
+		t.Fatalf("fix commits %v", got)
+	}
+}
+
+func TestAReleaseClosesAnIssueWhoseFixGitHubDidNotLink(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	sha := strings.Repeat("c", 40)
+	gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: sha, Date: "2026-03-09T00:00:00Z", Message: "fix(save): keep the form\n\nRefs owner/repo#1"})
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch {
+		case path == "repos/owner/repo/releases?per_page=100":
+			return []byte(`[{"tag_name":"v1.4.0","name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"2026-03-09T12:00:00Z"}]`), nil
+		case strings.HasPrefix(path, "repos/owner/repo/compare/"+sha+"..."):
+			return []byte(`{"status":"ahead"}`), nil
+		}
+		return []byte(`{}`), nil
+	}
+	if n, err := closeReleasedIssues(context.Background(), cfg); err != nil || n != 1 || gh.Issue("owner/repo", 1).State != "closed" {
+		t.Fatalf("n=%d err=%v %+v", n, err, gh.Issue("owner/repo", 1))
 	}
 }
