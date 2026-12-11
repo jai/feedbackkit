@@ -98,6 +98,7 @@ chat whose issue is about another. It reads a list, one JSON row a line:
 - A `primary` row with a chat is that chat's own bug and is skipped: `issue open --chat` or `issue link` covers it.
 - A row with `existing_issue` gets no new issue; that issue gets the labels it lacks.
 - A row with `"state": "released"` and no `existing_issue` is a bug already fixed and released: it gets no issue.
+  Any other `state` (lower-case, such as `open` or `on-main`) is the list's own information and changes nothing.
 - Rows with the same `group` are one bug: they share one issue, written from the group's first row.
 - Any other row gets a new issue from the same template and gate as a chat's, with `Possibly related: #N` (from
   `related`, or the chat's own issue), the row's labels, and a hidden marker holding a hash of the list and row names (never the names: they would skip the gate). A `closed`

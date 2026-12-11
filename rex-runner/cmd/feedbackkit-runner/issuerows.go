@@ -25,6 +25,12 @@ import (
 func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, number int, replace bool, opt issues.Options) (issues.Outcome, error) {
 	chatID = chatIDOf(chatID)
 	var out issues.Outcome
+	var handOff issues.Triage
+	defer func() {
+		if handOff.Issue != 0 {
+			handOffReopen(cfg, chatID, handOff)
+		}
+	}()
 	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
 		rec, err := state.LoadChat(cfg.StateDir, chatID)
 		if err != nil {
@@ -61,23 +67,23 @@ func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, num
 		}
 		if old != nil {
 			out.Triage.Overrides = append(out.Triage.Overrides, issues.Override{At: issueNow(), From: old.Issue, To: number, Why: "moved by hand"})
-		}
-		if !opt.DryRun {
-			if err := saveTriage(cfg, chatID, out.Triage); err != nil {
-				return err
+			// The old issue is given up before the move is saved: if that fails the chat stays where it was, and the
+			// same command again finishes the move.
+			dopt := opt
+			dopt.KeepOpen = sharedIssue(cfg, chatID, old.Repo, old.Issue)
+			plan, err := tr.Detach(*old, chatID, number, dopt)
+			out.Plan = append(out.Plan, plan...)
+			if err != nil {
+				return fmt.Errorf("the chat stays on %s: %w", old.IssueRef(), err)
+			}
+			if dopt.KeepOpen && !opt.DryRun && old.Action == issues.ActionReopened && old.PriorState != "" {
+				handOff = *old // the chats still on it can put it back
 			}
 		}
-		if old == nil {
+		if opt.DryRun {
 			return nil
 		}
-		dopt := opt
-		dopt.KeepOpen = sharedIssue(cfg, chatID, old.Repo, old.Issue)
-		plan, err := tr.Detach(*old, chatID, number, dopt)
-		out.Plan = append(out.Plan, plan...)
-		if err != nil {
-			return fmt.Errorf("moved to #%d, but %s was not given up: %w", number, old.IssueRef(), err)
-		}
-		return nil
+		return saveTriage(cfg, chatID, out.Triage)
 	})
 	return out, err
 }

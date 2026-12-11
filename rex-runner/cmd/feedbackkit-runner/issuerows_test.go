@@ -178,7 +178,7 @@ func TestGroupedRowsShareOneIssueAndReleasedRowsGetNone(t *testing.T) {
 		`{"row":1,"repo":"owner/repo","group":"ci-alarms","title":"CI alarms repeat","labels":["overhaul"]}`,
 		`{"row":2,"repo":"owner/repo","group":"ci-alarms","title":"another alarm"}`,
 		`{"row":3,"repo":"owner/repo","state":"released"}`,
-		`{"row":4,"repo":"owner/repo","group":"ci-alarms","title":"a third"}`,
+		`{"row":4,"repo":"owner/repo","group":"ci-alarms","title":"a third","state":"on-main"}`,
 	)
 	dry, err := openRows(context.Background(), cfg, path, "", 0, true)
 	if err != nil || dry[0].Action != issues.RowCreated || dry[1].Action != "grouped" || dry[2].Skipped == "" || dry[3].Action != "grouped" {
@@ -348,5 +348,61 @@ func TestAMovedChatGivesUpTheIssueItOpened(t *testing.T) {
 	}
 	if l := gh.Issue("owner/repo", 5).Labels; strings.Join(l, ",") != "Feedback,Bug" {
 		t.Fatalf("labels were added again in another case: %v", l)
+	}
+}
+
+func TestAMoveThatCannotGiveUpTheOldIssueKeepsTheChatAndCanBeRepeated(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	gh.Add("owner/repo", 5, "Save does nothing (older)", "open", "", "feedback", "bug")
+	gh.FailClose = errors.New("server error")
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 5, true, issues.Options{}); err == nil || triageOf(t, cfg, "fb_1").Issue != 1 {
+		t.Fatalf("%v %+v", err, triageOf(t, cfg, "fb_1"))
+	}
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 5, true, issues.Options{}); err != nil || triageOf(t, cfg, "fb_1").Issue != 5 || gh.Issue("owner/repo", 1).State != "closed" {
+		t.Fatalf("the repeat: %v %+v", err, triageOf(t, cfg, "fb_1"))
+	}
+}
+
+func TestMovingAFinishedChatKeepsItFinished(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	if err := updateTriage(cfg, "fb_1", 1, func(cur *issues.Triage) { cur.Finished = true }); err != nil {
+		t.Fatal(err)
+	}
+	gh.Add("owner/repo", 5, "Save does nothing (older)", "closed", "completed", "feedback", "bug")
+	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 5, true, issues.Options{})
+	if err != nil || !out.Triage.Finished || gh.Issue("owner/repo", 5).State != "closed" || triageReply(out.Triage) != "" {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}
+
+func TestMovingAChatOffASharedReopenHandsTheReopenOn(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	gh.Add("owner/repo", 3, "Save does nothing", "closed", "completed", "feedback", "bug")
+	gh.Add("owner/repo", 5, "Another bug", "open", "", "feedback", "bug")
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.95)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	for _, id := range []string{"fb_a", "fb_b"} {
+		if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: id, Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := triageChat(context.Background(), cfg, id, "", "", issues.Options{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := linkChatTo(context.Background(), cfg, "fb_a", "", 5, true, issues.Options{}); err != nil || gh.Issue("owner/repo", 3).State != "open" {
+		t.Fatalf("%v %+v", err, gh.Issue("owner/repo", 3))
+	}
+	if _, err := unlinkChat(context.Background(), cfg, "fb_b", 3, "not #3", issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if i := gh.Issue("owner/repo", 3); i.State != "closed" {
+		t.Fatalf("the last chat could not put #3 back: %+v", i)
 	}
 }

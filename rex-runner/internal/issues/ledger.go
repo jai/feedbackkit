@@ -26,6 +26,9 @@ func (tr Tracker) LinkTo(ctx context.Context, r Report, prev *Triage, repo strin
 		return Outcome{}, fmt.Errorf("%s#%d is a pull request, not an issue", repo, number)
 	}
 	t := Triage{Status: StatusPending, Kind: KindBug, Repo: repo, Attempts: 1, Since: tr.now(), Forced: true}
+	if prev != nil && prev.Finished {
+		opt.Closed = true // a chat that had already finished stays finished: nothing is reopened, nothing posted
+	}
 	if prev != nil {
 		t.Attempts, t.Overrides = prev.Attempts+1, prev.Overrides
 		if !prev.Since.IsZero() {
@@ -99,7 +102,8 @@ type Row struct {
 	FirstSeen     time.Time `json:"first_seen"`
 	// Group joins rows that are one bug: they share one issue, written from the group's first row.
 	Group string `json:"group"`
-	// State "released" marks a bug already fixed and released that wants no issue.
+	// State is the list's word for where the bug stands. Only "released" (fixed and released) changes anything: it
+	// wants no issue. Others, such as "open" or "on-main", are kept as the list's own information.
 	State string `json:"state"`
 }
 
@@ -113,6 +117,7 @@ var (
 	labelRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9:._-]{0,49}$`)
 	repoRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 	chatRe   = regexp.MustCompile(`^fb_[0-9a-f]{16}$`)
+	stateRe  = regexp.MustCompile(`^[a-z][a-z-]{0,30}$`)
 )
 
 // Key names the row across lists.
@@ -134,8 +139,8 @@ func (row *Row) Normalize(source string) error {
 		return fmt.Errorf("row %s: chat %q is not a chat ID", row.ID, row.Chat)
 	case row.Group != "" && !rowIDRe.MatchString(row.Group):
 		return fmt.Errorf("row %s: group %q: letters, digits and ._- only", row.ID, row.Group)
-	case row.State != "" && row.State != "released":
-		return fmt.Errorf("row %s: state %q: only \"released\" is known", row.ID, row.State)
+	case row.State != "" && !stateRe.MatchString(row.State):
+		return fmt.Errorf("row %s: state %q: lower-case letters and - only", row.ID, row.State)
 	case row.ExistingIssue < 0 || row.Related < 0:
 		return fmt.Errorf("row %s: issue numbers cannot be negative", row.ID)
 	}
@@ -149,7 +154,7 @@ func (row *Row) Normalize(source string) error {
 
 // NeedsTitle says why a row that may open an issue cannot: it has no title.
 func (row Row) NeedsTitle() error {
-	if row.ExistingIssue == 0 && row.State == "" && strings.TrimSpace(row.Title) == "" {
+	if row.ExistingIssue == 0 && row.State != "released" && strings.TrimSpace(row.Title) == "" {
 		return fmt.Errorf("row %s: a new issue needs a title", row.ID)
 	}
 	return nil
