@@ -404,33 +404,58 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 	cur := *rec.Triage
 	t := &cur
 	// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
+	reopened := false
 	if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil {
 		return nil, nil, fmt.Errorf("read when %s was last opened: %w", t.IssueRef(), err)
 	} else if opened.After(t.CycleStart) {
-		t.CycleStart = opened
+		t.CycleStart, reopened = opened, true
 	}
-	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+	refs, branchErr, err := issueRefs(*t)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s's references: %w", t.IssueRef(), err)
 	}
+	// An unreadable branch only matters when nothing else proves the fix.
+	defer func() {
+		if err == nil && len(withTest) == 0 && branchErr != nil {
+			err = fmt.Errorf("read %s's references: %w", t.IssueRef(), branchErr)
+		}
+	}()
 	seen := map[string]bool{}
 	for _, r := range refs {
 		seen[r.Repo+"@"+r.SHA] = true
 	}
+	// A chat whose issue was opened already fixed (the backfill: `issue open --closed`) shipped its fix before the
+	// issue existed, so no commit of that fix can name it. Its own shipped commits count from when the chat began,
+	// until the issue reopens: a regression needs a fix of its own. Only an issue this chat's triage opened qualifies:
+	// an existing issue it joined has a history of its own, and its fixes must name it.
+	own := map[string]bool{}
+	alreadyFixed := t.Finished && t.Action == issues.ActionOpened && !t.ReportAt.IsZero() && !reopened
 	if len(rec.Shipped) > 0 {
 		var s shipped
 		if json.Unmarshal(rec.Shipped, &s) == nil {
 			for _, c := range s.Commits {
-				if m := shippedCommitURL.FindStringSubmatch(c.URL); m != nil && !seen[m[1]+"@"+m[2]] {
-					seen[m[1]+"@"+m[2]] = true
-					refs = append(refs, issues.CommitRef{Repo: m[1], SHA: m[2]})
+				if m := shippedCommitURL.FindStringSubmatch(c.URL); m != nil {
+					own[m[1]+"@"+m[2]] = true
+					if !seen[m[1]+"@"+m[2]] {
+						seen[m[1]+"@"+m[2]] = true
+						refs = append(refs, issues.CommitRef{Repo: m[1], SHA: m[2]})
+					}
 				}
 			}
 		}
 	}
 	for _, r := range refs {
 		info, err := issueGitHub.Commit(r.Repo, r.SHA)
-		if err != nil || !issues.References(info.Message, r.Repo, t.Repo, t.Issue) || !t.InCycle(info.Date) {
+		if err != nil {
+			continue
+		}
+		names := issues.References(info.Message, r.Repo, t.Repo, t.Issue) && t.InCycle(info.Date)
+		shippedSinceBegan := false
+		if alreadyFixed && own[r.Repo+"@"+r.SHA] {
+			at, err := time.Parse(time.RFC3339, info.Date)
+			shippedSinceBegan = err == nil && !at.Before(t.ReportAt)
+		}
+		if !names && !shippedSinceBegan {
 			continue
 		}
 		ref := r.Repo + "@" + shortSHA(r.SHA)
@@ -441,6 +466,71 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 		}
 	}
 	return withTest, withoutTest, nil
+}
+
+// GitHub does not always record a reference: commits pushed to a repo's main can leave no `referenced` event on the
+// issue they name, so the timeline alone misses fixes. The default branch's own history fills the gap.
+
+// releaseWatched says whether the release sweep looks at t: a bug with an issue not yet closed at a release, not
+// finished before it was tracked, decided within the watch window.
+func releaseWatched(t *issues.Triage) bool {
+	return t != nil && t.Kind == issues.KindBug && t.Issue != 0 && t.ClosedTag == "" && !t.Finished && issueNow().Sub(t.DecidedAt) <= issueWatchDays*24*time.Hour
+}
+
+// coversSince says whether a cut-off list, newest first, still reaches back past since: its oldest commit is strictly
+// earlier, so no commit left out (all older than the oldest kept, or as old) can fall in the issue's cycle.
+func coversSince(list []issues.CommitInfo, since time.Time) bool {
+	if len(list) == 0 {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, list[len(list)-1].Date)
+	return err == nil && at.Before(since)
+}
+
+// branchSince is when t's issue cycle began, for reading the default branch from.
+// Like Triage.InCycle, it falls back to when the triage was decided.
+func branchSince(t issues.Triage) time.Time {
+	switch {
+	case !t.CycleStart.IsZero():
+		return t.CycleStart
+	case !t.DecidedAt.IsZero():
+		return t.DecidedAt
+	}
+	return issueNow().Add(-issueWatchDays * 24 * time.Hour)
+}
+
+// withBranchRefs adds to refs each commit on the issue repo's default branch, since t's cycle began, whose message
+// names t's issue. Callers still check each commit's message, date and files.
+func withBranchRefs(t issues.Triage, refs []issues.CommitRef, onBranch []issues.CommitInfo) []issues.CommitRef {
+	since := branchSince(t)
+	seen := map[string]bool{}
+	for _, r := range refs {
+		seen[r.Repo+"@"+r.SHA] = true
+	}
+	for _, c := range onBranch {
+		at, err := time.Parse(time.RFC3339, c.Date)
+		if err != nil || at.Before(since) || seen[c.Repo+"@"+c.SHA] || !issues.References(c.Message, c.Repo, t.Repo, t.Issue) {
+			continue
+		}
+		seen[c.Repo+"@"+c.SHA] = true
+		refs = append(refs, issues.CommitRef{Repo: c.Repo, SHA: c.SHA})
+	}
+	return refs
+}
+
+// issueRefs are the commits that may fix t's issue: the timeline's, and the default branch's that name it. A branch
+// that cannot be read is returned as branchErr beside what the timeline gave, so a caller can still use that.
+func issueRefs(t issues.Triage) (refs []issues.CommitRef, branchErr error, err error) {
+	refs, err = issueGitHub.Referencing(t.Repo, t.Issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	onBranch, berr := issueGitHub.BranchCommits(t.Repo, branchSince(t))
+	if berr != nil {
+		// A truncated list still proves what it holds.
+		return withBranchRefs(t, refs, onBranch), fmt.Errorf("list %s's default branch: %w", t.Repo, berr), nil
+	}
+	return withBranchRefs(t, refs, onBranch), nil, nil
 }
 
 func shortSHA(sha string) string {
@@ -516,27 +606,59 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 	contains := map[string]bool{}
 	files := map[string][]string{}
 	closed := 0
+	// Each repo's default branch is read once a sweep, from the earliest cycle any of its issues needs.
+	// Each issue's cycle is settled first: it may have been closed and reopened since its chat joined it, and fixes
+	// count from its last reopen.
+	branchFrom := map[string]time.Time{}
+	cycles := map[string]time.Time{}
+	for _, rec := range recs {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		t := rec.Triage
+		if !releaseWatched(t) {
+			continue
+		}
+		opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue)
+		if err != nil {
+			continue
+		}
+		c := *t
+		if opened.After(c.CycleStart) {
+			c.CycleStart = opened
+		}
+		cycles[rec.ChatID] = c.CycleStart
+		if from, ok := branchFrom[t.Repo]; !ok || branchSince(c).Before(from) {
+			branchFrom[t.Repo] = branchSince(c)
+		}
+	}
+	branchLog := map[string][]issues.CommitInfo{}
+	branchErr := map[string]error{} // a repo is here once read: nil when its list is whole
 	for _, rec := range recs {
 		if ctx.Err() != nil {
 			return closed, ctx.Err()
 		}
 		t := rec.Triage
-		if t == nil || t.Kind != issues.KindBug || t.Issue == 0 || t.ClosedTag != "" || t.Finished || issueNow().Sub(t.DecidedAt) > issueWatchDays*24*time.Hour {
+		cycle, ok := cycles[rec.ChatID]
+		if !releaseWatched(t) || !ok {
 			continue
 		}
-		// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
-		opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue)
-		if err != nil {
-			continue
-		}
-		if opened.After(t.CycleStart) {
-			t.CycleStart = opened
-		}
+		t.CycleStart = cycle
 		refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
 		if err != nil {
 			log.Printf("issues: references of %s: %v", t.IssueRef(), err)
 			continue
 		}
+		if _, read := branchErr[t.Repo]; !read {
+			list, err := issueGitHub.BranchCommits(t.Repo, branchFrom[t.Repo])
+			branchLog[t.Repo], branchErr[t.Repo] = list, err
+		}
+		// A close needs the whole evidence: a cut-off list serves only an issue whose cycle it still reaches.
+		if err := branchErr[t.Repo]; err != nil && !(errors.Is(err, issues.ErrBranchTruncated) && coversSince(branchLog[t.Repo], branchSince(*t))) {
+			log.Printf("issues: default branch of %s for %s: %v", t.Repo, t.IssueRef(), err)
+			continue
+		}
+		refs = withBranchRefs(*t, refs, branchLog[t.Repo])
 		var latest *ghRelease
 		waiting := false
 		for _, r := range refs {
@@ -727,8 +849,8 @@ func issueAudit(cfg config.Config, days int) []string {
 // fixNamesIssue says whether any fix commit's test names the issue.
 func fixNamesIssue(rec state.ChatRecord) bool {
 	t := rec.Triage
-	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
-	if err != nil {
+	refs, branchErr, err := issueRefs(*t)
+	if err != nil || branchErr != nil {
 		return true // unknown: no warning
 	}
 	for _, r := range refs {
