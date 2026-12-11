@@ -796,6 +796,12 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 	dryRun := fs.Bool("dry-run", false, "open/triage/unlink: write nothing; print the decision and the issue text")
 	quiet := fs.Bool("no-reply", false, "open/triage/unlink: do not post in the chat")
 	days := fs.Int("days", 7, "audit: how many days back")
+	issueNum := fs.Int("issue", 0, "link: the issue to tie the chat to")
+	repoFlag := fs.String("repo", "", "link: the issue's repo (owner/name); default the chat's")
+	noChat := fs.Bool("no-chat", false, "open: give each row of --from its issue, for bugs no chat's own issue covers")
+	from := fs.String("from", "", "open --no-chat: the list, one JSON row a line")
+	source := fs.String("source", "", "open --no-chat: the list's name in each issue's marker; default <folder>/<file>")
+	limit := fs.Int("limit", 0, "open --no-chat: write at most this many rows (0: all)")
 	_ = fs.Parse(rest)
 
 	needChat := func() error {
@@ -838,7 +844,29 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 			return err
 		}
 		return print(issues.Outcome{Triage: derefTriage(rec.Triage)})
+	case "link":
+		if err := needChat(); err != nil {
+			return err
+		}
+		if *issueNum <= 0 {
+			return errors.New("--issue is required")
+		}
+		out, err := linkChatTo(ctx, cfg, *chatID, strings.TrimSpace(*repoFlag), *issueNum, issues.Options{Closed: *closed, DryRun: *dryRun})
+		if err != nil {
+			return err
+		}
+		tell(out, triageReply(out.Triage))
+		return print(out)
 	case "triage", "open":
+		if sub == "open" && *noChat {
+			if strings.TrimSpace(*from) == "" {
+				return errors.New("--from is required with --no-chat")
+			}
+			results, err := openRows(ctx, cfg, *from, strings.TrimSpace(*source), *limit, *dryRun)
+			b, _ := json.MarshalIndent(map[string]any{"rows": results, "summary": rowSummary(results), "dry_run": *dryRun}, "", "  ")
+			fmt.Println(string(b))
+			return err
+		}
 		if err := needChat(); err != nil {
 			return err
 		}

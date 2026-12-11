@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+)
+
+// linkChatTo ties a chat to an issue a person names (`issue link`): for a chat whose bug already has an issue that
+// matching would not find, such as one without the feedback label.
+func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, number int, opt issues.Options) (issues.Outcome, error) {
+	chatID = chatIDOf(chatID)
+	var out issues.Outcome
+	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		if repo == "" {
+			repo = rec.Repo
+		}
+		if repo == "" {
+			return errors.New("the chat names no repo: pass --repo")
+		}
+		if t := rec.Triage; t != nil && t.Issue != 0 {
+			if t.Repo == repo && t.Issue == number {
+				out = issues.Outcome{Triage: *t, Plan: []string{"already linked"}}
+				return nil
+			}
+			return fmt.Errorf("chat %s is tracked as %s; unlink it first", chatID, t.IssueRef())
+		}
+		tr, err := issueTracker(cfg)
+		if err != nil {
+			return err
+		}
+		out, err = tr.LinkTo(ctx, reportOf(rec), rec.Triage, repo, number, opt)
+		if err != nil || opt.DryRun {
+			return err
+		}
+		return saveTriage(cfg, chatID, out.Triage)
+	})
+	return out, err
+}
+
+// rowLedgerFile records the issue each row got, so a rerun of a list never opens a row twice.
+const rowLedgerFile = "issue-rows.json"
+
+type rowRecord struct {
+	Repo  string    `json:"repo"`
+	Issue int       `json:"issue"`
+	URL   string    `json:"url"`
+	At    time.Time `json:"at"`
+}
+
+func loadRowLedger(cfg config.Config) (map[string]rowRecord, error) {
+	m := map[string]rowRecord{}
+	raw, err := os.ReadFile(filepath.Join(cfg.StateDir, rowLedgerFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return m, json.Unmarshal(raw, &m)
+}
+
+// rowSource names a list by its folder and file, e.g. app-overhaul/ledger.jsonl.
+func rowSource(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	return filepath.Base(filepath.Dir(abs)) + "/" + filepath.Base(abs)
+}
+
+// listRow is a row as the list gives it; Primary marks the bug a chat's own issue covers, which this path skips.
+type listRow struct {
+	issues.Row
+	Primary bool `json:"primary"`
+}
+
+func readRows(path, source string) ([]listRow, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var rows []listRow
+	seen := map[string]bool{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var r listRow
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return nil, fmt.Errorf("line %d: %w", n, err)
+		}
+		if err := r.Normalize(source); err != nil {
+			return nil, fmt.Errorf("line %d: %w", n, err)
+		}
+		if seen[r.ID] {
+			return nil, fmt.Errorf("line %d: row id %s appears twice", n, r.ID)
+		}
+		seen[r.ID] = true
+		rows = append(rows, r)
+	}
+	return rows, sc.Err()
+}
+
+// rowResult is one row's line in the command's output.
+type rowResult struct {
+	issues.RowOutcome
+	Skipped string `json:"skipped,omitempty"`
+}
+
+// openRows gives each row of a list that no chat's own issue covers its issue (`issue open --no-chat --from`). At
+// most limit rows write to GitHub (0: no limit); each new issue is read back before it is recorded. It stops at the
+// first error, with every row before it recorded.
+func openRows(ctx context.Context, cfg config.Config, path, source string, limit int, dryRun bool) ([]rowResult, error) {
+	if source == "" {
+		source = rowSource(path)
+	}
+	rows, err := readRows(path, source)
+	if err != nil {
+		return nil, err
+	}
+	tr, err := issueTracker(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var results []rowResult
+	writes := 0
+	err = state.WithChatLock(cfg.StateDir, "issue-rows", func() error {
+		ledger, err := loadRowLedger(cfg)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			key := r.Key(source)
+			if r.Primary && r.Chat != "" {
+				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo}, Skipped: "the chat's own bug: `issue open --chat " + r.Chat + "` or `issue link` covers it"})
+				continue
+			}
+			if rec, ok := ledger[key]; ok {
+				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL, Action: "recorded"}})
+				continue
+			}
+			if limit > 0 && writes >= limit {
+				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo}, Skipped: "past --limit"})
+				continue
+			}
+			if r.Related == 0 && r.Chat != "" {
+				if c, err := state.LoadChat(cfg.StateDir, r.Chat); err == nil && c.Triage != nil && c.Triage.Repo == r.Repo && c.Triage.Issue != 0 {
+					r.Related = c.Triage.Issue
+				}
+			}
+			out, err := tr.OpenRow(ctx, r.Row, source, issues.Options{DryRun: dryRun})
+			results = append(results, rowResult{RowOutcome: out})
+			if err != nil {
+				return fmt.Errorf("row %s: %w", key, err)
+			}
+			if out.Action == issues.RowCreated || out.Action == issues.RowLabelled {
+				writes++
+			}
+			if dryRun {
+				continue
+			}
+			if out.Action == issues.RowCreated {
+				if err := readBackRow(r.Row, out); err != nil {
+					return fmt.Errorf("row %s: %w", key, err)
+				}
+			}
+			ledger[key] = rowRecord{Repo: out.Repo, Issue: out.Issue, URL: out.URL, At: issueNow()}
+			if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), ledger); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return results, err
+}
+
+// readBackRow checks a new issue on GitHub: its title, its labels and its state are what was sent.
+func readBackRow(row issues.Row, out issues.RowOutcome) error {
+	got, err := issueGitHub.Get(out.Repo, out.Issue)
+	if err != nil {
+		return fmt.Errorf("read back %s#%d: %w", out.Repo, out.Issue, err)
+	}
+	if out.Rendered != nil && got.Title != out.Rendered.Title {
+		return fmt.Errorf("read back %s#%d: the title differs from what was sent", out.Repo, out.Issue)
+	}
+	for _, l := range append(append([]string(nil), issues.Labels...), row.Labels...) {
+		if !containsString(got.Labels, l) {
+			return fmt.Errorf("read back %s#%d: label %s is missing", out.Repo, out.Issue, l)
+		}
+	}
+	if want := map[bool]string{true: "closed", false: "open"}[row.Closed]; got.State != want {
+		return fmt.Errorf("read back %s#%d: it is %s, not %s", out.Repo, out.Issue, got.State, want)
+	}
+	return nil
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// rowSummary counts a run's rows per repo and action.
+func rowSummary(results []rowResult) []string {
+	counts := map[string]int{}
+	for _, r := range results {
+		what := r.Action
+		if r.Skipped != "" {
+			what = "skipped"
+		}
+		counts[r.Repo+" "+what]++
+	}
+	var lines []string
+	for k, n := range counts {
+		lines = append(lines, fmt.Sprintf("%s: %d", k, n))
+	}
+	sort.Strings(lines)
+	return lines
+}

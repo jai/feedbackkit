@@ -101,7 +101,7 @@ Commands:
   report         Record builder progress/completion (or orchestrator handback via --to main), upload visual proof media, and enqueue inbox
   reply          Post a user-facing reply/status/area/after-media back to the FeedbackKit Worker (phone/app)
   eval-record    Record a strongly-typed BuilderRunEval to the FeedbackKit Worker (POST /evals)
-  issue          Issues for bug chats: show | triage | open | skip | unlink | audit | close-released (config.json issues.enabled)
+  issue          Issues for bug chats: show | triage | open [--no-chat --from] | skip | link | unlink | audit | close-released (config.json issues.enabled)
   sync-releases  Promote on_main shipped commits to their GitHub Release tags across /board and /changelog
   drain          Deliver queued inbox events to coordinator/orchestrator Rex blocks and ack cursors
   reap           Deterministically close/prune clean, pushed runs idle past TTL

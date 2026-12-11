@@ -146,10 +146,11 @@ Each entry names the parts involved, the symbols to search for, and the tests th
 
 - Parts: runner only (`config.json` `issues.enabled`). The Worker and the SDK do not change.
 - Search for: `triageAtClaim`, `issues.Tracker`, `issues.Render`, `issues.NewGate`, `requireTriaged`, `requireFix`,
-  `closeReleasedIssues`, `runIssueAudit`, `cmdIssue`.
+  `closeReleasedIssues`, `runIssueAudit`, `cmdIssue`, `linkChatTo`, `openRows`, `issues.OpenRow`.
 - Tests:
   - `rex-runner/internal/issues/issues_test.go`
   - `rex-runner/cmd/feedbackkit-runner/issuetrack_test.go`
+  - `rex-runner/cmd/feedbackkit-runner/issuerows_test.go`
 
 ### Pushes to the sender's devices
 

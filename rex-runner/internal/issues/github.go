@@ -42,6 +42,8 @@ type Issue struct {
 	URL         string
 	State       string
 	StateReason string
+	Title       string
+	Labels      []string
 }
 
 // CommitRef names a commit.
@@ -152,6 +154,9 @@ type ghIssue struct {
 	StateReason *string   `json:"state_reason"`
 	PullRequest any       `json:"pull_request"`
 	CreatedAt   time.Time `json:"created_at"`
+	Labels      []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
 }
 
 func (i ghIssue) issue() Issue {
@@ -159,7 +164,11 @@ func (i ghIssue) issue() Issue {
 	if i.StateReason != nil {
 		reason = *i.StateReason
 	}
-	return Issue{Number: i.Number, URL: i.HTMLURL, State: i.State, StateReason: reason}
+	var labels []string
+	for _, l := range i.Labels {
+		labels = append(labels, l.Name)
+	}
+	return Issue{Number: i.Number, URL: i.HTMLURL, State: i.State, StateReason: reason, Title: i.Title, Labels: labels}
 }
 
 // maxCandidatePages bounds Candidates: 100 issues a page, per label.

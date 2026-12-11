@@ -71,12 +71,36 @@ feedbackkit-runner issue triage --chat fb_x           # retry a pending triage
 feedbackkit-runner issue open --chat fb_x [--closed] [--dry-run] [--no-reply] [--text "..."]  # it is a bug
 feedbackkit-runner issue skip --chat fb_x --reason "a question"                                # it is not
 feedbackkit-runner issue unlink --chat fb_x
+feedbackkit-runner issue link --chat fb_x --issue N [--repo owner/name] [--closed] [--dry-run] [--no-reply]
+feedbackkit-runner issue open --no-chat --from list.jsonl [--source name] [--limit N] [--dry-run]
 feedbackkit-runner issue audit [--days 7]
 feedbackkit-runner issue close-released
 ```
 
 `--closed` is for a chat that already finished: its new issue is closed at once, and a closed match is linked, not
 reopened. `--dry-run` prints the decision and the issue text and writes nothing.
+
+`issue link` ties a chat to an issue you name, with no model: for a bug that already has an issue the matching would
+not find, such as one without the `feedback` label. The issue gets the `feedback` and `bug` labels it lacks; a closed
+one is reopened as a regression unless `--closed` says the chat finished.
+
+`issue open --no-chat` is for bugs that no chat's own issue covers: one an agent found, or a second bug raised in a
+chat whose issue is about another. It reads a list, one JSON row a line:
+
+```json
+{"row": 12, "chat": "fb_0123456789abcdef", "primary": false, "repo": "owner/name", "existing_issue": 0, "related": 0,
+ "title": "...", "symptom": "...", "expected": "...", "area": "...", "labels": ["overhaul"], "closed": false,
+ "first_seen": "2026-01-02T00:00:00Z"}
+```
+
+- A `primary` row with a chat is that chat's own bug and is skipped: `issue open --chat` or `issue link` covers it.
+- A row with `existing_issue` gets no new issue; that issue gets the labels it lacks.
+- Any other row gets a new issue from the same template and gate as a chat's, with `Possibly related: #N` (from
+  `related`, or the chat's own issue), the row's labels, and a hidden marker naming the list and the row. A `closed`
+  row's issue is closed at once.
+- The run stops at the first bad row or failed write. Each new issue is read back (title, labels, state) before
+  `issue-rows.json` in the state dir records it, so a rerun skips it; an issue opened but not recorded is found by its
+  marker. `--limit N` writes at most N rows, for batches. `--dry-run` prints every row's plan and issue text.
 
 ## Build & Install
 

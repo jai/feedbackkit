@@ -1,0 +1,234 @@
+package issues
+
+import (
+	"context"
+
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// LinkTo ties a chat to an issue a person names: no model, no matching. A closed issue is reopened as a regression
+// unless the chat already finished. The issue gets the feedback and bug labels it lacks.
+func (tr Tracker) LinkTo(ctx context.Context, r Report, prev *Triage, repo string, number int, opt Options) (Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+	issue, err := tr.GH.Get(repo, number)
+	if err != nil {
+		return Outcome{}, fmt.Errorf("read %s#%d: %w", repo, number, err)
+	}
+	t := Triage{Status: StatusPending, Kind: KindBug, Repo: repo, Attempts: 1, Since: tr.now(), Forced: true}
+	if prev != nil {
+		t.Attempts, t.Overrides = prev.Attempts+1, prev.Overrides
+		if !prev.Since.IsZero() {
+			t.Since = prev.Since
+		}
+	}
+	t.Fields = &Fields{Title: issue.Title}
+	out := Outcome{}
+	if missing := missingLabels(issue.Labels, Labels); len(missing) > 0 {
+		out.Plan = append(out.Plan, fmt.Sprintf("label %s#%d %s", repo, number, strings.Join(missing, ",")))
+		if !opt.DryRun {
+			if err := tr.GH.AddLabels(repo, number, missing); err != nil {
+				return Outcome{}, fmt.Errorf("label %s#%d: %w", repo, number, err)
+			}
+		}
+	}
+	c := Candidate{Number: issue.Number, Title: issue.Title, State: issue.State, StateReason: issue.StateReason}
+	if err := tr.link(&t, &out, r, repo, c, opt); err != nil {
+		return Outcome{}, err
+	}
+	if issue.URL != "" {
+		t.URL = issue.URL
+	}
+	t.Status, t.MatchConfidence, t.MatchReason, t.DecidedAt = StatusDone, 1, "linked by hand", tr.now()
+	out.Triage = t
+	return out, nil
+}
+
+func missingLabels(have, want []string) []string {
+	var missing []string
+	for _, l := range want {
+		if !slices.Contains(have, l) {
+			missing = append(missing, l)
+		}
+	}
+	return missing
+}
+
+// Row is one bug from a list (a ledger) that no chat's own issue covers: a bug an agent found, or a second bug
+// raised in a chat whose issue is about another. Its words go through the same template and gate as a chat's.
+type Row struct {
+	// ID is the row's name in its list; with the list's source it names the issue, so a rerun never opens it twice.
+	ID  string `json:"id"`
+	Row int    `json:"row"`
+	// Chat is the chat the bug was raised in, if any. A row whose chat's own issue is this bug is not a row: link
+	// the chat instead.
+	Chat          string    `json:"chat"`
+	Repo          string    `json:"repo"`
+	ExistingIssue int       `json:"existing_issue"`
+	Related       int       `json:"related"`
+	Title         string    `json:"title"`
+	Symptom       string    `json:"symptom"`
+	Expected      string    `json:"expected"`
+	Area          string    `json:"area"`
+	Platform      string    `json:"platform"`
+	Labels        []string  `json:"labels"`
+	Closed        bool      `json:"closed"`
+	FirstSeen     time.Time `json:"first_seen"`
+}
+
+var (
+	rowIDRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	sourceRe = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,120}$`)
+	labelRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9:._-]{0,49}$`)
+	repoRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+	chatRe   = regexp.MustCompile(`^fb_[0-9a-f]{16}$`)
+)
+
+// Key names the row across lists.
+func (row Row) Key(source string) string { return source + "#" + row.ID }
+
+// Normalize fills ID from Row and checks the parts that reach an issue without passing the gate.
+func (row *Row) Normalize(source string) error {
+	if row.ID == "" && row.Row > 0 {
+		row.ID = fmt.Sprintf("row-%d", row.Row)
+	}
+	switch {
+	case !sourceRe.MatchString(source):
+		return fmt.Errorf("source %q: letters, digits and ._/- only", source)
+	case !rowIDRe.MatchString(row.ID):
+		return fmt.Errorf("row id %q: letters, digits and ._- only", row.ID)
+	case !repoRe.MatchString(row.Repo):
+		return fmt.Errorf("row %s: repo %q is not owner/name", row.ID, row.Repo)
+	case row.Chat != "" && !chatRe.MatchString(row.Chat):
+		return fmt.Errorf("row %s: chat %q is not a chat ID", row.ID, row.Chat)
+	case row.ExistingIssue < 0 || row.Related < 0:
+		return fmt.Errorf("row %s: issue numbers cannot be negative", row.ID)
+	case row.ExistingIssue == 0 && strings.TrimSpace(row.Title) == "":
+		return fmt.Errorf("row %s: a new issue needs a title", row.ID)
+	}
+	for _, l := range row.Labels {
+		if !labelRe.MatchString(l) {
+			return fmt.Errorf("row %s: label %q: lower-case letters, digits and :._- only", row.ID, l)
+		}
+	}
+	return nil
+}
+
+// RowMarker is the hidden line that ties an issue to its row.
+func RowMarker(key string) string { return fmt.Sprintf("<!-- feedbackkit-row: %s -->", key) }
+
+// RenderRow writes a row's issue from the fixed template, through the gate.
+func RenderRow(row Row, source string, private bool, g Gate) Rendered {
+	seen := "**First seen:** " + row.FirstSeen.UTC().Format("2006-01-02")
+	if row.FirstSeen.IsZero() {
+		seen = "**First seen:** unknown"
+	}
+	if row.Chat != "" {
+		seen += ", in Feedback chat " + row.Chat
+	}
+	f := Fields{Title: row.Title, Symptom: row.Symptom, Expected: row.Expected, Area: row.Area, Platform: row.Platform}
+	return render(f, private, row.Related, g, seen+".", RowMarker(row.Key(source)), "")
+}
+
+// RowOutcome is what one row did, or would do.
+type RowOutcome struct {
+	Key      string    `json:"key"`
+	Repo     string    `json:"repo"`
+	Issue    int       `json:"issue,omitempty"`
+	URL      string    `json:"url,omitempty"`
+	Action   string    `json:"action"`
+	Plan     []string  `json:"plan"`
+	Rendered *Rendered `json:"rendered,omitempty"`
+}
+
+// Row actions.
+const (
+	RowCreated  = "created"
+	RowLabelled = "labelled"
+	RowExisting = "existing"
+	RowFound    = "found"
+)
+
+// OpenRow gives a row its issue: an existing one gets the labels it lacks; otherwise an issue that already carries
+// the row's marker is reused, and only then is one opened (closed at once when the row says so). DryRun writes
+// nothing.
+func (tr Tracker) OpenRow(ctx context.Context, row Row, source string, opt Options) (RowOutcome, error) {
+	key := row.Key(source)
+	out := RowOutcome{Key: key, Repo: row.Repo}
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	labels := append(append([]string(nil), Labels...), row.Labels...)
+	if row.ExistingIssue > 0 {
+		issue, err := tr.GH.Get(row.Repo, row.ExistingIssue)
+		if err != nil {
+			return out, fmt.Errorf("read %s#%d: %w", row.Repo, row.ExistingIssue, err)
+		}
+		out.Issue, out.URL, out.Action = issue.Number, issue.URL, RowExisting
+		if missing := missingLabels(issue.Labels, labels); len(missing) > 0 {
+			out.Action = RowLabelled
+			out.Plan = append(out.Plan, fmt.Sprintf("label %s#%d %s", row.Repo, issue.Number, strings.Join(missing, ",")))
+			if !opt.DryRun {
+				if err := tr.GH.AddLabels(row.Repo, issue.Number, missing); err != nil {
+					return out, fmt.Errorf("label %s#%d: %w", row.Repo, issue.Number, err)
+				}
+			}
+		}
+		return out, nil
+	}
+	if n, err := tr.findRow(row.Repo, key); err != nil {
+		return out, err
+	} else if n > 0 {
+		out.Issue, out.URL, out.Action = n, IssueURL(row.Repo, n), RowFound
+		out.Plan = append(out.Plan, fmt.Sprintf("%s#%d already carries this row", row.Repo, n))
+		return out, nil
+	}
+	private, err := tr.GH.Private(row.Repo)
+	if err != nil {
+		private = false // unknown counts as public
+	}
+	rendered := RenderRow(row, source, private, tr.Gate)
+	out.Rendered, out.Action = &rendered, RowCreated
+	out.Plan = append(out.Plan, fmt.Sprintf("open an issue on %s (private=%v, gated=%v)", row.Repo, private, rendered.Gated))
+	if row.Closed {
+		out.Plan = append(out.Plan, "close it at once: the bug is already fixed")
+	}
+	if opt.DryRun {
+		return out, nil
+	}
+	issue, err := tr.GH.Create(row.Repo, rendered.Title, rendered.Body, labels)
+	if err != nil {
+		return out, fmt.Errorf("open issue: %w", err)
+	}
+	out.Issue, out.URL = issue.Number, issue.URL
+	if out.URL == "" {
+		out.URL = IssueURL(row.Repo, issue.Number)
+	}
+	if row.Closed {
+		if err := tr.GH.SetState(row.Repo, issue.Number, "closed", "completed"); err != nil {
+			return out, fmt.Errorf("close %s#%d: %w", row.Repo, issue.Number, err)
+		}
+	}
+	return out, nil
+}
+
+// findRow looks for an issue that already carries the row's marker: one opened by a run that stopped before it
+// could record it.
+func (tr Tracker) findRow(repo, key string) (int, error) {
+	cands, err := tr.GH.Candidates(repo, tr.now().Add(-CandidateWindow))
+	if err != nil {
+		return 0, fmt.Errorf("list issues: %w", err)
+	}
+	marker := RowMarker(key)
+	for _, c := range cands {
+		if strings.Contains(c.Body, marker) {
+			return c.Number, nil
+		}
+	}
+	return 0, nil
+}

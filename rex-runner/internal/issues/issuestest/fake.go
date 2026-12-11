@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -128,7 +129,9 @@ func (g *GitHub) Get(repo string, n int) (issues.Issue, error) {
 	if !ok {
 		return issues.Issue{}, errors.New("no such issue")
 	}
-	return i.Issue, nil
+	out := i.Issue
+	out.Title, out.Labels = i.Title, append([]string(nil), i.Labels...)
+	return out, nil
 }
 
 func (g *GitHub) SetState(repo string, n int, state, reason string) error {
@@ -155,7 +158,11 @@ func (g *GitHub) AddLabels(repo string, n int, labels []string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	i := g.Issues[key(repo, n)]
-	i.Labels = append(i.Labels, labels...)
+	for _, l := range labels {
+		if !slices.Contains(i.Labels, l) {
+			i.Labels = append(i.Labels, l)
+		}
+	}
 	g.write("label %s#%d +%s", repo, n, strings.Join(labels, ","))
 	return nil
 }

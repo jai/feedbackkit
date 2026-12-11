@@ -1,0 +1,165 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues/issuestest"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+)
+
+func writeRows(t *testing.T, lines ...string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "overhaul")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "ledger.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLinkTiesAChatToANamedIssueAndLabelsIt(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	gh.Add("owner/repo", 7, "Lock Screen tap opens the wrong page", "open", "", "standard")
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "tap broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{DryRun: true}); err != nil || len(gh.Writes) != 0 || !strings.Contains(strings.Join(out.Plan, ";"), "label owner/repo#7 feedback,bug") {
+		t.Fatalf("dry run: %+v %v %v", out.Plan, err, gh.Writes)
+	}
+	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{})
+	if err != nil || out.Triage.Issue != 7 || out.Triage.Action != issues.ActionLinked || out.Triage.Status != issues.StatusDone {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	if l := strings.Join(gh.Issue("owner/repo", 7).Labels, ","); l != "standard,feedback,bug" {
+		t.Fatalf("labels %s", l)
+	}
+	if err := requireTriaged(cfg, "fb_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{}); err != nil {
+		t.Fatalf("a second link to the same issue: %v", err)
+	}
+	gh.Add("owner/repo", 8, "Other", "open", "", "feedback", "bug")
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 8, issues.Options{}); err == nil {
+		t.Fatal("linked a tracked chat to another issue")
+	}
+	if _, err := unlinkChat(context.Background(), cfg, "fb_1", 7, "not #7", issues.Options{}); err != nil {
+		t.Fatalf("a hand-made link cannot be undone: %v", err)
+	}
+}
+
+func TestLinkingAFinishedChatToAClosedIssueLeavesItClosed(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	gh.Add("owner/repo", 7, "Save does nothing", "closed", "completed", "feedback", "bug")
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{Closed: true})
+	if err != nil || gh.Issue("owner/repo", 7).State != "closed" || !out.Triage.Finished {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}
+
+func TestRowsOpenOnceThroughTheGateAndAreReadBack(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false, "owner/private": true})
+	gh.Add("owner/private", 4, "Old one", "open", "", "standard")
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	tracked := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "owner/repo", Issue: 9, Action: issues.ActionOpened}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_00000000000000aa", Repo: "owner/repo", Triage: &tracked}); err != nil {
+		t.Fatal(err)
+	}
+	path := writeRows(t,
+		`{"row":1,"chat":"fb_00000000000000aa","primary":true,"repo":"owner/repo","title":"Chat's own bug"}`,
+		`{"row":2,"chat":"fb_00000000000000aa","repo":"owner/repo","title":"List is blank","symptom":"The list shows nothing","expected":"The list shows its items","area":"List","labels":["overhaul"]}`,
+		`{"row":3,"repo":"owner/repo","title":"Settings crash","symptom":"Mail sam@example.com crashes it","area":"Settings"}`,
+		`{"row":4,"repo":"owner/private","existing_issue":4,"labels":["overhaul"]}`,
+		`{"row":5,"repo":"owner/repo","title":"Fixed already","closed":true}`,
+	)
+	dry, err := openRows(context.Background(), cfg, path, "", 0, true)
+	if err != nil || len(gh.Writes) != 0 || len(dry) != 5 {
+		t.Fatalf("dry run: %v %v %+v", err, gh.Writes, dry)
+	}
+	if dry[0].Skipped == "" || dry[1].Rendered == nil || !strings.Contains(dry[1].Rendered.Body, "Possibly related: #9") || !strings.Contains(dry[1].Rendered.Body, "<!-- feedbackkit-row: overhaul/ledger.jsonl#row-2 -->") {
+		t.Fatalf("rows 1-2: %+v", dry[:2])
+	}
+	if !dry[2].Rendered.Gated || strings.Contains(dry[2].Rendered.Body, "example.com") || dry[2].Rendered.Title != "Bug in Settings" {
+		t.Fatalf("row 3 passed the gate: %+v", dry[2].Rendered)
+	}
+	if dry[3].Action != issues.RowLabelled {
+		t.Fatalf("row 4: %+v", dry[3])
+	}
+	got, err := openRows(context.Background(), cfg, path, "", 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[1].Action != issues.RowCreated || got[2].Action != issues.RowCreated || got[3].Skipped != "past --limit" {
+		t.Fatalf("batch 1: %+v", got)
+	}
+	if l := gh.Issue("owner/repo", got[1].Issue).Labels; strings.Join(l, ",") != "feedback,bug,overhaul" {
+		t.Fatalf("labels %v", l)
+	}
+	got, err = openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil || got[1].Action != "recorded" || got[3].Action != issues.RowLabelled || got[4].Action != issues.RowCreated {
+		t.Fatalf("batch 2: %+v %v", got, err)
+	}
+	if gh.Issue("owner/repo", got[4].Issue).State != "closed" || strings.Join(gh.Issue("owner/private", 4).Labels, ",") != "standard,feedback,bug,overhaul" {
+		t.Fatal("row 5 not closed, or row 4 not labelled")
+	}
+	creates := 0
+	for _, w := range gh.Writes {
+		if strings.HasPrefix(w, "create") {
+			creates++
+		}
+	}
+	if creates != 3 {
+		t.Fatalf("%d issues created, want 3: %v", creates, gh.Writes)
+	}
+}
+
+func TestARowWhoseIssueWasOpenedButNotRecordedIsFoundNotOpenedAgain(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t, `{"id":"b-1","repo":"owner/repo","title":"Settings crash"}`)
+	i := gh.Add("owner/repo", 3, "Settings crash", "open", "", "feedback", "bug")
+	i.Body = "text\n\n" + issues.RowMarker("overhaul/ledger.jsonl#b-1")
+	got, err := openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil || got[0].Action != issues.RowFound || got[0].Issue != 3 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestABadRowStopsTheListBeforeAnythingIsWritten(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	for _, bad := range []string{
+		`{"row":1,"repo":"owner/repo","title":"x","labels":["Private Name"]}`,
+		`{"row":1,"repo":"not a repo","title":"x"}`,
+		`{"row":1,"repo":"owner/repo"}`,
+		`{"repo":"owner/repo","title":"no id"}`,
+	} {
+		path := writeRows(t, `{"row":9,"repo":"owner/repo","title":"fine"}`, bad)
+		if _, err := openRows(context.Background(), cfg, path, "", 0, false); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if len(gh.Writes) != 0 {
+		t.Fatalf("wrote %v", gh.Writes)
+	}
+}
