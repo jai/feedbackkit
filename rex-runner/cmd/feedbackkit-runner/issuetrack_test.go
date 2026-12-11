@@ -943,3 +943,45 @@ func TestATruncatedBranchHoldsTheCloseBackButStillPassesTheGate(t *testing.T) {
 		t.Fatalf("closed on a truncated history: n=%d err=%v", n, err)
 	}
 }
+
+func TestAnExpiredChatDoesNotHoldBackTheReleaseCloseOfItsRepo(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	gh.Add("owner/repo", 7, "Old bug", "open", "", "bug")
+	gh.Add("owner/repo", 8, "Older bug", "open", "", "bug")
+	watched := func(id string, issue int, age time.Duration) {
+		tr := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "owner/repo", Issue: issue, Action: issues.ActionLinked, DecidedAt: now.Add(-age), CycleStart: now.Add(-age)}
+		if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: id, Repo: "owner/repo", Triage: &tr}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watched("fb_expired", 8, 200*24*time.Hour) // past the watch window: the sweep skips it
+	watched("fb_old", 7, 80*24*time.Hour)      // in the window, but older than the cut-off list reaches
+	sha := strings.Repeat("c", 40)
+	gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("0", 40), Date: now.Add(-60 * time.Hour).Format(time.RFC3339), Message: "chore: older"})
+	gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: sha, Date: "2026-03-09T00:00:00Z", Message: "fix(save): keep the form\n\nRefs #1"})
+	gh.BranchErr = fmt.Errorf("list: %w", issues.ErrBranchTruncated)
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch {
+		case path == "repos/owner/repo/releases?per_page=100":
+			return []byte(`[{"tag_name":"v1.4.0","name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"2026-03-09T12:00:00Z"}]`), nil
+		case strings.HasPrefix(path, "repos/owner/repo/compare/"+sha+"..."):
+			return []byte(`{"status":"ahead"}`), nil
+		}
+		return []byte(`{}`), nil
+	}
+	if n, err := closeReleasedIssues(context.Background(), cfg); err != nil || n != 1 || gh.Issue("owner/repo", 1).State != "closed" {
+		t.Fatalf("the cut-off list reaches the live issue's cycle: n=%d err=%v %+v", n, err, gh.Issue("owner/repo", 1))
+	}
+	if want := now.Add(-80 * 24 * time.Hour); !gh.BranchSince.Equal(want) || gh.BranchCalls != 1 {
+		t.Fatalf("read the branch %d times from %s, want once from %s: the expired chat widened it", gh.BranchCalls, gh.BranchSince, want)
+	}
+	if gh.Issue("owner/repo", 7).State != "open" {
+		t.Fatal("an issue the cut-off list does not reach was closed")
+	}
+}

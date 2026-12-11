@@ -24,6 +24,7 @@ type GitHub struct {
 	// BranchErr fails BranchCommits; BranchCalls counts its calls.
 	BranchErr   error
 	BranchCalls int
+	BranchSince time.Time // the since of the last call
 	Writes      []string
 	FailList    error
 	// FailCreate fails the next Create once.
@@ -86,6 +87,7 @@ func (g *GitHub) BranchCommits(repo string, since time.Time) ([]issues.CommitInf
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.BranchCalls++
+	g.BranchSince = since
 	if g.BranchErr != nil && !errors.Is(g.BranchErr, issues.ErrBranchTruncated) {
 		return nil, g.BranchErr
 	}

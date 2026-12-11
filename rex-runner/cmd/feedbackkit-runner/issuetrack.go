@@ -466,12 +466,32 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 // GitHub does not always record a reference: commits pushed to a repo's main can leave no `referenced` event on the
 // issue they name, so the timeline alone misses fixes. The default branch's own history fills the gap.
 
-// branchSince is when t's issue cycle began, for reading the default branch from.
-func branchSince(t issues.Triage) time.Time {
-	if t.CycleStart.IsZero() {
-		return issueNow().Add(-issueWatchDays * 24 * time.Hour)
+// releaseWatched says whether the release sweep looks at t: a bug with an issue not yet closed at a release, not
+// finished before it was tracked, decided within the watch window.
+func releaseWatched(t *issues.Triage) bool {
+	return t != nil && t.Kind == issues.KindBug && t.Issue != 0 && t.ClosedTag == "" && !t.Finished && issueNow().Sub(t.DecidedAt) <= issueWatchDays*24*time.Hour
+}
+
+// coversSince says whether a cut-off list, newest first, still reaches back to since: its oldest commit is no later
+// than since, so nothing the issue needs was left out.
+func coversSince(list []issues.CommitInfo, since time.Time) bool {
+	if len(list) == 0 {
+		return false
 	}
-	return t.CycleStart
+	at, err := time.Parse(time.RFC3339, list[len(list)-1].Date)
+	return err == nil && !at.After(since)
+}
+
+// branchSince is when t's issue cycle began, for reading the default branch from.
+// Like Triage.InCycle, it falls back to when the triage was decided.
+func branchSince(t issues.Triage) time.Time {
+	switch {
+	case !t.CycleStart.IsZero():
+		return t.CycleStart
+	case !t.DecidedAt.IsZero():
+		return t.DecidedAt
+	}
+	return issueNow().Add(-issueWatchDays * 24 * time.Hour)
 }
 
 // withBranchRefs adds to refs each commit on the issue repo's default branch, since t's cycle began, whose message
@@ -584,20 +604,20 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 	// Each repo's default branch is read once a sweep, from the earliest cycle any of its issues needs.
 	branchFrom := map[string]time.Time{}
 	for _, rec := range recs {
-		if t := rec.Triage; t != nil && t.Kind == issues.KindBug && t.Issue != 0 && t.ClosedTag == "" && !t.Finished {
+		if t := rec.Triage; releaseWatched(t) {
 			if from, ok := branchFrom[t.Repo]; !ok || branchSince(*t).Before(from) {
 				branchFrom[t.Repo] = branchSince(*t)
 			}
 		}
 	}
 	branchLog := map[string][]issues.CommitInfo{}
-	branchErr := map[string]error{}
+	branchErr := map[string]error{} // a repo is here once read: nil when its list is whole
 	for _, rec := range recs {
 		if ctx.Err() != nil {
 			return closed, ctx.Err()
 		}
 		t := rec.Triage
-		if t == nil || t.Kind != issues.KindBug || t.Issue == 0 || t.ClosedTag != "" || t.Finished || issueNow().Sub(t.DecidedAt) > issueWatchDays*24*time.Hour {
+		if !releaseWatched(t) {
 			continue
 		}
 		// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
@@ -613,16 +633,13 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 			log.Printf("issues: references of %s: %v", t.IssueRef(), err)
 			continue
 		}
-		if _, read := branchLog[t.Repo]; !read && branchErr[t.Repo] == nil {
+		if _, read := branchErr[t.Repo]; !read {
 			list, err := issueGitHub.BranchCommits(t.Repo, branchFrom[t.Repo])
-			if err != nil {
-				branchErr[t.Repo] = err
-			} else {
-				branchLog[t.Repo] = list
-			}
+			branchLog[t.Repo], branchErr[t.Repo] = list, err
 		}
-		if err := branchErr[t.Repo]; err != nil {
-			log.Printf("issues: default branch of %s: %v", t.Repo, err) // a close needs the whole evidence
+		// A close needs the whole evidence: a cut-off list serves only an issue whose cycle it still reaches.
+		if err := branchErr[t.Repo]; err != nil && !(errors.Is(err, issues.ErrBranchTruncated) && coversSince(branchLog[t.Repo], branchSince(*t))) {
+			log.Printf("issues: default branch of %s for %s: %v", t.Repo, t.IssueRef(), err)
 			continue
 		}
 		refs = withBranchRefs(*t, refs, branchLog[t.Repo])
