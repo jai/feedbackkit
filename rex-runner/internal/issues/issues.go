@@ -95,11 +95,14 @@ type Triage struct {
 	// once, and no release closes or audits it.
 	Finished bool `json:"finished,omitempty"`
 	// Forced says someone marked the chat a bug by hand (`issue open`); a retry keeps it.
-	Forced    bool      `json:"forced,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	Attempts  int       `json:"attempts,omitempty"`
-	Since     time.Time `json:"since,omitzero"`
-	DecidedAt time.Time `json:"decided_at,omitzero"`
+	Forced bool `json:"forced,omitempty"`
+	// ReportText is the text given by hand (`issue open --text`) for a chat with no words; a retry reads it. It stays
+	// in the private chat record.
+	ReportText string    `json:"report_text,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Attempts   int       `json:"attempts,omitempty"`
+	Since      time.Time `json:"since,omitzero"`
+	DecidedAt  time.Time `json:"decided_at,omitzero"`
 	// CycleStart is when the issue's current open spell began: opened or reopened by this triage, or, for an open
 	// issue the chat joined, when that issue was opened. Fix commits count from here.
 	CycleStart time.Time  `json:"cycle_start,omitzero"`

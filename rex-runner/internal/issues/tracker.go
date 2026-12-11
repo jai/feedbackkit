@@ -27,6 +27,8 @@ type Options struct {
 	Closed bool
 	// DryRun writes nothing to GitHub. Plan says what would happen.
 	DryRun bool
+	// KeepOpen, on an unlink, leaves the issue open: another chat still tracks it.
+	KeepOpen bool
 }
 
 // Outcome is one triage: the decision to keep, the issue text when one was (or would be) opened, and the steps.
@@ -103,6 +105,9 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 	if repo == "" {
 		return fail(errors.New("the chat names no repo"))
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	private, err := tr.GH.Private(repo)
 	if err != nil {
 		private = false // unknown counts as public
@@ -123,6 +128,9 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 	}
 	m, err := FindMatch(ctx, tr.Judge, fields, cands)
 	if err != nil {
+		return fail(err)
+	}
+	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
 	t.MatchConfidence, t.MatchReason = m.Confidence, m.Reason
@@ -242,7 +250,7 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	out := Outcome{}
 	out.Plan = append(out.Plan, fmt.Sprintf("unlink %s#%d", repo, from))
 	if !opt.DryRun {
-		if t.Action == ActionReopened && t.PriorState == "closed" {
+		if t.Action == ActionReopened && t.PriorState == "closed" && !opt.KeepOpen {
 			reason := t.PriorReason
 			if reason != "completed" && reason != "not_planned" {
 				reason = "completed"

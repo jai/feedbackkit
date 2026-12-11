@@ -2,6 +2,7 @@ package issues
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -64,6 +65,9 @@ type File struct {
 	Patch string
 }
 
+// GHCallTimeout bounds one `gh api` call, its token included.
+const GHCallTimeout = 20 * time.Second
+
 // GH is GitHub through `gh api`. Do runs one call; GHDo is the real one.
 type GH struct {
 	Do func(repo, method, path string, body []byte) ([]byte, error)
@@ -71,6 +75,9 @@ type GH struct {
 
 // GHDo runs `gh api` as the jai-agents GitHub App for repo (`jai-agents-token`), else as gh's own sign-in.
 func GHDo(repo, method, path string, body []byte) ([]byte, error) {
+	// Each call is bounded, so a stalled gh or token helper never holds the runner's claim loop.
+	ctx, cancel := context.WithTimeout(context.Background(), GHCallTimeout)
+	defer cancel()
 	gh := "/opt/homebrew/bin/gh"
 	if _, err := os.Stat(gh); err != nil {
 		gh = "gh"
@@ -79,9 +86,9 @@ func GHDo(repo, method, path string, body []byte) ([]byte, error) {
 	if body != nil {
 		args = append(args, "--input", "-")
 	}
-	cmd := exec.Command(gh, args...)
+	cmd := exec.CommandContext(ctx, gh, args...)
 	cmd.Env = os.Environ()
-	if tok, err := exec.Command("jai-agents-token", repo).Output(); err == nil && len(bytes.TrimSpace(tok)) > 0 {
+	if tok, err := exec.CommandContext(ctx, "jai-agents-token", repo).Output(); err == nil && len(bytes.TrimSpace(tok)) > 0 {
 		cmd.Env = append(cmd.Env, "GH_TOKEN="+strings.TrimSpace(string(tok)))
 	}
 	if body != nil {

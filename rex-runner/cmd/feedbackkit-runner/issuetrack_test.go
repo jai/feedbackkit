@@ -523,3 +523,56 @@ func TestAnUnlinkWhoseNewIssueFailsIsKeptPendingAndNeverRejoins(t *testing.T) {
 		t.Fatalf("the retry: %+v %v", out.Triage, err)
 	}
 }
+
+func TestUndoingOneChatsMatchLeavesAnIssueAnotherChatTracksOpen(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 3, "Save does nothing", "closed", "completed", "bug")
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.95)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	for _, id := range []string{"fb_a", "fb_b"} {
+		if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: id, Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := triageChat(context.Background(), cfg, id, "", "", issues.Options{}); err != nil || out.Triage.Issue != 3 {
+			t.Fatalf("%s: %+v %v", id, out.Triage, err)
+		}
+	}
+	if _, err := unlinkChat(context.Background(), cfg, "fb_a", 3, "not #3", issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if i := gh.Issue("owner/repo", 3); i.State != "open" || !strings.Contains(strings.Join(i.Labels, ","), "regression") {
+		t.Fatalf("the other chat's issue was closed: %+v", i)
+	}
+}
+
+func TestTheDoneGateCountsFixesFromTheIssuesLastReopen(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-10*24*time.Hour))
+	gh.Issue("owner/repo", 1).OpenedAt = now.Add(-time.Hour)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("5", 40), Date: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339), Message: "fix: save\n\nRefs #1", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "owner/repo#1")
+	if err := requireFix(cfg, "fb_1", ""); err == nil {
+		t.Fatal("a fix from before the reopen passed")
+	}
+}
+
+func TestTextGivenByHandSurvivesARetry(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{{When: "You sort", Err: errors.New("model unavailable")}}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Attachments: "shot.png"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := triageChat(context.Background(), cfg, "fb_1", "", "The list is blank", issues.Options{ForceBug: true}); out.Triage.Status != issues.StatusPending || out.Triage.ReportText == "" {
+		t.Fatalf("%+v", out.Triage)
+	}
+	j.Answers = []issuestest.Answer{issuestest.Bug("List is blank", "s", "List"), issuestest.MatchAnswer(0, 0)}
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{})
+	if err != nil || out.Triage.Status != issues.StatusDone || out.Triage.Issue == 0 || !strings.Contains(j.Prompts[len(j.Prompts)-2], "The list is blank") {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}

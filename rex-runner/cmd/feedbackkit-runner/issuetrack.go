@@ -101,6 +101,9 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 		}
 		r := reportOf(rec)
 		r.Build = build
+		if strings.TrimSpace(text) == "" && rec.Triage != nil {
+			text = rec.Triage.ReportText // given by hand on an earlier try
+		}
 		if strings.TrimSpace(text) != "" {
 			r.Text = text
 		}
@@ -121,6 +124,9 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 			tctx, cancel := context.WithTimeout(ctx, triageTimeout)
 			out = tr.Triage(tctx, r, rec.Repo, rec.Triage, opt)
 			cancel()
+		}
+		if strings.TrimSpace(text) != "" {
+			out.Triage.ReportText = text
 		}
 		if opt.DryRun {
 			return nil
@@ -249,6 +255,7 @@ func unlinkChat(ctx context.Context, cfg config.Config, chatID string, number in
 		if err != nil {
 			return err
 		}
+		opt.KeepOpen = sharedIssue(cfg, chatID, t.Repo, t.Issue)
 		out, err = tr.Unlink(ctx, reportOf(rec), *t, why, opt)
 		if opt.DryRun {
 			return err
@@ -262,6 +269,20 @@ func unlinkChat(ctx context.Context, cfg config.Config, chatID string, number in
 		return err
 	})
 	return out, err
+}
+
+// sharedIssue says whether another chat still tracks repo#number, so an unlink must leave it open.
+func sharedIssue(cfg config.Config, chatID, repo string, number int) bool {
+	recs, err := state.ListChats(cfg.StateDir)
+	if err != nil {
+		return true // unknown: keep it open
+	}
+	for _, rec := range recs {
+		if rec.ChatID != chatID && rec.Triage != nil && rec.Triage.Repo == repo && rec.Triage.Issue == number {
+			return true
+		}
+	}
+	return false
 }
 
 // unlinkAtReply handles the sender's "not #N"; it returns the coordinator's line.
@@ -308,7 +329,14 @@ var shippedCommitURL = regexp.MustCompile(`github\.com/([\w.-]+/[\w.-]+)/commit/
 
 // fixCommits are the commits that reference the chat's issue and touch a test, and those that only reference it.
 func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error) {
-	t := rec.Triage
+	cur := *rec.Triage
+	t := &cur
+	// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
+	if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil {
+		return nil, nil, fmt.Errorf("read when %s was last opened: %w", t.IssueRef(), err)
+	} else if opened.After(t.CycleStart) {
+		t.CycleStart = opened
+	}
 	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s's references: %w", t.IssueRef(), err)
