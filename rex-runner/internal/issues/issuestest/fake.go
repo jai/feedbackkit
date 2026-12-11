@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +106,18 @@ func (g *GitHub) Candidates(repo string, since time.Time) ([]issues.Candidate, e
 	return out, nil
 }
 
+func (g *GitHub) CreatedSince(repo string, since time.Time) ([]issues.Candidate, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []issues.Candidate
+	for k, i := range g.Issues {
+		if strings.HasPrefix(k, repo+"#") && !i.PullRequest && !i.CreatedAt.Before(since) {
+			out = append(out, issues.Candidate{Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, StateReason: i.StateReason, CreatedAt: i.CreatedAt})
+		}
+	}
+	return out, nil
+}
+
 func (g *GitHub) Create(repo, title, body string, labels []string) (issues.Issue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -115,7 +128,7 @@ func (g *GitHub) Create(repo, title, body string, labels []string) (issues.Issue
 	}
 	g.nextIssue[repo]++
 	n := g.nextIssue[repo]
-	i := &FakeIssue{Issue: issues.Issue{Number: n, URL: issues.IssueURL(repo, n), State: "open"}, Title: title, Body: body, Labels: append([]string(nil), labels...)}
+	i := &FakeIssue{Issue: issues.Issue{Number: n, URL: issues.IssueURL(repo, n), State: "open"}, Title: title, Body: body, Labels: append([]string(nil), labels...), CreatedAt: time.Now().UTC()}
 	g.Issues[key(repo, n)] = i
 	g.write("create %s#%d", repo, n)
 	return i.Issue, nil
@@ -128,7 +141,9 @@ func (g *GitHub) Get(repo string, n int) (issues.Issue, error) {
 	if !ok {
 		return issues.Issue{}, errors.New("no such issue")
 	}
-	return i.Issue, nil
+	out := i.Issue
+	out.Title, out.Labels = i.Title, append([]string(nil), i.Labels...)
+	return out, nil
 }
 
 func (g *GitHub) SetState(repo string, n int, state, reason string) error {
@@ -155,7 +170,11 @@ func (g *GitHub) AddLabels(repo string, n int, labels []string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	i := g.Issues[key(repo, n)]
-	i.Labels = append(i.Labels, labels...)
+	for _, l := range labels {
+		if !slices.Contains(i.Labels, l) {
+			i.Labels = append(i.Labels, l)
+		}
+	}
 	g.write("label %s#%d +%s", repo, n, strings.Join(labels, ","))
 	return nil
 }

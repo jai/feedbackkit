@@ -288,6 +288,40 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	return out, nil
 }
 
+// Detach gives up the chat's issue when a person moves the chat to issue to: an issue the chat opened is closed as
+// not planned, one it reopened goes back to how it was, unless another chat still tracks it (KeepOpen).
+func (tr Tracker) Detach(t Triage, chat string, to int, opt Options) ([]string, error) {
+	repo, from := t.Repo, t.Issue
+	plan := []string{fmt.Sprintf("move %s from %s#%d to #%d", chat, repo, from, to)}
+	switch {
+	case opt.KeepOpen:
+		plan = append(plan, fmt.Sprintf("leave %s#%d open: another chat tracks it", repo, from))
+	case t.Action == ActionOpened:
+		plan = append(plan, fmt.Sprintf("close %s#%d as not planned: a duplicate of #%d", repo, from, to))
+		if !opt.DryRun {
+			if err := tr.GH.SetState(repo, from, "closed", "not_planned"); err != nil {
+				return plan, fmt.Errorf("close %s#%d: %w", repo, from, err)
+			}
+		}
+	case t.Action == ActionReopened && t.PriorState == "closed":
+		reason := t.PriorReason
+		if reason != "completed" && reason != "not_planned" {
+			reason = "completed"
+		}
+		plan = append(plan, fmt.Sprintf("close %s#%d again, as it was", repo, from))
+		if !opt.DryRun {
+			if err := tr.GH.SetState(repo, from, "closed", reason); err != nil {
+				return plan, fmt.Errorf("close %s#%d again: %w", repo, from, err)
+			}
+			_ = tr.GH.RemoveLabel(repo, from, RegressionLabel)
+		}
+	}
+	if !opt.DryRun {
+		_ = tr.GH.Comment(repo, from, fmt.Sprintf("Feedback chat %s moved to #%d.", chat, to))
+	}
+	return plan, nil
+}
+
 func unlinkedFrom(overrides []Override, number int) bool {
 	for _, o := range overrides {
 		if o.From == number {

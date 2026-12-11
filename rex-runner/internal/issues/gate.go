@@ -77,14 +77,22 @@ type Rendered struct {
 // issue the minimal one: its area (when that passes) and the opaque chat ID. On a private repo, the sender's first
 // message is added word for word. No repo gets screenshots or the sender's name.
 func Render(r Report, f Fields, private bool, related int, g Gate) Rendered {
+	seen := fmt.Sprintf("**First seen:** %s, in Feedback chat %s.", r.At.UTC().Format("2006-01-02"), r.Chat)
+	return render(f, private, related, g, seen, ChatMarker(r.Chat), r.Text)
+}
+
+// ChatMarker is the hidden line that ties an issue to its chat.
+func ChatMarker(chat string) string { return fmt.Sprintf("<!-- feedbackkit-chat: %s -->", chat) }
+
+// render is the fixed template. seen and marker are made by the runner, never from the report's words; text, the
+// report as sent, goes only into a private repo's issue.
+func render(f Fields, private bool, related int, g Gate, seen, marker, text string) Rendered {
 	out := Rendered{}
 	if !private {
 		for _, field := range []string{f.Title, f.Symptom, f.Expected, f.Area, f.Platform, f.Build} {
 			out.Why = append(out.Why, g.Check(field)...)
 		}
 	}
-	seen := fmt.Sprintf("**First seen:** %s, in Feedback chat %s.", r.At.UTC().Format("2006-01-02"), r.Chat)
-	marker := fmt.Sprintf("<!-- feedbackkit-chat: %s -->", r.Chat)
 	if len(out.Why) > 0 {
 		area := "the app"
 		if f.Area != "" && len(g.Check(f.Area)) == 0 {
@@ -117,8 +125,8 @@ func Render(r Report, f Fields, private bool, related int, g Gate) Rendered {
 	if related > 0 {
 		b = append(b, fmt.Sprintf("Possibly related: #%d", related))
 	}
-	if private && strings.TrimSpace(r.Text) != "" {
-		b = append(b, "**The report, as sent:**\n\n"+quote(clip(r.Text, 4000)))
+	if private && strings.TrimSpace(text) != "" {
+		b = append(b, "**The report, as sent:**\n\n"+quote(clip(text, 4000)))
 	}
 	b = append(b, marker)
 	out.Title = f.Title
