@@ -42,7 +42,7 @@ final class DemoState {
             } else {
                 .loaded
             }
-            let worker = DemoDelayedFirstLoadWorker(mode: mode)
+            let worker = DemoDelayedFirstLoadWorker(mode: mode, holdsFirstRead: args.contains("-DemoHoldFirstLoad"))
             delayedFirstLoadModel = FeedbackRequestsModel(client: FeedbackClient(connection: worker), keep: nil)
         } else if args.contains("-DemoScrollStability") {
             let worker = DemoScrollStabilityWorker()

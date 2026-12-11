@@ -6,13 +6,19 @@ import XCTest
 @MainActor
 final class FeedbackFirstLoadUITests: XCTestCase {
     func testColdFirstVisitShowsLoadingThenPopulatesImmediatelyWithoutLeavingScreen() {
-        let app = launch(extraArgs: ["-DemoDelayedFirstLoad"])
+        let release = "com.jaigovindani.feedbackkit.demo.release-first-load.\(UUID().uuidString)"
+        let app = launch(
+            extraArgs: ["-DemoDelayedFirstLoad", "-DemoHoldFirstLoad"],
+            environment: ["FEEDBACKDEMO_FIRST_LOAD_RELEASE": release]
+        )
 
         enterFeedbackTab(in: app)
 
         let loading = app.descendants(matching: .any)["feedback-list-loading"].firstMatch
-        XCTAssertTrue(loading.waitForExistence(timeout: 3), "cold first visit must show a loading state while fetching")
+        XCTAssertTrue(loading.waitForExistence(timeout: 10), "cold first visit must show a loading state while fetching")
         screenshot("ios-first-load-loading")
+        // The demo holds the fetch until now, so the loading state cannot end before the test has seen it.
+        releaseFirstLoad(release)
 
         let firstRow = row("Confirm reminder digest schedule", in: app)
         XCTAssertTrue(firstRow.waitForExistence(timeout: 8), "rows must appear immediately when the first fetch completes")
@@ -67,9 +73,21 @@ final class FeedbackFirstLoadUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["feedback-list-error"].firstMatch.exists)
     }
 
-    private func launch(extraArgs: [String]) -> XCUIApplication {
+    /// Lets the demo's held first fetch finish (`-DemoHoldFirstLoad`, see `DemoFirstLoadGate`).
+    private func releaseFirstLoad(_ name: String) {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(name as CFString),
+            nil,
+            nil,
+            true
+        )
+    }
+
+    private func launch(extraArgs: [String], environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"] + extraArgs
+        app.launchEnvironment.merge(environment) { _, new in new }
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["demo-home-screen"].firstMatch.waitForExistence(timeout: 10))
         return app
