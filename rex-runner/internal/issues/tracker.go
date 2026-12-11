@@ -111,6 +111,16 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 	if err != nil {
 		return fail(fmt.Errorf("list issues: %w", err))
 	}
+	// An issue the chat was unlinked from is never offered again.
+	if prev != nil && len(prev.Overrides) > 0 {
+		kept := cands[:0]
+		for _, c := range cands {
+			if !unlinkedFrom(prev.Overrides, c.Number) {
+				kept = append(kept, c)
+			}
+		}
+		cands = kept
+	}
 	m, err := FindMatch(ctx, tr.Judge, fields, cands)
 	if err != nil {
 		return fail(err)
@@ -255,11 +265,24 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	next.MatchConfidence, next.MatchReason, next.DecidedAt, next.CycleStart = 0, "", tr.now(), time.Time{}
 	next.Overrides = append(next.Overrides, Override{At: tr.now(), From: from, Why: why})
 	if err := tr.open(&next, &out, r, repo, *t.Fields, private, opt); err != nil {
-		return Outcome{}, err
+		// #from is already put back: keep the chat pending, a bug, never to join #from again, so a retry opens its issue.
+		next.Status, next.Error, next.Forced, next.Action, next.Issue, next.URL = StatusPending, clip(err.Error(), 300), true, "", 0, ""
+		next.Attempts = 1
+		out.Triage = next
+		return out, err
 	}
 	next.Overrides[len(next.Overrides)-1].To = next.Issue
 	out.Triage = next
 	return out, nil
+}
+
+func unlinkedFrom(overrides []Override, number int) bool {
+	for _, o := range overrides {
+		if o.From == number {
+			return true
+		}
+	}
+	return false
 }
 
 // IssueURL is an issue's page.

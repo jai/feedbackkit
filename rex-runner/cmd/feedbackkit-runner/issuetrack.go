@@ -250,10 +250,16 @@ func unlinkChat(ctx context.Context, cfg config.Config, chatID string, number in
 			return err
 		}
 		out, err = tr.Unlink(ctx, reportOf(rec), *t, why, opt)
-		if err != nil || opt.DryRun {
+		if opt.DryRun {
 			return err
 		}
-		return saveTriage(cfg, chatID, out.Triage)
+		if out.Triage.Status != "" {
+			// Saved also when the new issue failed: the old one is already put back, and the retry opens the new one.
+			if saveErr := saveTriage(cfg, chatID, out.Triage); saveErr != nil && err == nil {
+				err = saveErr
+			}
+		}
+		return err
 	})
 	return out, err
 }
@@ -418,6 +424,14 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 		if t == nil || t.Kind != issues.KindBug || t.Issue == 0 || t.ClosedTag != "" || t.Finished || issueNow().Sub(t.DecidedAt) > issueWatchDays*24*time.Hour {
 			continue
 		}
+		// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
+		opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue)
+		if err != nil {
+			continue
+		}
+		if opened.After(t.CycleStart) {
+			t.CycleStart = opened
+		}
 		refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
 		if err != nil {
 			log.Printf("issues: references of %s: %v", t.IssueRef(), err)
@@ -546,6 +560,16 @@ func retryPendingTriage(ctx context.Context, cfg config.Config, wc *worker.Clien
 		if out.Triage.Status == issues.StatusDone {
 			if err := postChatNote(ctx, cfg, wc, rec.ChatID, triageReply(out.Triage)); err != nil {
 				log.Printf("issues: tell %s of its issue: %v", rec.ChatID, err)
+			}
+			// The coordinator was told this chat waits: tell it the wait is over.
+			if _, _, err := appendRoutedEvent(cfg, inbox.Event{
+				Kind:    "triage_done",
+				ChatID:  rec.ChatID,
+				App:     rec.App,
+				Repo:    rec.Repo,
+				Summary: "Triage of " + rec.ChatID + " is decided on retry; delegate and spawn may go on" + triageNote(rec.ChatID, out.Triage),
+			}); err != nil {
+				log.Printf("issues: tell the coordinator %s is triaged: %v", rec.ChatID, err)
 			}
 		}
 	}

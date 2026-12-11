@@ -21,6 +21,8 @@ type GitHub struct {
 	Refs     map[string][]issues.CommitRef // "repo#n"
 	Writes   []string
 	FailList error
+	// FailCreate fails the next Create once.
+	FailCreate error
 	// FailClose fails the next SetState to "closed" once.
 	FailClose error
 	nextIssue map[string]int
@@ -106,6 +108,11 @@ func (g *GitHub) Candidates(repo string, since time.Time) ([]issues.Candidate, e
 func (g *GitHub) Create(repo, title, body string, labels []string) (issues.Issue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.FailCreate != nil {
+		err := g.FailCreate
+		g.FailCreate = nil
+		return issues.Issue{}, err
+	}
 	g.nextIssue[repo]++
 	n := g.nextIssue[repo]
 	i := &FakeIssue{Issue: issues.Issue{Number: n, URL: issues.IssueURL(repo, n), State: "open"}, Title: title, Body: body, Labels: append([]string(nil), labels...)}
