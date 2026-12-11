@@ -1900,7 +1900,7 @@ function metaFor(id, data) {
         [true, "Live ACP updates + APNs push"],
         [Boolean(r && r.claim_apps && r.claim_apps.length > 0), "Apps opted into Rex lane (" + (r && r.claim_apps ? r.claim_apps.join(", ") : "none") + ")"]
       ],
-      recovery: "DurableNetworking buffers messages offline and replays idempotently via client_ref."
+      recovery: "The SDK saves each send in a DurableNetworking Outbox on the device before it goes, and sends it again with backoff until the Worker has it; client_ref makes a repeat land once."
     },
     menubar_about: {
       kicker: "R0 · Menu Bar Item",

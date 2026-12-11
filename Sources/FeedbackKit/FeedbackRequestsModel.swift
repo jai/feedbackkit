@@ -60,14 +60,16 @@ public final class FeedbackRequestsModel {
     @ObservationIgnored let keep: FeedbackKeep?
     /// The write of a list changed on the device, for a test to wait on.
     @ObservationIgnored var keeping: Task<Void, Never>?
-    private(set) var chats: [String: FeedbackChat] = [:]
+    var chats: [String: FeedbackChat] = [:]
     var error: String?
     /// Why the list's last read failed, said under its rows only: it keeps nobody from writing in a conversation.
     var listError: String?
-    /// Unsent words, one box per conversation (`FeedbackRoute.box`).
-    var drafts: [String: String] = [:]
+    /// Unsent words, one box per conversation (`FeedbackRoute.box`); a chat's and the Coordinator's are kept (#38).
+    var drafts: [String: String] = [:] {
+        didSet { if drafts != oldValue { draftStore.save(FeedbackDraftStore.kept(drafts)) } }
+    }
     /// The words on their way, by box, shown as sent until the chat has them.
-    private(set) var pending: [String: PendingMessage] = [:]
+    var pending: [String: PendingMessage] = [:]
     /// The thread each new conversation became with its first message.
     private(set) var started: [UUID: String] = [:]
     /// The persistent Coordinator thread started from this launch before the next list read returns it.
@@ -113,8 +115,12 @@ public final class FeedbackRequestsModel {
     @ObservationIgnored var isConversationPushed = false
     /// The screenshots in each box, kept with its draft.
     @ObservationIgnored private var attachmentBoxes: [String: ComposerAttachments] = [:]
-    /// Which boxes are sending.
-    private(set) var sending: Set<String> = []
+    /// Which boxes are sending, or have a message waiting in the outbox.
+    var sending: Set<String> = []
+    /// Where each send waits until the Worker has it (FeedbackOutbox.swift).
+    @ObservationIgnored let outbox: Outbox
+    @ObservationIgnored var queuedSends: [String: FeedbackQueuedSend] = [:]
+    @ObservationIgnored let draftStore: FeedbackDraftStore
     /// The boxes the sample screenshot went into once.
     @ObservationIgnored var seeded: Set<String> = []
     /// Changed only by `connect` (FeedbackConnectionChange.swift), with everything below that belongs to it.
@@ -127,7 +133,7 @@ public final class FeedbackRequestsModel {
     /// What reads the list and when, beside the screen's own reads (FeedbackListReads.swift).
     @ObservationIgnored var listReads = ListReads()
     @ObservationIgnored var bootstrapped: Set<String> = []
-    @ObservationIgnored private var attempted: [String: FeedbackMessage] = [:]
+    @ObservationIgnored var attempted: [String: FeedbackMessage] = [:]
     /// The videos already up for a box's message, by their file: a send tried again names them, and does not put them
     /// up a second time.
     @ObservationIgnored var uploaded: [String: [URL: MessageVideo]] = [:]
@@ -157,7 +163,7 @@ public final class FeedbackRequestsModel {
     @ObservationIgnored let defaults: UserDefaults?
     @ObservationIgnored let selectionStore: FeedbackSelectionStore
     @ObservationIgnored let unreadStore: FeedbackUnreadStore
-    @ObservationIgnored private let build: String?
+    @ObservationIgnored let build: String?
     @ObservationIgnored let now: @Sendable () -> Date
     @ObservationIgnored let wait: @Sendable (Duration) async throws -> Void
     static let archivedKey = "FeedbackKit.archivedThreads"
@@ -170,10 +176,15 @@ public final class FeedbackRequestsModel {
         self.init(client: client, keep: keep, appKey: nil)
     }
 
+    /// `outbox` is where messages wait until the Worker has them (`FeedbackOutbox`); nil keeps them beside `keep`.
+    public convenience init(client: FeedbackClient, keep: FeedbackKeep?, outbox: FeedbackOutbox?) {
+        self.init(client: client, keep: keep, appKey: nil, outbox: outbox)
+    }
+
     init(
         client: FeedbackClient, defaults: UserDefaults?, build: String? = nil, keep: FeedbackKeep? = nil,
         appKey: String? = nil, keepScope: String? = nil, selectionStore: FeedbackSelectionStore? = nil,
-        unreadStore: FeedbackUnreadStore? = nil,
+        unreadStore: FeedbackUnreadStore? = nil, outbox: FeedbackOutbox? = nil, draftStore: FeedbackDraftStore? = nil,
         searchEngine: FeedbackSearchEngine? = nil,
         searchDebounce: Duration = .zero,
         now: @escaping @Sendable () -> Date = Date.init,
@@ -186,6 +197,10 @@ public final class FeedbackRequestsModel {
         let resolvedUnreadStore = unreadStore ?? .make(defaults: defaults, appKey: appKey, keepScope: resolvedKeepScope)
         self.unreadStore = resolvedUnreadStore
         unreadState = resolvedUnreadStore.load()
+        self.draftStore = draftStore ?? .make(defaults: defaults, appKey: appKey, keepScope: resolvedKeepScope)
+        drafts = self.draftStore.load()
+        let link = FeedbackOutboxLink()
+        self.outbox = FeedbackOutboxLink.outbox(outbox ?? .beside(keep), link: link, now: now)
         searchState = FeedbackSearchState(engine: searchEngine ?? FeedbackSearchEngine())
         self.searchDebounce = searchDebounce
         self.build = build
@@ -197,6 +212,10 @@ public final class FeedbackRequestsModel {
         openKeptList()
         if !list.threads.isEmpty {
             scheduleSearchIndexWarm()
+        }
+        link.model = self
+        if client.samples == nil {
+            Task { [weak self] in await self?.resumeOutbox() }
         }
     }
 
@@ -214,53 +233,6 @@ public final class FeedbackRequestsModel {
 
     func binding(for box: String) -> Binding<String> {
         Binding(get: { self.drafts[box] ?? "" }, set: { self.drafts[box] = $0.isEmpty ? nil : $0 })
-    }
-
-    /// The conversation's draft, to its thread, or as a new request before it has one: that makes the thread.
-    func send(_ route: FeedbackRoute) async {
-        let box = route.box
-        let thread = thread(for: route)
-        let text = draft(for: box).trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = attachments(for: box)
-        guard !text.isEmpty || !attachments.isEmpty, !sending.contains(box) else { return }
-        sending.insert(box)
-        error = nil
-        let taken = attachments.take()
-        let outgoing = PendingMessage(text: text, attachments: taken)
-        pending[box] = outgoing
-        drafts[box] = nil
-        defer {
-            sending.remove(box)
-            pending[box] = nil
-        }
-        do {
-            let images = outgoing.images.map { MessageImage(jpeg: $0) }
-            let videos = try await upload(outgoing.videos.map(\.clip), for: box)
-            let previous = attempted[box]
-            let pref = preferenceUpdates(for: route, existingThread: thread)
-            let isRepeat = previous?.repeats(text, images, videos, preferredAgent: pref.agent, preferredModel: pref.model) == true
-            let message = FeedbackMessage(
-                text: text, build: previous?.build ?? build, images: images, videos: videos.isEmpty ? nil : videos,
-                client_ref: (isRepeat ? previous?.client_ref : nil) ?? UUID().uuidString,
-                coordinator: route == .coordinator && thread == nil ? true : nil,
-                preferredAgent: pref.agent, preferredModel: pref.model
-            )
-            attempted[box] = message
-            pending[box]?.clientRef = message.client_ref
-            if let samples = client.samples {
-                try await sendSample(message, thread: thread, route: route, answer: samples.answer)
-                attempted[box] = nil
-                videosSent(box, taken, in: nil, message)
-                thread.map(answered)
-                return
-            }
-            let chat = try await client.send(message, to: thread)
-            await recordSent(chat, route: route, existingThread: thread, taken: taken, message: message)
-        } catch {
-            drafts[box] = text
-            attachments.restore(taken)
-            self.error = sendProblem(error)
-        }
     }
 
     /// Direct/v2 follows ACP while visible, including idle; legacy connections keep their original read behavior.
@@ -359,7 +331,7 @@ extension FeedbackRequestsModel {
     }
 
     /// `FeedbackSamples`: a send the agent answers a moment later, so a test and a recording see the whole round.
-    private func sendSample(_ message: FeedbackMessage, thread: String?, route: FeedbackRoute, answer: String)
+    func sendSample(_ message: FeedbackMessage, thread: String?, route: FeedbackRoute, answer: String)
         async throws {
         try await wait(.milliseconds(600))
         let id = thread ?? "sesn_new_\(list.threads.count)"

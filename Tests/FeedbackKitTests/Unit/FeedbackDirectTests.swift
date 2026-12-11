@@ -44,25 +44,6 @@ struct FeedbackDirectTests {
         }
     }
 
-    @Test func aManualResendAfterAnUnknownFailureReusesTheIdempotencyKeyAndRouteDraft() async throws {
-        let rest = DirectHTTP(fails: true)
-        let model = FeedbackRequestsModel(client: FeedbackClient(direct: FeedbackDirect(
-            baseURL: URL(string: "https://worker.test")!, token: { _ in "fixture" }, http: rest, streams: rest, images: rest
-        )), defaults: nil)
-        let route = model.compose(reusing: nil)
-        model.drafts[route.box] = "One message"
-        await model.send(route)
-        #expect(model.draft(for: route.box) == "One message")
-        #expect(model.thread(for: route) == nil)
-        #expect(await rest.requests.count == 1)
-        await model.send(route)
-        let requests = await rest.requests
-        #expect(requests.count == 2)
-        let firstBody = try JSONValue.decode(#require(requests[0].httpBody))
-        let secondBody = try JSONValue.decode(#require(requests[1].httpBody))
-        #expect(firstBody == secondBody)
-    }
-
     @Test func imagesAuthenticateOnlySameOriginAndRenewOnceWithoutLeakingToExternalOrigins() async throws {
         let images = DirectHTTP(statuses: [401, 200, 200, 200])
         let tokens = TokenCalls()

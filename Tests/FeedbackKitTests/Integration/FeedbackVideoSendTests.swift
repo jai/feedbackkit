@@ -131,8 +131,8 @@ struct FeedbackVideoSendTests {
         #expect(message["videos"]?.array?.count == 1)
     }
 
-    /// The upload went and the message did not: sent again, it names the video that is up and keeps its
-    /// `client_ref`, so neither the video nor the message lands twice.
+    /// The upload went and the message did not: it waits in the outbox naming the video that is up (#38), and goes
+    /// again by itself with the same `client_ref`, so neither the video nor the message lands twice.
     @Test func aSendTriedAgainDoesNotPutTheVideoUpASecondTime() async throws {
         let url = try await film()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -142,21 +142,22 @@ struct FeedbackVideoSendTests {
         model.drafts[route.box] = "Look at this"
         await model.attachments(for: route.box).add(video: url)
         await model.send(route)
-        #expect(model.error == "Could not send feedback. Try again.")
-        #expect(model.draft(for: route.box) == "Look at this")
-        #expect(model.attachments(for: route.box).images.first?.video != nil, "the video left the tray")
+        #expect(model.error == FeedbackRequestsModel.waitingToSend)
+        #expect(model.draft(for: route.box).isEmpty && model.isSending(route.box), "it waits to go, not in the box")
 
-        await model.send(route)
-        #expect(model.error == nil)
+        await model.outbox.kick()
+        for _ in 0 ..< 400 where model.isSending(route.box) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.error == nil && !model.isSending(route.box))
         #expect(await rest.requests("POST", "/v2/feedback/uploads").count == 1)
         #expect(await rest.requests("PUT", "/v2/feedback/uploads/up_1").count == 1)
         let messages = await rest.requests("POST", "/v2/feedback")
-        #expect(messages.count == 2)
+        try #require(messages.count == 2)
         let first = try JSONValue.decode(#require(messages[0].httpBody))
         let second = try JSONValue.decode(#require(messages[1].httpBody))
         #expect(first["client_ref"] == second["client_ref"])
         #expect(second["videos"]?.array?.first?["uri"]?.string == "/v2/feedback/uploads/up_1")
-        ComposerAttachments.discard(model.attachments(for: route.box).take())
     }
 
     @Test(arguments: [(403, "can't be sent from this account"), (413, "50 MB"), (415, "MP4 and QuickTime"),

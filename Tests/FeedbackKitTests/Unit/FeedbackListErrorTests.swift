@@ -61,8 +61,8 @@ struct FeedbackListErrorTests {
         let route = model.compose(reusing: nil)
         model.drafts[route.box] = "One message"
         await model.send(route)
-        #expect(model.error == "Could not send feedback. Try again.")
+        #expect(model.error == FeedbackRequestsModel.waitingToSend, "an unknown failure leaves it queued (#38)")
         await model.refresh()
-        #expect(model.error == "Could not send feedback. Try again.")
+        #expect(model.error == FeedbackRequestsModel.waitingToSend)
     }
 }

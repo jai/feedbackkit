@@ -61,6 +61,11 @@ FeedbackRequestsView(model: feedback)   // the list and New; a chat pushed on iP
   screen opens on the requests it last had and reads again behind them through a DurableNetworking `Inbox`. An app with more than one account gives each its own place and clears it at
   sign-out: `FeedbackRequestsModel(client: client, keep: .standard(named: accountID))`, `keep.clear()`; `keep: nil`
   keeps nothing.
+- Each message is saved in a DurableNetworking `Outbox` before it goes, and sent again with backoff until the Worker
+  has it, so a dead zone, the app leaving or a kill loses nothing; its `client_ref` makes a repeat land once. It lives
+  beside the kept list (`outbox.json`), in memory with `keep: nil`, or where `FeedbackOutbox` says:
+  `FeedbackRequestsModel(client: client, keep: keep, outbox: .standard(named: accountID))`. Unsent drafts of a chat
+  and of the Coordinator are kept too.
 - `workerURL` is the app's own backend. It serves `GET/POST /feedback` and `/feedback/<id>` and forwards each call to
   the FeedbackKit Worker. [docs/api.md](docs/api.md) has the routes.
 - An app with its own backend client can conform it to `FeedbackConnection` and pass

@@ -78,6 +78,11 @@ extension FeedbackRequestsModel {
     /// Creates a feedback model whose persisted state (such as last selected conversation) is explicitly scoped to
     /// `appKey` (falling back to the host bundle identifier and optional `FeedbackKeep` scope when `appKey` is nil).
     public convenience init(client: FeedbackClient, keep: FeedbackKeep?, appKey: String?) {
+        self.init(client: client, keep: keep, appKey: appKey, outbox: nil)
+    }
+
+    /// As `init(client:keep:appKey:)`, with messages waiting in `outbox` (nil: beside `keep`).
+    public convenience init(client: FeedbackClient, keep: FeedbackKeep?, appKey: String?, outbox: FeedbackOutbox?) {
         self.init(
             client: client,
             defaults: .standard,
@@ -85,6 +90,7 @@ extension FeedbackRequestsModel {
             keep: client.samples == nil ? keep : nil,
             appKey: appKey,
             keepScope: keep?.scopeName,
+            outbox: client.samples == nil ? outbox : .memory,
             searchDebounce: Self.defaultInteractiveSearchDebounce
         )
     }
