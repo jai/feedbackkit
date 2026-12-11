@@ -475,3 +475,28 @@ func TestAListChangedBetweenRunsStopsInsteadOfGuessing(t *testing.T) {
 		t.Fatal("a pending issue on owner/a was opened again on owner/b")
 	}
 }
+
+func TestAGroupThatAdoptsARecordedRowKeepsItsIssueForLaterBatches(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/a": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t, `{"row":1,"repo":"owner/a","title":"one"}`)
+	first, err := openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := rowSource(path)
+	if err := os.WriteFile(path, []byte(`{"row":1,"repo":"owner/a","group":"g","title":"one"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRows(context.Background(), cfg, path, src, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"row":2,"repo":"owner/a","group":"g","title":"two"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := openRows(context.Background(), cfg, path, src, 0, false)
+	if err != nil || got[0].Issue != first[0].Issue || got[0].Action != "grouped" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

@@ -231,6 +231,13 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 						return fmt.Errorf("row %s: group %s has #%d and #%d", key, r.Group, prev.Issue, rec.Issue)
 					} else if !seen {
 						planned[r.GroupKey(source)] = done
+						// The group adopts this row's issue: record it, so a later batch's members join it too.
+						if g, ok := ledger[r.GroupKey(source)]; !dryRun && (!ok || g.Pending) {
+							ledger[r.GroupKey(source)] = rec
+							if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), ledger); err != nil {
+								return err
+							}
+						}
 					}
 				}
 				results = append(results, rowResult{RowOutcome: done})
