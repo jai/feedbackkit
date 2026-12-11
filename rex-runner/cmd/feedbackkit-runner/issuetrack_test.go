@@ -659,3 +659,21 @@ func TestAReopenDuringTheReleaseScanStopsTheClose(t *testing.T) {
 		t.Fatalf("done=%v err=%v", done, err)
 	}
 }
+
+func TestUndoingAFinishedChatsMatchOpensItsNewIssueClosed(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 3, "Save does nothing", "open", "", "bug")
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.95)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{ForceBug: true, Closed: true}); err != nil || out.Triage.Issue != 3 {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	out, err := unlinkChat(context.Background(), cfg, "fb_1", 3, "not #3", issues.Options{})
+	if err != nil || !out.Triage.Finished || gh.Issue("owner/repo", out.Triage.Issue).State != "closed" || triageReply(out.Triage) != "" {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}

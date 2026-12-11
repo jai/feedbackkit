@@ -814,7 +814,16 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 		return nil
 	}
 	tell := func(out issues.Outcome, text string) {
-		if *dryRun || *quiet || *closed {
+		if *dryRun {
+			return
+		}
+		if *quiet || *closed {
+			// Not told on purpose: mark it, so the serve loop does not tell it later.
+			if out.Triage.Issue != 0 {
+				if err := updateTriage(cfg, chatIDOf(*chatID), out.Triage.Issue, func(cur *issues.Triage) { cur.Notified = true }); err != nil {
+					fmt.Fprintf(os.Stderr, "issue: could not mark the chat as not to be told: %v\n", err)
+				}
+			}
 			return
 		}
 		notifyTriage(ctx, cfg, nil, chatIDOf(*chatID), out.Triage, text)
