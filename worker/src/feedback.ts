@@ -927,20 +927,17 @@ const SWEEP_BATCH = 1000;
  * (deploy/wrangler.template.jsonc). Answers how many went; what is left goes at the next run.
  */
 export async function sweepUploads(db: D1Database, bucket: R2Bucket, now: number): Promise<number> {
-  const { results: stale } = await db
-    .prepare("SELECT id, r2_key FROM uploads WHERE message IS NULL AND created_at < ? LIMIT ?")
+  // The rows first, in one statement that keeps any a message took meanwhile; then the bytes of those it deleted.
+  const { results: gone } = await db
+    .prepare(
+      "DELETE FROM uploads WHERE id IN" +
+        " (SELECT id FROM uploads WHERE message IS NULL AND created_at < ?1 LIMIT ?2)" +
+        " AND message IS NULL RETURNING r2_key",
+    )
     .bind(now - UPLOAD_STALE_MS, SWEEP_BATCH)
-    .all<{ id: string; r2_key: string }>();
-  if (!stale.length) {
-    return 0;
-  }
-  // The rows first, each only while no message has it: a send that took one since keeps its bytes.
-  const deleted = await db.batch(
-    stale.map((row) => db.prepare("DELETE FROM uploads WHERE id = ? AND message IS NULL").bind(row.id)),
-  );
-  const gone = stale.filter((_, index) => (deleted[index]?.meta.changes ?? 0) > 0).map((row) => row.r2_key);
+    .all<{ r2_key: string }>();
   if (gone.length) {
-    await bucket.delete(gone);
+    await bucket.delete(gone.map((row) => row.r2_key));
   }
   return gone.length;
 }
