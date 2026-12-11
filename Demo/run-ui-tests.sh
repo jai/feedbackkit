@@ -200,6 +200,25 @@ report_permanent_failures() {
 rm -rf -- "$primary_result" "$retry_result"
 
 set +e
+# TEMPORARY diagnostic for #60 (branch only): sample the machine during the run's first app launch.
+mkdir -p tmp
+: >tmp/xcodebuild-test.log
+(
+  until grep -q "Launch com.jaigovindani.feedbackkit.demo" tmp/xcodebuild-test.log 2>/dev/null; do sleep 1; done
+  echo "LAUNCHSAMPLE first launch seen at $(date -u +%T)"
+  sudo -n spindump -notarget 10 -o tmp/first-launch.spindump >/dev/null 2>&1 &
+  for i in $(seq 1 18); do
+    echo "LAUNCHSAMPLE t=$((i * 5))s $(date -u +%T) load=$(sysctl -n vm.loadavg)"
+    top -l 2 -n 12 -o cpu -s 2 -stats pid,command,cpu,state | awk '/^PID/{n++} n==2' | sed 's/^/LAUNCHSAMPLE   /'
+    sleep 3
+  done
+  wait
+  if [ -f tmp/first-launch.spindump ]; then
+    echo "LAUNCHSAMPLE spindump CPU by process:"
+    awk '/^Process:/{p=$2" "$3} /^CPU Time:/{print $3, p}' tmp/first-launch.spindump | sort -rn | head -25 | sed 's/^/LAUNCHSAMPLE   /'
+  fi
+) &
+sampler=$!
 xcodebuild test \
   -project Demo/FeedbackDemo.xcodeproj \
   -scheme "$scheme" \
@@ -211,8 +230,9 @@ xcodebuild test \
   -parallel-testing-enabled NO \
   -retry-tests-on-failure \
   -test-iterations 2 \
-  -jobs "$jobs"
-primary_status=$?
+  -jobs "$jobs" 2>&1 | tee tmp/xcodebuild-test.log
+primary_status=${PIPESTATUS[0]}
+kill "$sampler" 2>/dev/null || true
 set -e
 
 if [ ! -d "$primary_result" ]; then
