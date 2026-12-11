@@ -82,11 +82,13 @@ func ensureHookTemplate(cfg config.Config) (string, error) {
 		return "", fmt.Errorf("git template %q is not a full path", dir)
 	}
 	hooks := filepath.Join(dir, "hooks")
-	if len(missingHooks(hooks)) == 0 {
+	missing := missingHooks(hooks)
+	if len(missing) == 0 {
 		return dir, nil
 	}
+	// Only the missing ones: init-templatedir overwrites a hook it writes, and a hook already there may be custom.
 	args := []string{"init-templatedir"}
-	for _, h := range hookTypes {
+	for _, h := range missing {
 		args = append(args, "-t", h)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -120,11 +122,12 @@ func ensureCloneHooks(runDir string) (installed []string, problems []cloneHookPr
 			problems = append(problems, cloneHookProblem{clone, err.Error()})
 			continue
 		}
-		if len(missingHooks(hooks)) == 0 {
+		missing := missingHooks(hooks)
+		if len(missing) == 0 {
 			continue
 		}
 		args := []string{"install"}
-		for _, h := range hookTypes {
+		for _, h := range missing {
 			args = append(args, "-t", h)
 		}
 		if err := runPreCommit(clone, args...); err != nil {

@@ -9,18 +9,22 @@ import (
 	"testing"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
 // fakePreCommit is a stand-in for the pre-commit tool: init-templatedir and install write executable hooks.
 const fakePreCommit = `#!/bin/sh
-case "$1" in
-init-templatedir)
-  for last; do :; done
-  mkdir -p "$last/hooks" && printf '#!/bin/sh\n' > "$last/hooks/pre-commit" && cp "$last/hooks/pre-commit" "$last/hooks/pre-push" && chmod +x "$last/hooks/"* ;;
-install)
-  d=$(git rev-parse --git-path hooks) && mkdir -p "$d" && printf '#!/bin/sh\n' > "$d/pre-commit" && cp "$d/pre-commit" "$d/pre-push" && chmod +x "$d/pre-commit" "$d/pre-push" ;;
+cmd=$1; shift; types=""; dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in -t) types="$types $2"; shift 2 ;; *) dir=$1; shift ;; esac
+done
+case "$cmd" in
+init-templatedir) d="$dir/hooks" ;;
+install) d=$(git rev-parse --git-path hooks) ;;
 *) exit 2 ;;
 esac
+mkdir -p "$d" || exit 1
+for t in $types; do printf '#!/bin/sh\n' > "$d/$t" && chmod +x "$d/$t"; done
 `
 
 func TestMain(m *testing.M) {
@@ -114,6 +118,45 @@ func TestReportInstallsMissingHooksAndDoneWaitsForThem(t *testing.T) {
 	withPreCommit(t, "/bin/false", nil)
 	err := cmdReport(context.Background(), cfg, []string{"--chat", "fb_1", "--status", "done", "--summary", "fixed"})
 	if err == nil || !strings.Contains(err.Error(), "without commit hooks") || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("done went through: %v", err)
+	}
+}
+
+func TestRepairingATemplateKeepsAHookAlreadyThere(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	hooks := filepath.Join(cfg.StateDir, "git-template", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	custom := "#!/bin/sh\necho custom\n"
+	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte(custom), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureHookTemplate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(hooks, "pre-commit")); string(b) != custom {
+		t.Fatalf("the custom hook was replaced: %q", b)
+	}
+	if len(missingHooks(hooks)) != 0 {
+		t.Fatal("pre-push was not added")
+	}
+}
+
+func TestDoneChecksTheRunFolderSpawnRecorded(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	custom := filepath.Join(cfg.RunsDir, "custom-name")
+	clone := filepath.Join(custom, "app")
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, clone, true)
+	if err := state.Save(state.RunManifest{ChatID: "fb_1", Dir: custom, Status: state.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	withPreCommit(t, "/bin/false", nil)
+	err := cmdReport(context.Background(), cfg, []string{"--chat", "fb_1", "--status", "done", "--summary", "fixed"})
+	if err == nil || !strings.Contains(err.Error(), "without commit hooks") {
 		t.Fatalf("done went through: %v", err)
 	}
 }

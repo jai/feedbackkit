@@ -1204,7 +1204,15 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		return errors.New("--chat and --summary are required")
 	}
 	// A clone without hooks gets them now; a done report waits until every clone has them.
-	if runDir := filepath.Join(cfg.RunsDir, *chatID); *chatID != "" && filepath.IsLocal(*chatID) {
+	// The builder's own run folder: the one spawn recorded (spawn --dir), else <runs dir>/<chat>.
+	hookDir := ""
+	if *chatID != "" && filepath.IsLocal(*chatID) {
+		hookDir = filepath.Join(cfg.RunsDir, *chatID)
+	}
+	if rm, err := state.FindByChat(cfg.RunsDir, *chatID); err == nil && rm.Dir != "" {
+		hookDir = rm.Dir
+	}
+	if runDir := hookDir; runDir != "" {
 		installed, problems := ensureCloneHooks(runDir)
 		for _, c := range installed {
 			fmt.Printf("installed the commit and push hooks in %s\n", c)
