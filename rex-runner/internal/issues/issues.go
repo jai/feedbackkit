@@ -99,6 +99,8 @@ type Triage struct {
 	// ReportText is the text given by hand (`issue open --text`) for a chat with no words; a retry reads it. It stays
 	// in the private chat record.
 	ReportText string `json:"report_text,omitempty"`
+	// ReportAt is the first-seen time given by hand (`issue open --first-seen`); a retry reads it.
+	ReportAt time.Time `json:"report_at,omitzero"`
 	// Notified says the chat was told of its issue; until then the serve loop tries again.
 	Notified  bool      `json:"notified,omitempty"`
 	Error     string    `json:"error,omitempty"`

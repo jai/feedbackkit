@@ -68,7 +68,7 @@ roll back.
 ```sh
 feedbackkit-runner issue show --chat fb_x
 feedbackkit-runner issue triage --chat fb_x           # retry a pending triage
-feedbackkit-runner issue open --chat fb_x [--closed] [--dry-run] [--no-reply] [--text "..."]  # it is a bug
+feedbackkit-runner issue open --chat fb_x [--closed] [--dry-run] [--no-reply] [--text "..."] [--first-seen 2026-01-02]  # it is a bug
 feedbackkit-runner issue skip --chat fb_x --reason "a question"                                # it is not
 feedbackkit-runner issue unlink --chat fb_x
 feedbackkit-runner issue link --chat fb_x --issue N [--repo owner/name] [--replace] [--closed] [--dry-run] [--no-reply]
@@ -77,7 +77,8 @@ feedbackkit-runner issue audit [--days 7]
 feedbackkit-runner issue close-released
 ```
 
-`--closed` is for a chat that already finished: its new issue is closed at once, and a closed match is linked, not
+`--first-seen` dates the issue's "First seen" line for a chat whose record keeps no time, such as one from before
+the runner kept messages. `--closed` is for a chat that already finished: its new issue is closed at once, and a closed match is linked, not
 reopened. `--dry-run` prints the decision and the issue text and writes nothing.
 
 `issue link` ties a chat to an issue you name, with no model: for a bug that already has an issue the matching would

@@ -65,6 +65,16 @@ func chatIDOf(raw string) string {
 
 // reportOf is the chat as triage reads it: its title and the sender's first message.
 func reportOf(rec state.ChatRecord) issues.Report {
+	r := rawReportOf(rec)
+	// A first-seen time given by hand (`issue open --first-seen`) dates every report of the chat, an undo's too.
+	if rec.Triage != nil {
+		r.At = firstSeenAt(rec, r.At, rec.Triage.ReportAt)
+	}
+	return r
+}
+
+// rawReportOf is the chat's report from its record alone, before any time given by hand.
+func rawReportOf(rec state.ChatRecord) issues.Report {
 	r := issues.Report{Chat: rec.ChatID, Title: rec.Title, At: issueNow()}
 	if len(rec.UserMessages) > 0 {
 		r.Text = rec.UserMessages[0].Text
@@ -73,6 +83,15 @@ func reportOf(rec state.ChatRecord) issues.Report {
 		}
 	}
 	return r
+}
+
+// firstSeenAt is the report's time with a hand-given first-seen applied: it wins when the record keeps no message
+// time, or when it is earlier.
+func firstSeenAt(rec state.ChatRecord, at, given time.Time) time.Time {
+	if !given.IsZero() && (len(rec.UserMessages) == 0 || at.After(given)) {
+		return given
+	}
+	return at
 }
 
 var errNoChat = errors.New("no chat record")
@@ -99,7 +118,7 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 				return fmt.Errorf("chat %s is already tracked as %s", chatID, t.IssueRef())
 			}
 		}
-		r := reportOf(rec)
+		r := rawReportOf(rec) // a time given by hand is applied once, below
 		r.Build = build
 		if strings.TrimSpace(text) == "" && rec.Triage != nil {
 			text = rec.Triage.ReportText // given by hand on an earlier try
@@ -107,6 +126,10 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 		if strings.TrimSpace(text) != "" {
 			r.Text = text
 		}
+		if opt.FirstSeen.IsZero() && rec.Triage != nil {
+			opt.FirstSeen = rec.Triage.ReportAt // given by hand on an earlier try
+		}
+		r.At = firstSeenAt(rec, r.At, opt.FirstSeen)
 		if strings.TrimSpace(r.Text) == "" {
 			r.Text = r.Title // a screenshot or video sent with no words: its title is all there is
 		}
@@ -125,8 +148,15 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 			out = tr.Triage(tctx, r, rec.Repo, rec.Triage, opt)
 			cancel()
 		}
-		if strings.TrimSpace(text) != "" {
-			out.Triage.ReportText = text
+		// Once an issue is out, its words and date are what it says: a later --text or --first-seen does not change
+		// the record behind it.
+		if rec.Triage == nil || rec.Triage.Issue == 0 {
+			if strings.TrimSpace(text) != "" {
+				out.Triage.ReportText = text
+			}
+			if !opt.FirstSeen.IsZero() {
+				out.Triage.ReportAt = opt.FirstSeen
+			}
 		}
 		if opt.DryRun {
 			return nil
@@ -803,6 +833,7 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 	from := fs.String("from", "", "open --no-chat: the list, one JSON row a line")
 	source := fs.String("source", "", "open --no-chat: the list's name in each issue's marker; default the list's full path")
 	limit := fs.Int("limit", 0, "open --no-chat: write at most this many rows (0: all)")
+	firstSeen := fs.String("first-seen", "", "open/triage: when the chat began (RFC 3339 or YYYY-MM-DD), for a record that keeps no time")
 	_ = fs.Parse(rest)
 
 	needChat := func() error {
@@ -872,6 +903,18 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 			return err
 		}
 		opt := issues.Options{ForceBug: sub == "open", Closed: *closed, DryRun: *dryRun}
+		if s := strings.TrimSpace(*firstSeen); s != "" {
+			at, err := time.Parse(time.RFC3339, s)
+			if err != nil {
+				if at, err = time.Parse("2006-01-02", s); err != nil {
+					return fmt.Errorf("--first-seen %q: want RFC 3339 or YYYY-MM-DD", s)
+				}
+			}
+			if at.After(issueNow()) {
+				return fmt.Errorf("--first-seen %s is in the future", s)
+			}
+			opt.FirstSeen = at.UTC()
+		}
 		out, err := triageChat(ctx, cfg, *chatID, "", *text, opt)
 		if err != nil {
 			return err
