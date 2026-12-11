@@ -1,5 +1,5 @@
 # The shared Apple rules, pinned to a release.
-parent_config: https://raw.githubusercontent.com/jai/apple-lint/v1.1.0/swiftlint/common.yml
+parent_config: https://raw.githubusercontent.com/jai/apple-lint/v1.2.0/swiftlint/common.yml
 
 included:
   - Sources
