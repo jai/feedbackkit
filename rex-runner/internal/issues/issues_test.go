@@ -311,3 +311,11 @@ func TestANonLatinPrivateNameIsCaught(t *testing.T) {
 		t.Fatal("a Thai name went through")
 	}
 }
+
+func TestATimelineTooLongToReadIsAnErrorNotAPartialList(t *testing.T) {
+	page := "[" + strings.TrimSuffix(strings.Repeat(`{"event":"commented"},`, 100), ",") + "]"
+	gh := issues.GH{Do: func(repo, method, path string, body []byte) ([]byte, error) { return []byte(page), nil }}
+	if _, err := gh.Referencing("owner/app", 1); err == nil {
+		t.Fatal("a truncated timeline was read as whole")
+	}
+}

@@ -93,7 +93,9 @@ type Triage struct {
 	ClosedTag  string   `json:"closed_tag,omitempty"`
 	// Finished says the chat had already finished when its issue was opened (the backfill): the issue was closed at
 	// once, and no release closes or audits it.
-	Finished  bool      `json:"finished,omitempty"`
+	Finished bool `json:"finished,omitempty"`
+	// Forced says someone marked the chat a bug by hand (`issue open`); a retry keeps it.
+	Forced    bool      `json:"forced,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	Attempts  int       `json:"attempts,omitempty"`
 	Since     time.Time `json:"since,omitzero"`

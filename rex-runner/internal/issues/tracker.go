@@ -54,7 +54,13 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 		if !prev.Since.IsZero() {
 			t.Since = prev.Since
 		}
+		// A retry keeps what a person decided when the first try failed.
+		if prev.Status != StatusDone {
+			opt.ForceBug = opt.ForceBug || prev.Forced
+			opt.Closed = opt.Closed || prev.Finished
+		}
 	}
+	t.Forced, t.Finished = opt.ForceBug, opt.Closed
 	out := Outcome{}
 	if prev != nil && prev.Issue != 0 && prev.Action != "" {
 		return tr.resume(*prev, t.Attempts, opt)
@@ -172,9 +178,12 @@ func (tr Tracker) link(t *Triage, out *Outcome, r Report, repo string, c Candida
 		return nil
 	}
 	t.Issue, t.URL, t.Action, t.Finished = c.Number, IssueURL(repo, c.Number), ActionLinked, opt.Closed
-	t.CycleStart = c.CreatedAt
-	if t.CycleStart.IsZero() {
-		t.CycleStart = tr.now()
+	// Fixes count from the issue's current open spell: its last reopen, else its creation. Unknown: from now.
+	t.CycleStart = tr.now()
+	if c.State == "open" && !opt.DryRun {
+		if at, err := tr.GH.OpenedAt(repo, c.Number); err == nil && !at.IsZero() {
+			t.CycleStart = at
+		}
 	}
 	out.Plan = append(out.Plan, fmt.Sprintf("link to %s#%d (%s)", repo, c.Number, c.State))
 	if !opt.DryRun {

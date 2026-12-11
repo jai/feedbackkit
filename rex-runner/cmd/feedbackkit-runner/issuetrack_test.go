@@ -404,3 +404,58 @@ func TestASecondChatOnAnOpenIssueCanUseItsExistingFix(t *testing.T) {
 		t.Fatalf("the open issue's fix does not count: %v", err)
 	}
 }
+
+func TestAChatJoiningAReopenedIssueCountsOnlyFixesSinceTheReopen(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	i := gh.Add("owner/repo", 5, "Save does nothing", "open", "", "bug")
+	i.CreatedAt, i.OpenedAt = now.Add(-30*24*time.Hour), now.Add(-time.Hour)
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(5, 0.9)}}
+	withIssueTracking(t, cfg, gh, j, now)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("8", 40), Date: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339), Message: "fix: save\n\nRefs #5", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "owner/repo#5")
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireFix(cfg, "fb_1", ""); err == nil {
+		t.Fatal("a fix from before the reopen passed")
+	}
+}
+
+func TestARetryKeepsAHandMadeBugDecision(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{{When: "You sort", Err: errors.New("model unavailable")}}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{ForceBug: true, Closed: true}); out.Triage.Status != issues.StatusPending {
+		t.Fatalf("%+v", out.Triage)
+	}
+	j.Answers = []issuestest.Answer{issuestest.Request(), issuestest.MatchAnswer(0, 0)}
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{})
+	if err != nil || out.Triage.Kind != issues.KindBug || out.Triage.Issue == 0 || !out.Triage.Finished || gh.Issue("owner/repo", out.Triage.Issue).State != "closed" {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}
+
+func TestAFixAfterANoFixReasonClearsTheReason(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	if err := requireFix(cfg, "fb_1", "could not reproduce"); err != nil {
+		t.Fatal(err)
+	}
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("7", 40), Date: time.Now().UTC().Add(time.Hour).Format(time.RFC3339), Message: "fix: save\n\nRefs #1", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "owner/repo#1")
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if tg := triageOf(t, cfg, "fb_1"); tg.NoFixReason != "" || len(tg.FixCommits) != 1 {
+		t.Fatalf("%+v", tg)
+	}
+}

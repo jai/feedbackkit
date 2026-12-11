@@ -34,6 +34,8 @@ type FakeIssue struct {
 	Labels    []string
 	Comments  []string
 	CreatedAt time.Time
+	// OpenedAt is the last reopen, when there was one.
+	OpenedAt time.Time
 }
 
 // NewGitHub makes an empty fake with these repos (true: private).
@@ -134,6 +136,9 @@ func (g *GitHub) SetState(repo string, n int, state, reason string) error {
 		g.FailClose = nil
 		return err
 	}
+	if state == "open" && i.State != "open" {
+		i.OpenedAt = time.Now().UTC()
+	}
 	i.State, i.StateReason = state, reason
 	g.write("state %s#%d %s %s", repo, n, state, reason)
 	return nil
@@ -170,6 +175,19 @@ func (g *GitHub) Comment(repo string, n int, body string) error {
 	i.Comments = append(i.Comments, body)
 	g.write("comment %s#%d", repo, n)
 	return nil
+}
+
+func (g *GitHub) OpenedAt(repo string, n int) (time.Time, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i, ok := g.Issues[key(repo, n)]
+	if !ok {
+		return time.Time{}, errors.New("no such issue")
+	}
+	if !i.OpenedAt.IsZero() {
+		return i.OpenedAt, nil
+	}
+	return i.CreatedAt, nil
 }
 
 func (g *GitHub) Referencing(repo string, n int) ([]issues.CommitRef, error) {

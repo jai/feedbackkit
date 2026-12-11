@@ -27,7 +27,10 @@ type GitHub interface {
 	AddLabels(repo string, number int, labels []string) error
 	RemoveLabel(repo string, number int, label string) error
 	Comment(repo string, number int, body string) error
-	// Referencing lists the commits GitHub saw referencing the issue, in any repo.
+	// OpenedAt is when the issue's current open spell began: its last reopen, else its creation.
+	OpenedAt(repo string, number int) (time.Time, error)
+	// Referencing lists the commits GitHub saw referencing the issue, in any repo. A timeline too long to read whole
+	// is an error, never a partial list.
 	Referencing(repo string, number int) ([]CommitRef, error)
 	Commit(repo, sha string) (CommitInfo, error)
 }
@@ -226,19 +229,59 @@ func (g GH) Comment(repo string, number int, body string) error {
 
 var apiCommitURL = regexp.MustCompile(`/repos/([\w.-]+/[\w.-]+)/commits/([0-9a-f]{40})`)
 
-func (g GH) Referencing(repo string, number int) ([]CommitRef, error) {
-	var out []CommitRef
-	seen := map[string]bool{}
-	for page := 1; page <= maxCandidatePages; page++ {
-		var events []struct {
-			Event     string `json:"event"`
-			CommitID  string `json:"commit_id"`
-			CommitURL string `json:"commit_url"`
-		}
+// maxTimelinePages bounds an issue's timeline: past it, the evidence is incomplete and callers must not decide on it.
+const maxTimelinePages = 20
+
+type timelineEvent struct {
+	Event     string    `json:"event"`
+	CommitID  string    `json:"commit_id"`
+	CommitURL string    `json:"commit_url"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// timeline reads an issue's whole timeline.
+func (g GH) timeline(repo string, number int) ([]timelineEvent, error) {
+	var all []timelineEvent
+	for page := 1; page <= maxTimelinePages; page++ {
+		var events []timelineEvent
 		path := fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100&page=%d", repo, number, page)
 		if err := g.call(repo, "GET", path, nil, &events); err != nil {
 			return nil, err
 		}
+		all = append(all, events...)
+		if len(events) < 100 {
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("%s#%d: timeline longer than %d pages", repo, number, maxTimelinePages)
+}
+
+func (g GH) OpenedAt(repo string, number int) (time.Time, error) {
+	var i ghIssue
+	if err := g.call(repo, "GET", fmt.Sprintf("repos/%s/issues/%d", repo, number), nil, &i); err != nil {
+		return time.Time{}, err
+	}
+	events, err := g.timeline(repo, number)
+	if err != nil {
+		return time.Time{}, err
+	}
+	at := i.CreatedAt
+	for _, e := range events {
+		if e.Event == "reopened" && e.CreatedAt.After(at) {
+			at = e.CreatedAt
+		}
+	}
+	return at, nil
+}
+
+func (g GH) Referencing(repo string, number int) ([]CommitRef, error) {
+	var out []CommitRef
+	seen := map[string]bool{}
+	events, err := g.timeline(repo, number)
+	if err != nil {
+		return nil, err
+	}
+	{
 		for _, e := range events {
 			if e.Event != "referenced" || e.CommitID == "" {
 				continue
@@ -251,9 +294,6 @@ func (g GH) Referencing(repo string, number int) ([]CommitRef, error) {
 				seen[key] = true
 				out = append(out, ref)
 			}
-		}
-		if len(events) < 100 {
-			break
 		}
 	}
 	return out, nil

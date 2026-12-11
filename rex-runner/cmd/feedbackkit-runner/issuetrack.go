@@ -379,7 +379,7 @@ func requireFix(cfg config.Config, chatID, noFixReason string) error {
 		}
 		return errors.New(msg + ". Add a test in a commit that says `Refs " + t.IssueRef() + "`, or pass --no-fix-reason \"...\" when nothing was fixed")
 	}
-	return updateTriage(cfg, id, t.Issue, func(cur *issues.Triage) { cur.FixCommits = withTest })
+	return updateTriage(cfg, id, t.Issue, func(cur *issues.Triage) { cur.FixCommits, cur.NoFixReason = withTest, "" })
 }
 
 // updateTriage changes the chat's saved triage under its triage lock, and only while it still names issue: an
@@ -754,22 +754,26 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 			return errors.New("--reason is required")
 		}
 		id := chatIDOf(*chatID)
-		rec, err := state.LoadChat(cfg.StateDir, id)
-		if err != nil {
-			return err
-		}
-		t := derefTriage(rec.Triage)
-		if t.Issue != 0 {
-			return fmt.Errorf("chat %s is tracked as %s; unlink it first", id, t.IssueRef())
-		}
-		if t.Since.IsZero() {
-			t.Since = issueNow()
-		}
-		if t.Kind == "" || t.Kind == issues.KindBug {
-			t.Kind = issues.KindRequest
-		}
-		t.Status, t.Action, t.SkipReason, t.Error, t.DecidedAt, t.Repo = issues.StatusDone, issues.ActionSkipped, strings.TrimSpace(*reason), "", issueNow(), rec.Repo
-		if err := saveTriage(cfg, id, t); err != nil {
+		var t issues.Triage
+		// Under the triage lock, so a triage in flight cannot open an issue over the skip, or the other way round.
+		if err := state.WithChatLock(cfg.StateDir, id+".triage", func() error {
+			rec, err := state.LoadChat(cfg.StateDir, id)
+			if err != nil {
+				return err
+			}
+			t = derefTriage(rec.Triage)
+			if t.Issue != 0 {
+				return fmt.Errorf("chat %s is tracked as %s; unlink it first", id, t.IssueRef())
+			}
+			if t.Since.IsZero() {
+				t.Since = issueNow()
+			}
+			if t.Kind == "" || t.Kind == issues.KindBug {
+				t.Kind = issues.KindRequest
+			}
+			t.Status, t.Action, t.SkipReason, t.Error, t.DecidedAt, t.Repo, t.Forced = issues.StatusDone, issues.ActionSkipped, strings.TrimSpace(*reason), "", issueNow(), rec.Repo, false
+			return saveTriage(cfg, id, t)
+		}); err != nil {
 			return err
 		}
 		return print(issues.Outcome{Triage: t})
