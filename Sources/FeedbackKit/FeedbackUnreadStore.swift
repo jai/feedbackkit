@@ -148,6 +148,18 @@ extension FeedbackRequestsModel {
         unreadStore.save(unreadState)
     }
 
+    /// Drops the read watermarks of chats the Worker no longer lists (#42), so the map holds live chats only. Called
+    /// with each full list read; a chat that comes back later starts from the upgrade baseline.
+    func pruneUnreadWatermarks(toLive threads: [FeedbackThread]) {
+        let live = Set(threads.map(\.id))
+        let pruned = unreadState.readAtByThread.filter { live.contains($0.key) }
+        guard pruned.count != unreadState.readAtByThread.count else {
+            return
+        }
+        unreadState.readAtByThread = pruned
+        unreadStore.save(unreadState)
+    }
+
     /// Seeds the initial baseline watermark once on first persisted list load containing `lastAgentAt` timestamps so
     /// existing history does not flood with unread dots on upgrade, while all subsequent agent replies light up.
     func seedUnreadBaselineIfNeeded(from threads: [FeedbackThread]) {

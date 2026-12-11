@@ -143,6 +143,35 @@ struct FeedbackUnreadTests {
         #expect(relaunched.isUnread(updated), "a newer non-asking reply lights up unread again")
     }
 
+    @Test func listReadPrunesReadWatermarksToLiveThreads() async throws {
+        let gone = try #require(FeedbackUnreadPolicy.parseISO8601("2026-12-01T00:00:00Z"))
+        let kept = try #require(FeedbackUnreadPolicy.parseISO8601("2026-12-09T07:00:00Z"))
+        let storage = Mutex(FeedbackUnreadState(
+            readAtByThread: ["fb_live": kept, "fb_deleted": gone, "fb_older": gone],
+            baselineAt: gone
+        ))
+        let store = FeedbackUnreadStore(
+            load: { storage.withLock { $0 } },
+            save: { next in storage.withLock { $0 = next } },
+            seedsBaselineOnFirstLoad: true
+        )
+        let live = FeedbackList(
+            threads: [
+                thread("fb_live", lastAgentAt: "2026-12-09T07:00:00Z"),
+                thread("fb_new", lastAgentAt: "2026-12-09T08:00:00Z"),
+            ],
+            builderOnline: true
+        )
+        let worker = ScriptedUnreadConnection(lists: [live])
+        let model = FeedbackRequestsModel(client: FeedbackClient(connection: worker), defaults: nil, unreadStore: store)
+
+        await model.refresh()
+
+        #expect(Set(model.unreadState.readAtByThread.keys) == ["fb_live"], "only live thread ids remain")
+        #expect(storage.withLock { Set($0.readAtByThread.keys) } == ["fb_live"], "the pruned map is saved")
+        #expect(storage.withLock { $0.baselineAt } == gone, "the upgrade baseline is kept")
+    }
+
     @Test func macOSSidebarCardMetricsAlignRailsAndWaitingBarGapWithoutDisturbingIOSInsets() {
         #expect(FeedbackCardMetrics.macRowHorizontalInset == ChatSpace.md)
         #expect(FeedbackCardMetrics.macRowInsets.leading == ChatSpace.md)

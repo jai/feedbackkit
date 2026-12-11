@@ -167,6 +167,7 @@ extension FeedbackRequestsModel {
             }
             applyPreparedList(read, prepared: prepared)
             seedUnreadBaselineIfNeeded(from: read.threads)
+            pruneUnreadWatermarks(toLive: read.threads)
             listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
             listPresentation.syncPromotedNeedsYou(
                 needsYouFeedbackThreads,
