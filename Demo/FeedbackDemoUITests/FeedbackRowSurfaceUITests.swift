@@ -14,7 +14,7 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
     /// The demo in one appearance, by its own switch (`FEEDBACKKIT_DEMO_APPEARANCE`): a test's change of the
     /// simulator's appearance did not reach the app on CI.
     private func launch(appearance: String) {
-        app = XCUIApplication()
+        app = XCUIApplication.demo()
         // The mock, whatever the hidden setting says on this simulator, and no chat archived or selected from earlier.
         app.launchArguments += [
             "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()", "-DemoResetSavedSelection",

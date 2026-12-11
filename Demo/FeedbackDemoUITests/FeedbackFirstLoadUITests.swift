@@ -85,7 +85,7 @@ final class FeedbackFirstLoadUITests: XCTestCase {
     }
 
     private func launch(extraArgs: [String], environment: [String: String] = [:]) -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"] + extraArgs
         app.launchEnvironment.merge(environment) { _, new in new }
         app.launch()

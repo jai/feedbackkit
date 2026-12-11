@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class FeedbackMacModelChooserUITests: XCTestCase {
     func testModelChooserChipSelectsModelAndHidesInIssueModeOnMac() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
         app.launch()
 

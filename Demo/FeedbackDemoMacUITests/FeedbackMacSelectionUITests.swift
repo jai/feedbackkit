@@ -3,7 +3,7 @@ import XCTest
 @MainActor
 final class FeedbackMacSelectionUITests: XCTestCase {
     func testDefaultSidebarVisibilityAutoSelectsMostRecentAndRestoresAcrossRelaunch() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += [
             "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()", "-DemoResetSavedSelection",
         ]
@@ -36,7 +36,7 @@ final class FeedbackMacSelectionUITests: XCTestCase {
         )
 
         app.terminate()
-        let relaunched = XCUIApplication()
+        let relaunched = XCUIApplication.demo()
         relaunched.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
         relaunched.launch()
 
@@ -49,7 +49,7 @@ final class FeedbackMacSelectionUITests: XCTestCase {
     }
 
     func testEmptyListShowsEmptyStateWithVisibleSidebar() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += [
             "-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()",
             "-DemoResetSavedSelection", "-DemoDelayedFirstLoad", "-DemoDelayedEmptyList",
@@ -71,7 +71,7 @@ final class FeedbackMacSelectionUITests: XCTestCase {
     }
 
     func testNativeSelectionOpensTheDirectLiveConversation() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += ["-liveWorkerEnabled", "NO"]
         app.launchEnvironment["FEEDBACKKIT_LIVE_FIXTURE"] = "status"
         app.launch()

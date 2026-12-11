@@ -100,7 +100,7 @@ final class FeedbackSearchPullAndKeyboardUITests: XCTestCase {
 
 private extension FeedbackSearchPullAndKeyboardUITests {
     func launchDemo(arguments: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += [
             "-liveWorkerEnabled", "NO",
             "-FeedbackKit.archivedThreads", "()",
