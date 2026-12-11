@@ -13,15 +13,18 @@ actor DemoDelayedFirstLoadWorker: FeedbackConnection {
 
     private let mode: Mode
     private let delay: Duration
+    private let firstReadGate: DemoFirstLoadGate?
     private let list: FeedbackList
     private let chats: [String: FeedbackChat]
     private var listAttempts = 0
 
-    init(mode: Mode, delay: Duration? = nil, now: Date = .now) {
+    /// With `holdsFirstRead`, the first list read waits for `DemoFirstLoadGate` instead of `delay`: a test that asserts
+    /// the loading state releases it once it has seen it.
+    init(mode: Mode, delay: Duration? = nil, holdsFirstRead: Bool = false, now: Date = .now) {
         self.mode = mode
-        // Give XCUITest enough headroom after tapping the Feedback tab to observe and assert the loading state
-        // before the synthetic response lands, while keeping failure/empty modes snappy.
         self.delay = delay ?? (mode == .loaded ? .milliseconds(3_500) : .milliseconds(700))
+        // Touch the gate now, at launch, so it listens before any loading state can show.
+        firstReadGate = holdsFirstRead ? DemoFirstLoadGate.shared : nil
         let threads = Self.makeThreads(now: now)
         list = FeedbackList(threads: mode == .empty ? [] : threads, builderOnline: true)
         chats = Dictionary(uniqueKeysWithValues: threads.map { thread in
@@ -53,7 +56,11 @@ actor DemoDelayedFirstLoadWorker: FeedbackConnection {
             return answer
         }
         listAttempts += 1
-        try await Task.sleep(for: delay)
+        if listAttempts == 1, let firstReadGate {
+            await firstReadGate.wait()
+        } else {
+            try await Task.sleep(for: delay)
+        }
         if mode == .failOnce, listAttempts == 1 {
             throw URLError(.timedOut)
         }

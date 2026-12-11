@@ -6,12 +6,14 @@ import XCTest
 @MainActor
 final class FeedbackMacFirstLoadUITests: XCTestCase {
     func testColdFirstVisitShowsLoadingThenPopulatesImmediatelyWithoutLeavingSection() {
-        let app = launch(extraArgs: ["-DemoDelayedFirstLoad"])
+        let app = launch(extraArgs: ["-DemoDelayedFirstLoad", "-DemoHoldFirstLoad"])
 
         enterFeedbackSection(in: app)
 
         let loading = app.descendants(matching: .any)["feedback-list-loading"].firstMatch
-        XCTAssertTrue(loading.waitForExistence(timeout: 4), "cold first visit must show a loading state while fetching")
+        XCTAssertTrue(loading.waitForExistence(timeout: 10), "cold first visit must show a loading state while fetching")
+        // The demo holds the fetch until now, so the loading state cannot end before the test has seen it.
+        releaseFirstLoad()
 
         let firstRow = row("Confirm reminder digest schedule", in: app)
         XCTAssertTrue(firstRow.waitForExistence(timeout: 8), "rows must appear immediately when the first fetch completes")
@@ -61,6 +63,17 @@ final class FeedbackMacFirstLoadUITests: XCTestCase {
         let firstRow = row("Confirm reminder digest schedule", in: app)
         XCTAssertTrue(firstRow.waitForExistence(timeout: 8), "clicking Retry must load the feedback list in place")
         XCTAssertFalse(app.descendants(matching: .any)["feedback-list-error"].firstMatch.exists)
+    }
+
+    /// Lets the demo's held first fetch finish (`-DemoHoldFirstLoad`, `DemoFirstLoadGate.releaseNotification`).
+    private func releaseFirstLoad() {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.jaigovindani.feedbackkit.demo.release-first-load" as CFString),
+            nil,
+            nil,
+            true
+        )
     }
 
     private func launch(extraArgs: [String]) -> XCUIApplication {
