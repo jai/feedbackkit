@@ -443,3 +443,35 @@ func TestTwoListsWithTheSameNameNeverShareARow(t *testing.T) {
 		t.Fatal("a row recorded for another repo was reused")
 	}
 }
+
+func TestAListChangedBetweenRunsStopsInsteadOfGuessing(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/a": false, "owner/b": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t,
+		`{"row":1,"repo":"owner/a","group":"x","title":"one"}`,
+		`{"row":2,"repo":"owner/a","group":"y","title":"two"}`,
+	)
+	if _, err := openRows(context.Background(), cfg, path, "", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(filepath.Dir(path), "moved.jsonl")
+	if err := os.WriteFile(moved, []byte(`{"row":1,"repo":"owner/a","group":"y","title":"one"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRows(context.Background(), cfg, moved, rowSource(path), 0, true); err == nil {
+		t.Fatal("a row moved into another group's issue was accepted")
+	}
+	// A grouped issue left pending on one repo is never opened again on another.
+	gh.FailClose = errors.New("server error")
+	p2 := writeRows(t, `{"row":1,"repo":"owner/a","group":"z","title":"three","closed":true}`)
+	if _, err := openRows(context.Background(), cfg, p2, "", 0, false); err == nil {
+		t.Fatal("the failed close was not reported")
+	}
+	if err := os.WriteFile(p2, []byte(`{"row":1,"repo":"owner/b","group":"z","title":"three","closed":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRows(context.Background(), cfg, p2, "", 0, false); err == nil {
+		t.Fatal("a pending issue on owner/a was opened again on owner/b")
+	}
+}

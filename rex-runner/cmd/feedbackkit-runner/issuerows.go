@@ -223,6 +223,10 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 			if rec, ok := ledger[key]; ok && !rec.Pending {
 				done := issues.RowOutcome{Key: key, Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL, Action: "recorded"}
 				if r.Group != "" {
+					// The list may have moved this row into a group that already has its own issue.
+					if g, ok := ledger[r.GroupKey(source)]; ok && !g.Pending && (g.Repo != rec.Repo || g.Issue != rec.Issue) {
+						return fmt.Errorf("row %s was recorded as %s#%d, but group %s is %s#%d: the list changed", key, rec.Repo, rec.Issue, r.Group, g.Repo, g.Issue)
+					}
 					if prev, seen := planned[r.GroupKey(source)]; seen && prev.Issue != rec.Issue {
 						return fmt.Errorf("row %s: group %s has #%d and #%d", key, r.Group, prev.Issue, rec.Issue)
 					} else if !seen {
@@ -273,6 +277,9 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 			}
 			var pending time.Time
 			if rec, ok := ledger[issueKey]; ok && rec.Pending {
+				if rec.Repo != r.Repo {
+					return fmt.Errorf("row %s: an issue for it may already be open on %s, not %s: give this list its own --source", key, rec.Repo, r.Repo)
+				}
 				pending = rec.At
 			} else if !dryRun && r.ExistingIssue == 0 {
 				// Say what is about to be opened before opening it, so a run that stops after GitHub took it is found.
