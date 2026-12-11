@@ -7,8 +7,8 @@ import os
 /// looked after the fetch had landed. The test now releases the read with a Darwin notification, which reaches the app
 /// from the test runner in the same Simulator or Mac session.
 final class DemoFirstLoadGate: Sendable {
-    /// Posted by the UI tests; they keep their own copy of this name.
-    static let releaseNotification = "com.jaigovindani.feedbackkit.demo.release-first-load"
+    /// The test names its own notification for each launch, so a run on the same Mac cannot release another launch.
+    static let releaseNotificationKey = "FEEDBACKDEMO_FIRST_LOAD_RELEASE"
     static let shared = DemoFirstLoadGate()
 
     private struct State {
@@ -23,7 +23,8 @@ final class DemoFirstLoadGate: Sendable {
             CFNotificationCenterGetDarwinNotifyCenter(),
             nil,
             { _, _, _, _, _ in DemoFirstLoadGate.shared.open() },
-            Self.releaseNotification as CFString,
+            (ProcessInfo.processInfo.environment[Self.releaseNotificationKey]
+                ?? "com.jaigovindani.feedbackkit.demo.release-first-load") as CFString,
             nil,
             .deliverImmediately
         )
