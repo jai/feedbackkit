@@ -4,6 +4,9 @@ import XCTest
 /// Walks the demo's main flows on iPhone: each role's chats, a send the mock agent answers, and the issue notice.
 /// With `FEEDBACKDEMO_SCREENSHOTS` set (pass `TEST_RUNNER_FEEDBACKDEMO_SCREENSHOTS=<folder>`), it also writes the
 /// README's screenshots there.
+/// TEMPORARY diagnostic for #60.
+let launchProbePath = "/tmp/feedbackdemo-launch-probe-\(UUID().uuidString).txt"
+
 @MainActor
 final class FeedbackDemoUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -11,6 +14,13 @@ final class FeedbackDemoUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication.demo()
+    }
+
+    override func tearDown() {
+        let text = (try? String(contentsOfFile: launchProbePath, encoding: .utf8)) ?? "no launch probe file"
+        print("=== LAUNCH PROBE \(name) ===\n\(text)=== END LAUNCH PROBE ===")
+        try? FileManager.default.removeItem(atPath: launchProbePath)
+        super.tearDown()
     }
 
     /// With no Archive of the host's, a row's long press archives the chat on this device; "Show archived (1)" lists
@@ -270,8 +280,11 @@ private extension FeedbackDemoUITests {
         for (key, value) in extraEnvironment {
             next.launchEnvironment[key] = value
         }
+        next.launchEnvironment["FEEDBACKDEMO_LAUNCH_PROBE"] = launchProbePath
         app = next
+        let launchStart = Date()
         app.launch()
+        print(String(format: "LAUNCH PROBE runner: launch() took %.1fs", Date().timeIntervalSince(launchStart)))
     }
     func role(_ label: String) {
         app.segmentedControls["demo-role"].buttons[label].tap()

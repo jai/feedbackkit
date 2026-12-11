@@ -35,10 +35,14 @@ struct LiveWorker: Hashable {
                 isEnabled: true, url: url, token: token, isDirect: environment["FEEDBACKKIT_DEMO_DIRECT"] == "1"
             )
         }
+        DemoLaunchProbe.startIfRequested()
+        DemoLaunchProbe.mark("keychain-read-start")
+        let token = TokenStore.read() ?? ""
+        DemoLaunchProbe.mark("keychain-read-done")
         return LiveWorker(
             isEnabled: defaults.bool(forKey: enabledKey),
             url: defaults.string(forKey: urlKey) ?? "",
-            token: TokenStore.read() ?? "",
+            token: token,
             isDirect: defaults.bool(forKey: directKey)
         )
     }

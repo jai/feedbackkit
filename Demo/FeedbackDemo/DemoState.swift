@@ -19,6 +19,7 @@ final class DemoState {
 
     init(live: LiveWorker = .load()) {
         DemoStderr.discardIfRequested()
+        DemoLaunchProbe.mark("state-init-start")
         self.live = live
         // Each launch of the demo starts with no list kept from the one before: its UI tests count on what they see.
         FeedbackKeep.standard()?.clear()
@@ -50,6 +51,7 @@ final class DemoState {
             scrollStabilityWorker = worker
             scrollStabilityModel = FeedbackRequestsModel(client: FeedbackClient(connection: worker))
         }
+        DemoLaunchProbe.mark("state-init-done")
     }
 
     /// True when running the scripted scroll-stability UI test scenario (`-DemoScrollStability`).
