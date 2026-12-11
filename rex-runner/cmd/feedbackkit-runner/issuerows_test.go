@@ -500,3 +500,30 @@ func TestAGroupThatAdoptsARecordedRowKeepsItsIssueForLaterBatches(t *testing.T) 
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+func TestAGroupWithAHalfOpenedIssueDoesNotAdoptAnother(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/a": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t, `{"row":1,"repo":"owner/a","title":"one"}`)
+	if _, err := openRows(context.Background(), cfg, path, "", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	src := rowSource(path)
+	gh.FailClose = errors.New("server error")
+	if err := os.WriteFile(path, []byte(`{"row":2,"repo":"owner/a","group":"g","title":"two","closed":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRows(context.Background(), cfg, path, src, 0, false); err == nil {
+		t.Fatal("the failed close was not reported")
+	}
+	if err := os.WriteFile(path, []byte(`{"row":1,"repo":"owner/a","group":"g","title":"one"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRows(context.Background(), cfg, path, src, 0, false); err == nil {
+		t.Fatal("the half-opened group issue was replaced")
+	}
+	if led, _ := loadRowLedger(cfg); !led[src+"#group:g"].Pending {
+		t.Fatal("the pending record was lost")
+	}
+}

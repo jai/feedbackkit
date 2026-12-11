@@ -232,7 +232,9 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 					} else if !seen {
 						planned[r.GroupKey(source)] = done
 						// The group adopts this row's issue: record it, so a later batch's members join it too.
-						if g, ok := ledger[r.GroupKey(source)]; !dryRun && (!ok || g.Pending) {
+						if g, ok := ledger[r.GroupKey(source)]; ok && g.Pending {
+							return fmt.Errorf("group %s has an issue an earlier run may have opened on %s and not recorded: finish that run before row %s joins the group", r.Group, g.Repo, key)
+						} else if !ok && !dryRun {
 							ledger[r.GroupKey(source)] = rec
 							if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), ledger); err != nil {
 								return err
