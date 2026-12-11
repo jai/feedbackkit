@@ -155,7 +155,8 @@ func References(message, commitRepo, repo string, number int) bool {
 			return true
 		}
 	}
-	return strings.Contains(strings.ToLower(message), strings.ToLower(fmt.Sprintf("github.com/%s/issues/%d", repo, number)))
+	url := regexp.MustCompile(`(?i)github\.com/` + regexp.QuoteMeta(repo) + `/issues/` + n + `(?:\D|$)`)
+	return url.MatchString(message)
 }
 
 var testFile = regexp.MustCompile(`(?i)(^|/)(tests?|__tests__|spec|specs|e2e|uitests?)/|_test\.(go|py)$|(^|/)test_[^/]+\.py$|tests?\.swift$|\.(test|spec)\.[cm]?[jt]sx?$`)

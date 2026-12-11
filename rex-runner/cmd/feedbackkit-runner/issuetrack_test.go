@@ -158,11 +158,11 @@ func TestReportDoneOnABugNeedsARefsCommitThatChangesATest(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no commit that says `Refs owner/repo#1` changes a test file") {
 		t.Fatalf("no commit: %v", err)
 	}
-	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("a", 40), Message: "fix(save): keep the form\n\nRefs #1", Files: []issues.File{{Name: "Sources/Save.swift"}}}, "owner/repo#1")
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("a", 40), Date: time.Now().UTC().Add(time.Hour).Format(time.RFC3339), Message: "fix(save): keep the form\n\nRefs #1", Files: []issues.File{{Name: "Sources/Save.swift"}}}, "owner/repo#1")
 	if err := requireFix(cfg, "fb_1", ""); err == nil || !strings.Contains(err.Error(), "owner/repo@aaaaaaaaaaaa") {
 		t.Fatalf("a commit with no test: %v", err)
 	}
-	gh.AddCommit(issues.CommitInfo{Repo: "owner/kit", SHA: strings.Repeat("b", 40), Message: "test(save): cover it\n\nRefs owner/repo#1", Files: []issues.File{{Name: "Tests/KitTests/SaveTests.swift"}}}, "owner/repo#1")
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/kit", SHA: strings.Repeat("b", 40), Date: time.Now().UTC().Add(time.Hour).Format(time.RFC3339), Message: "test(save): cover it\n\nRefs owner/repo#1", Files: []issues.File{{Name: "Tests/KitTests/SaveTests.swift"}}}, "owner/repo#1")
 	if err := requireFix(cfg, "fb_1", ""); err != nil {
 		t.Fatalf("a commit with a test: %v", err)
 	}
@@ -271,5 +271,51 @@ func TestIssueTrackingOffChangesNothing(t *testing.T) {
 	}
 	if issueBriefLine(cfg, "fb_1") != "" || requireTriaged(cfg, "fb_1") != nil {
 		t.Error("a gate holds with tracking off")
+	}
+}
+
+func TestAnOldFixDoesNotCloseOrPassTheRegressionThatReopenedIt(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-time.Hour)) // reopened an hour ago
+	old := strings.Repeat("d", 40)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: old, Date: "2026-02-01T00:00:00Z", Message: "fix: save\n\nRefs #1", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "owner/repo#1")
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		if path == "repos/owner/repo/releases?per_page=100" {
+			return []byte(`[{"tag_name":"v1.0.0","html_url":"https://github.com/owner/repo/releases/tag/v1.0.0","published_at":"2026-02-02T00:00:00Z"}]`), nil
+		}
+		return []byte(`{"status":"ahead"}`), nil
+	}
+	if n, _ := closeReleasedIssues(context.Background(), cfg); n != 0 || gh.Issue("owner/repo", 1).State != "open" {
+		t.Fatalf("the old fix closed the regression (n=%d)", n)
+	}
+	if err := requireFix(cfg, "fb_1", ""); err == nil {
+		t.Fatal("the old fix passed the done gate")
+	}
+}
+
+func TestACommitThatCannotBeReadHoldsTheCloseBack(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	sha := strings.Repeat("e", 40)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: sha, Date: "2026-03-09T00:00:00Z", Message: "fix: save\n\nRefs #1"}, "owner/repo#1")
+	gh.Refs["owner/repo#1"] = append(gh.Refs["owner/repo#1"], issues.CommitRef{Repo: "owner/repo", SHA: strings.Repeat("f", 40)}) // unreadable
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		if path == "repos/owner/repo/releases?per_page=100" {
+			return []byte(`[{"tag_name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"2026-03-09T12:00:00Z"}]`), nil
+		}
+		return []byte(`{"status":"ahead"}`), nil
+	}
+	if n, _ := closeReleasedIssues(context.Background(), cfg); n != 0 || gh.Issue("owner/repo", 1).State != "open" {
+		t.Fatalf("closed on part of the evidence (n=%d)", n)
 	}
 }

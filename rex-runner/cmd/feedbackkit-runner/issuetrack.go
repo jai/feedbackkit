@@ -321,7 +321,7 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 	}
 	for _, r := range refs {
 		info, err := issueGitHub.Commit(r.Repo, r.SHA)
-		if err != nil || !issues.References(info.Message, r.Repo, t.Repo, t.Issue) {
+		if err != nil || !issues.References(info.Message, r.Repo, t.Repo, t.Issue) || !t.InCycle(info.Date) {
 			continue
 		}
 		ref := r.Repo + "@" + shortSHA(r.SHA)
@@ -398,7 +398,7 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 			return closed, ctx.Err()
 		}
 		t := rec.Triage
-		if t == nil || t.Kind != issues.KindBug || t.Issue == 0 || t.ClosedTag != "" || issueNow().Sub(t.DecidedAt) > issueWatchDays*24*time.Hour {
+		if t == nil || t.Kind != issues.KindBug || t.Issue == 0 || t.ClosedTag != "" || t.Finished || issueNow().Sub(t.DecidedAt) > issueWatchDays*24*time.Hour {
 			continue
 		}
 		refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
@@ -410,12 +410,21 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 		waiting := false
 		for _, r := range refs {
 			info, err := issueGitHub.Commit(r.Repo, r.SHA)
-			if err != nil || !issues.References(info.Message, r.Repo, t.Repo, t.Issue) {
+			if err != nil {
+				waiting = true // evidence we cannot read holds the close back
+				break
+			}
+			if !issues.References(info.Message, r.Repo, t.Repo, t.Issue) || !t.InCycle(info.Date) {
 				continue
 			}
 			rels, ok := releases[r.Repo]
 			if !ok {
-				rels, _ = fetchRepoReleases(r.Repo)
+				var relErr error
+				rels, relErr = fetchRepoReleases(r.Repo)
+				if relErr != nil {
+					waiting = true
+					break
+				}
 				releases[r.Repo] = rels
 			}
 			title, _, _ := strings.Cut(info.Message, "\n")
@@ -514,6 +523,9 @@ func issueAudit(cfg config.Config, days int) []string {
 			lines = append(lines, fmt.Sprintf("%s: bug with no issue", id))
 			continue
 		}
+		if t.Finished {
+			continue
+		}
 		if t.NoFixReason != "" {
 			lines = append(lines, fmt.Sprintf("%s: %s reported done without a fix commit: %s", id, t.IssueRef(), t.NoFixReason))
 		}
@@ -539,7 +551,7 @@ func fixNamesIssue(rec state.ChatRecord) bool {
 	}
 	for _, r := range refs {
 		info, err := issueGitHub.Commit(r.Repo, r.SHA)
-		if err == nil && issues.References(info.Message, r.Repo, t.Repo, t.Issue) && issues.NamesIssueInTest(info.Files, t.Issue) {
+		if err == nil && issues.References(info.Message, r.Repo, t.Repo, t.Issue) && t.InCycle(info.Date) && issues.NamesIssueInTest(info.Files, t.Issue) {
 			return true
 		}
 	}

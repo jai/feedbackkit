@@ -14,13 +14,15 @@ import (
 
 // GitHub keeps issues and commits in memory and records every write.
 type GitHub struct {
-	mu        sync.Mutex
-	Repos     map[string]bool // repo -> private
-	Issues    map[string]*FakeIssue
-	Commits   map[string]issues.CommitInfo // "repo@sha"
-	Refs      map[string][]issues.CommitRef // "repo#n"
-	Writes    []string
-	FailList  error
+	mu       sync.Mutex
+	Repos    map[string]bool // repo -> private
+	Issues   map[string]*FakeIssue
+	Commits  map[string]issues.CommitInfo  // "repo@sha"
+	Refs     map[string][]issues.CommitRef // "repo#n"
+	Writes   []string
+	FailList error
+	// FailClose fails the next SetState to "closed" once.
+	FailClose error
 	nextIssue map[string]int
 }
 
@@ -125,6 +127,11 @@ func (g *GitHub) SetState(repo string, n int, state, reason string) error {
 	i, ok := g.Issues[key(repo, n)]
 	if !ok {
 		return errors.New("no such issue")
+	}
+	if state == "closed" && g.FailClose != nil {
+		err := g.FailClose
+		g.FailClose = nil
+		return err
 	}
 	i.State, i.StateReason = state, reason
 	g.write("state %s#%d %s %s", repo, n, state, reason)

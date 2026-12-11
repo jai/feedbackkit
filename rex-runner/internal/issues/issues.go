@@ -89,13 +89,16 @@ type Triage struct {
 	SkipReason  string `json:"skip_reason,omitempty"`
 	NoFixReason string `json:"no_fix_reason,omitempty"`
 	// FixCommits are owner/repo@sha commits that reference the issue and touch a test, as `report --status done` found them.
-	FixCommits []string   `json:"fix_commits,omitempty"`
-	ClosedTag  string     `json:"closed_tag,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	Attempts   int        `json:"attempts,omitempty"`
-	Since      time.Time  `json:"since,omitzero"`
-	DecidedAt  time.Time  `json:"decided_at,omitzero"`
-	Overrides  []Override `json:"overrides,omitempty"`
+	FixCommits []string `json:"fix_commits,omitempty"`
+	ClosedTag  string   `json:"closed_tag,omitempty"`
+	// Finished says the chat had already finished when its issue was opened (the backfill): the issue was closed at
+	// once, and no release closes or audits it.
+	Finished  bool       `json:"finished,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	Attempts  int        `json:"attempts,omitempty"`
+	Since     time.Time  `json:"since,omitzero"`
+	DecidedAt time.Time  `json:"decided_at,omitzero"`
+	Overrides []Override `json:"overrides,omitempty"`
 }
 
 // IssueRef is "owner/repo#N".
@@ -104,6 +107,16 @@ func (t *Triage) IssueRef() string {
 		return ""
 	}
 	return fmt.Sprintf("%s#%d", t.Repo, t.Issue)
+}
+
+// InCycle says whether a commit dated date (RFC 3339) belongs to this chat's time with its issue: made after the chat
+// was linked to it. An earlier fix of a bug that came back is not a fix of the regression. An unreadable date is not.
+func (t *Triage) InCycle(date string) bool {
+	at, err := time.Parse(time.RFC3339, date)
+	if err != nil {
+		return false
+	}
+	return t.DecidedAt.IsZero() || !at.Before(t.DecidedAt)
 }
 
 // Report is the chat as triage reads it: its title and first message.

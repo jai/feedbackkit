@@ -56,6 +56,9 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 		}
 	}
 	out := Outcome{}
+	if prev != nil && prev.Issue != 0 && prev.Action != "" {
+		return tr.resume(*prev, t.Attempts, opt)
+	}
 	fail := func(err error) Outcome {
 		t.Status = StatusPending
 		t.Error = clip(err.Error(), 300)
@@ -128,27 +131,52 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 	return done()
 }
 
-// link joins the chat to an earlier issue: a closed one is reopened as a regression, unless the chat already finished.
-func (tr Tracker) link(t *Triage, out *Outcome, r Report, repo string, c Candidate, opt Options) error {
-	t.Issue, t.URL = c.Number, IssueURL(repo, c.Number)
-	if c.State == "closed" && !opt.Closed {
-		t.Action, t.PriorState, t.PriorReason = ActionReopened, c.State, c.StateReason
-		out.Plan = append(out.Plan, fmt.Sprintf("reopen %s#%d as a regression", repo, c.Number))
-		if opt.DryRun {
-			return nil
+// resume finishes a triage whose issue was already opened, reopened or linked before a later step failed: it never
+// asks the judge again or opens a second issue, and keeps the reopened issue's earlier state for an undo.
+func (tr Tracker) resume(prev Triage, attempts int, opt Options) Outcome {
+	t := prev
+	t.Attempts = attempts
+	out := Outcome{Plan: []string{fmt.Sprintf("resume %s (%s)", t.IssueRef(), t.Action)}}
+	if t.Action == ActionOpened && t.Finished && !opt.DryRun {
+		if err := tr.GH.SetState(t.Repo, t.Issue, "closed", "completed"); err != nil {
+			t.Status, t.Error = StatusPending, clip("close the finished chat's issue: "+err.Error(), 300)
+			out.Triage = t
+			return out
 		}
-		if err := tr.GH.SetState(repo, c.Number, "open", "reopened"); err != nil {
-			return fmt.Errorf("reopen: %w", err)
-		}
-		_ = tr.GH.AddLabels(repo, c.Number, []string{RegressionLabel})
-		return tr.GH.Comment(repo, c.Number, fmt.Sprintf("Seen again in Feedback chat %s on %s. Reopened as a regression.", r.Chat, r.At.UTC().Format("2006-01-02")))
 	}
-	t.Action = ActionLinked
-	out.Plan = append(out.Plan, fmt.Sprintf("link to %s#%d (%s)", repo, c.Number, c.State))
-	if opt.DryRun {
+	t.Status, t.Error = StatusDone, ""
+	if t.DecidedAt.IsZero() {
+		t.DecidedAt = tr.now()
+	}
+	out.Triage = t
+	return out
+}
+
+// link joins the chat to an earlier issue: a closed one is reopened as a regression, unless the chat already finished.
+// The triage names the issue only once the reopen succeeded; a label or comment that fails does not undo it.
+func (tr Tracker) link(t *Triage, out *Outcome, r Report, repo string, c Candidate, opt Options) error {
+	day := r.At.UTC().Format("2006-01-02")
+	if c.State == "closed" && !opt.Closed {
+		out.Plan = append(out.Plan, fmt.Sprintf("reopen %s#%d as a regression", repo, c.Number))
+		if !opt.DryRun {
+			if err := tr.GH.SetState(repo, c.Number, "open", "reopened"); err != nil {
+				return fmt.Errorf("reopen: %w", err)
+			}
+		}
+		t.Issue, t.URL = c.Number, IssueURL(repo, c.Number)
+		t.Action, t.PriorState, t.PriorReason = ActionReopened, c.State, c.StateReason
+		if !opt.DryRun {
+			_ = tr.GH.AddLabels(repo, c.Number, []string{RegressionLabel})
+			_ = tr.GH.Comment(repo, c.Number, fmt.Sprintf("Seen again in Feedback chat %s on %s. Reopened as a regression.", r.Chat, day))
+		}
 		return nil
 	}
-	return tr.GH.Comment(repo, c.Number, fmt.Sprintf("Also seen in Feedback chat %s on %s.", r.Chat, r.At.UTC().Format("2006-01-02")))
+	t.Issue, t.URL, t.Action = c.Number, IssueURL(repo, c.Number), ActionLinked
+	out.Plan = append(out.Plan, fmt.Sprintf("link to %s#%d (%s)", repo, c.Number, c.State))
+	if !opt.DryRun {
+		_ = tr.GH.Comment(repo, c.Number, fmt.Sprintf("Also seen in Feedback chat %s on %s.", r.Chat, day))
+	}
+	return nil
 }
 
 // open opens a new issue from the template; for a finished chat it closes it at once.
@@ -167,7 +195,7 @@ func (tr Tracker) open(t *Triage, out *Outcome, r Report, repo string, f Fields,
 	if err != nil {
 		return fmt.Errorf("open issue: %w", err)
 	}
-	t.Issue, t.URL = issue.Number, issue.URL
+	t.Issue, t.URL, t.Finished = issue.Number, issue.URL, opt.Closed
 	if t.URL == "" {
 		t.URL = IssueURL(repo, issue.Number)
 	}
@@ -209,6 +237,9 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	}
 	next := t
 	next.Issue, next.URL, next.Action, next.PriorState, next.PriorReason, next.Related = 0, "", "", "", "", from
+	// The new issue starts its own life: nothing of the old one's fix, release or audit carries over.
+	next.ClosedTag, next.FixCommits, next.NoFixReason, next.Gated, next.Finished = "", nil, "", false, false
+	next.MatchConfidence, next.MatchReason, next.DecidedAt = 0, "", tr.now()
 	next.Overrides = append(next.Overrides, Override{At: tr.now(), From: from, Why: why})
 	if err := tr.open(&next, &out, r, repo, *t.Fields, private, opt); err != nil {
 		return Outcome{}, err

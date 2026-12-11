@@ -32,8 +32,8 @@ func tracker(t *testing.T, gh *issuestest.GitHub, answers ...issuestest.Answer) 
 func TestAlarmsAndTestPingsNeedNoModel(t *testing.T) {
 	cases := map[string]string{
 		"[Release Clock] Release stuck: Example App v1.2.3": issues.KindAlarm,
-		"E2E fbe2e-123 for owner/repo#1. Reply ok.":          issues.KindTest,
-		"[Cutover test 2] Please reply ack":                  issues.KindTest,
+		"E2E fbe2e-123 for owner/repo#1. Reply ok.":         issues.KindTest,
+		"[Cutover test 2] Please reply ack":                 issues.KindTest,
 	}
 	for text, want := range cases {
 		tr, j := tracker(t, issuestest.NewGitHub(nil))
@@ -226,6 +226,7 @@ func TestCommitsReferenceTheirIssueOnlyInTheSameRepo(t *testing.T) {
 		{"Refs #123", "owner/app", false},
 		{"see #12", "owner/app", false},
 		{"https://github.com/owner/app/issues/12", "owner/kit", true},
+		{"https://github.com/owner/app/issues/120", "owner/kit", false},
 	}
 	for _, c := range cases {
 		if got := issues.References(c.msg, c.commitRepo, "owner/app", 12); got != c.want {
@@ -264,5 +265,39 @@ func TestTheJudgesAnswerIsReadFromProseAndBadKindsFail(t *testing.T) {
 	c, err := issues.Classify(context.Background(), j, report("x"))
 	if err != nil || c.Kind != issues.KindBug || c.Confidence != 1 || c.Fields.Title != "A title" {
 		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestARetryAfterAPartFailedNeverOpensASecondIssue(t *testing.T) {
+	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+	gh.FailClose = errors.New("server error")
+	tr, j := tracker(t, gh, issuestest.Bug("Save", "s", "Settings"), issuestest.MatchAnswer(0, 0))
+	first := tr.Triage(context.Background(), report("save"), "owner/app", nil, issues.Options{Closed: true})
+	if first.Triage.Status != issues.StatusPending || first.Triage.Issue != 1 || !first.Triage.Finished {
+		t.Fatalf("%+v", first.Triage)
+	}
+	asked := len(j.Prompts)
+	second := tr.Triage(context.Background(), report("save"), "owner/app", &first.Triage, issues.Options{})
+	if second.Triage.Status != issues.StatusDone || second.Triage.Issue != 1 || gh.Issue("owner/app", 1).State != "closed" {
+		t.Fatalf("%+v", second.Triage)
+	}
+	if _, ok := gh.Issues["owner/app#2"]; ok || len(j.Prompts) != asked {
+		t.Fatal("the retry asked the judge again or opened a second issue")
+	}
+}
+
+func TestAnUnlinkedChatsNewIssueCarriesNothingOfTheOldOnesLife(t *testing.T) {
+	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+	gh.Add("owner/app", 3, "Save does nothing", "open", "", "bug")
+	tr, _ := tracker(t, gh, issuestest.Bug("Save", "s", "Settings"), issuestest.MatchAnswer(3, 0.9))
+	out := tr.Triage(context.Background(), report("save"), "owner/app", nil, issues.Options{})
+	linked := out.Triage
+	linked.ClosedTag, linked.FixCommits, linked.NoFixReason = "v1.0.0", []string{"owner/app@abc"}, "none"
+	un, err := tr.Unlink(context.Background(), report("save"), linked, "not #3", issues.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if un.Triage.ClosedTag != "" || un.Triage.FixCommits != nil || un.Triage.NoFixReason != "" || un.Triage.DecidedAt.IsZero() {
+		t.Fatalf("%+v", un.Triage)
 	}
 }
