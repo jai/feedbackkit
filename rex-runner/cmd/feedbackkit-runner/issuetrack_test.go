@@ -993,3 +993,22 @@ func TestAnExpiredChatDoesNotHoldBackTheReleaseCloseOfItsRepo(t *testing.T) {
 		t.Fatal("an issue the cut-off list does not reach was closed")
 	}
 }
+
+func TestAFinishedChatsShippedFixThatNamesItsIssueStillCounts(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	gh.Add("owner/repo", 5, "Save does nothing", "open", "", "bug").CreatedAt = now.Add(-30 * 24 * time.Hour)
+	fix := strings.Repeat("9", 40)
+	// The fix names the issue and is in its cycle, but predates the first-seen given by hand.
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: fix, Date: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339), Message: "fix: save\n\nRefs #5", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "")
+	tr := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "owner/repo", Issue: 5, Action: issues.ActionLinked, Finished: true, ReportAt: now.Add(-10 * 24 * time.Hour), DecidedAt: now, CycleStart: now.Add(-30 * 24 * time.Hour)}
+	shippedRec := fmt.Sprintf(`{"commits":[{"sha":"%s","url":"https://github.com/owner/repo/commit/%s"}]}`, fix, fix)
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", Triage: &tr, Shipped: json.RawMessage(shippedRec)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatalf("a fix that names its issue in its cycle was refused: %v", err)
+	}
+}

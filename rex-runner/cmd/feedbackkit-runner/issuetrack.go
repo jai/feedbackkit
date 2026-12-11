@@ -448,11 +448,13 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 		if err != nil {
 			continue
 		}
+		names := issues.References(info.Message, r.Repo, t.Repo, t.Issue) && t.InCycle(info.Date)
+		shippedSinceBegan := false
 		if alreadyFixed && own[r.Repo+"@"+r.SHA] {
-			if at, err := time.Parse(time.RFC3339, info.Date); err != nil || at.Before(t.ReportAt) {
-				continue
-			}
-		} else if !issues.References(info.Message, r.Repo, t.Repo, t.Issue) || !t.InCycle(info.Date) {
+			at, err := time.Parse(time.RFC3339, info.Date)
+			shippedSinceBegan = err == nil && !at.Before(t.ReportAt)
+		}
+		if !names && !shippedSinceBegan {
 			continue
 		}
 		ref := r.Repo + "@" + shortSHA(r.SHA)
