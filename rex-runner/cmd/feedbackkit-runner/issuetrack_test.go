@@ -677,3 +677,29 @@ func TestUndoingAFinishedChatsMatchOpensItsNewIssueClosed(t *testing.T) {
 		t.Fatalf("%+v %v", out.Triage, err)
 	}
 }
+
+func TestAFinishedChatsNewIssueThatFailsToCloseIsClosedOnRetryNotOpenedAgain(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 3, "Save does nothing", "open", "", "bug")
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.95)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{ForceBug: true, Closed: true}); err != nil {
+		t.Fatal(err)
+	}
+	gh.FailClose = errors.New("server error")
+	if _, err := unlinkChat(context.Background(), cfg, "fb_1", 3, "not #3", issues.Options{}); err == nil {
+		t.Fatal("the failed close was not reported")
+	}
+	made := triageOf(t, cfg, "fb_1").Issue
+	if made == 0 || made == 3 {
+		t.Fatalf("the created issue was forgotten: %+v", triageOf(t, cfg, "fb_1"))
+	}
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{})
+	if err != nil || out.Triage.Issue != made || gh.Issue("owner/repo", made).State != "closed" || gh.Issue("owner/repo", made+1) != nil {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}

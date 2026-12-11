@@ -276,8 +276,10 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	next.Overrides = append(next.Overrides, Override{At: tr.now(), From: from, Why: why})
 	if err := tr.open(&next, &out, r, repo, *t.Fields, private, opt); err != nil {
 		// #from is already put back: keep the chat pending, a bug, never to join #from again, so a retry opens its issue.
-		next.Status, next.Error, next.Forced, next.Action, next.Issue, next.URL = StatusPending, clip(err.Error(), 300), true, "", 0, ""
-		next.Attempts = 1
+		next.Status, next.Error, next.Forced, next.Attempts = StatusPending, clip(err.Error(), 300), true, 1
+		if next.Issue == 0 {
+			next.Action, next.URL = "", "" // nothing created: the retry opens it
+		} // else created but not closed: the retry resumes and closes that one
 		out.Triage = next
 		return out, err
 	}
