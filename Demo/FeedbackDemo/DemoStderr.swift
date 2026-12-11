@@ -7,7 +7,7 @@ import Foundation
 /// XCTest launches the app with `OS_ACTIVITY_DT_MODE` set, and the unified log copies every line to stderr whenever
 /// that variable exists, whatever its value. XCTest's own in-app query logging adds 1-4 MB per test. On hosted runners
 /// stderr is a pseudo-terminal drained slowly, so the main thread blocked in `writev` for seconds in the middle of a
-/// query, and queries timed out (#58). Writes to /dev/null never block; the unified log still records every line.
+/// query, and queries timed out (#58). Writes to /dev/null never block; the unified log itself is unchanged.
 enum DemoStderr {
     static func discardIfRequested() {
         guard ProcessInfo.processInfo.environment["FEEDBACKDEMO_DISCARD_STDERR"] == "1" else { return }
