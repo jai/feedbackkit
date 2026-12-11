@@ -31,6 +31,7 @@ func (tr Tracker) LinkTo(ctx context.Context, r Report, prev *Triage, repo strin
 	}
 	if prev != nil {
 		t.Attempts, t.Overrides = prev.Attempts+1, prev.Overrides
+		t.ReportText, t.ReportAt = prev.ReportText, prev.ReportAt // what was given by hand stays with the chat
 		if !prev.Since.IsZero() {
 			t.Since = prev.Since
 		}

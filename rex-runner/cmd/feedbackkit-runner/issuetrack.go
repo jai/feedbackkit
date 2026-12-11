@@ -65,16 +65,22 @@ func chatIDOf(raw string) string {
 
 // reportOf is the chat as triage reads it: its title and the sender's first message.
 func reportOf(rec state.ChatRecord) issues.Report {
+	r := rawReportOf(rec)
+	// A first-seen time given by hand (`issue open --first-seen`) dates every report of the chat, an undo's too.
+	if rec.Triage != nil {
+		r.At = firstSeenAt(rec, r.At, rec.Triage.ReportAt)
+	}
+	return r
+}
+
+// rawReportOf is the chat's report from its record alone, before any time given by hand.
+func rawReportOf(rec state.ChatRecord) issues.Report {
 	r := issues.Report{Chat: rec.ChatID, Title: rec.Title, At: issueNow()}
 	if len(rec.UserMessages) > 0 {
 		r.Text = rec.UserMessages[0].Text
 		if at, err := time.Parse(time.RFC3339, rec.UserMessages[0].At); err == nil {
 			r.At = at
 		}
-	}
-	// A first-seen time given by hand (`issue open --first-seen`) dates every report of the chat, an undo's too.
-	if rec.Triage != nil {
-		r.At = firstSeenAt(rec, r.At, rec.Triage.ReportAt)
 	}
 	return r
 }
@@ -112,7 +118,7 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 				return fmt.Errorf("chat %s is already tracked as %s", chatID, t.IssueRef())
 			}
 		}
-		r := reportOf(rec)
+		r := rawReportOf(rec) // a time given by hand is applied once, below
 		r.Build = build
 		if strings.TrimSpace(text) == "" && rec.Triage != nil {
 			text = rec.Triage.ReportText // given by hand on an earlier try

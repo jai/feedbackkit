@@ -741,3 +741,26 @@ func TestAnUndoKeepsTheFirstSeenGivenByHand(t *testing.T) {
 		t.Fatalf("%v %s", err, gh.Issue("owner/repo", out.Triage.Issue).Body)
 	}
 }
+
+func TestACorrectedFirstSeenWinsAndAMoveKeepsIt(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{{When: "You sort", Err: errors.New("model unavailable")}}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{ForceBug: true, FirstSeen: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}); out.Triage.Status != issues.StatusPending {
+		t.Fatalf("expected the first try to stay pending: %+v", out.Triage)
+	}
+	j.Answers = []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(0, 0)}
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{FirstSeen: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)})
+	if err != nil || !strings.Contains(gh.Issue("owner/repo", out.Triage.Issue).Body, "First seen:** 2026-01-03") {
+		t.Fatalf("%v %s", err, gh.Issue("owner/repo", out.Triage.Issue).Body)
+	}
+	gh.Add("owner/repo", 9, "Older save bug", "open", "", "feedback", "bug")
+	moved, err := linkChatTo(context.Background(), cfg, "fb_1", "", 9, true, issues.Options{})
+	if err != nil || !moved.Triage.ReportAt.Equal(time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("%+v %v", moved.Triage, err)
+	}
+}
