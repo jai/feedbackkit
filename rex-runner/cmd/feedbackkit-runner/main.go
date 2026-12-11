@@ -832,7 +832,12 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 			log.Printf("skip resume %s: %v", m.ChatID, err)
 			continue
 		}
-		cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), config.LoadRuntimeGitTemplateDir(cfg.StateDir))
+		template, err := ensureHookTemplate(cfg)
+		if err != nil {
+			log.Printf("resume %s: its new clones will have no commit hooks: %v", m.ChatID, err)
+			template = config.LoadRuntimeGitTemplateDir(cfg.StateDir)
+		}
+		cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), template)
 		label := m.RexWindowLabel
 		if label == "" {
 			label = m.ChatID
@@ -1065,7 +1070,12 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), config.LoadRuntimeGitTemplateDir(cfg.StateDir))
+	// Every clone the builder makes starts with the repo's commit and push hooks, or the builder does not start.
+	template, err := ensureHookTemplate(cfg)
+	if err != nil {
+		return fmt.Errorf("spawn refused: the builder's clones would have no commit hooks: %w", err)
+	}
+	cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), template)
 	if *dryRun {
 		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s effort=%s overridden=%v cmd=%q\n",
 			*chatID, runDir, sel.ActualAgent, sel.ActualModel, requestedEffort, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
@@ -1192,6 +1202,23 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 
 	if *chatID == "" || strings.TrimSpace(*summary) == "" {
 		return errors.New("--chat and --summary are required")
+	}
+	// A clone without hooks gets them now; a done report waits until every clone has them.
+	if runDir := filepath.Join(cfg.RunsDir, *chatID); *chatID != "" && filepath.IsLocal(*chatID) {
+		installed, problems := ensureCloneHooks(runDir)
+		for _, c := range installed {
+			fmt.Printf("installed the commit and push hooks in %s\n", c)
+		}
+		if len(problems) > 0 {
+			var lines []string
+			for _, p := range problems {
+				lines = append(lines, p.Clone+": "+p.Why)
+			}
+			if *statusStr == string(state.StatusDone) {
+				return fmt.Errorf("report --status done refused: clones without commit hooks:\n%s", strings.Join(lines, "\n"))
+			}
+			fmt.Fprintf(os.Stderr, "warning: clones without commit hooks:\n%s\n", strings.Join(lines, "\n"))
+		}
 	}
 	if *statusStr == string(state.StatusDone) {
 		if err := requireFix(cfg, *chatID, *noFixReason); err != nil {
