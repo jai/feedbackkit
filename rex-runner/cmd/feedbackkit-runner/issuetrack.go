@@ -72,7 +72,20 @@ func reportOf(rec state.ChatRecord) issues.Report {
 			r.At = at
 		}
 	}
+	// A first-seen time given by hand (`issue open --first-seen`) dates every report of the chat, an undo's too.
+	if rec.Triage != nil {
+		r.At = firstSeenAt(rec, r.At, rec.Triage.ReportAt)
+	}
 	return r
+}
+
+// firstSeenAt is the report's time with a hand-given first-seen applied: it wins when the record keeps no message
+// time, or when it is earlier.
+func firstSeenAt(rec state.ChatRecord, at, given time.Time) time.Time {
+	if !given.IsZero() && (len(rec.UserMessages) == 0 || at.After(given)) {
+		return given
+	}
+	return at
 }
 
 var errNoChat = errors.New("no chat record")
@@ -110,9 +123,7 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 		if opt.FirstSeen.IsZero() && rec.Triage != nil {
 			opt.FirstSeen = rec.Triage.ReportAt // given by hand on an earlier try
 		}
-		if !opt.FirstSeen.IsZero() && (len(rec.UserMessages) == 0 || r.At.After(opt.FirstSeen)) {
-			r.At = opt.FirstSeen
-		}
+		r.At = firstSeenAt(rec, r.At, opt.FirstSeen)
 		if strings.TrimSpace(r.Text) == "" {
 			r.Text = r.Title // a screenshot or video sent with no words: its title is all there is
 		}

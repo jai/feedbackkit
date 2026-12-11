@@ -722,3 +722,22 @@ func TestFirstSeenGivenByHandDatesTheIssueAndSurvivesARetry(t *testing.T) {
 		t.Fatalf("%+v %v %s", out.Triage, err, gh.Issue("owner/repo", out.Triage.Issue).Body)
 	}
 }
+
+func TestAnUndoKeepsTheFirstSeenGivenByHand(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 3, "Save does nothing", "open", "", "feedback", "bug")
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.95)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", Title: "Save does nothing"}); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := triageChat(context.Background(), cfg, "fb_1", "", "save broke", issues.Options{ForceBug: true, FirstSeen: seen}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := unlinkChat(context.Background(), cfg, "fb_1", 3, "not #3", issues.Options{})
+	if err != nil || !strings.Contains(gh.Issue("owner/repo", out.Triage.Issue).Body, "First seen:** 2026-01-02") {
+		t.Fatalf("%v %s", err, gh.Issue("owner/repo", out.Triage.Issue).Body)
+	}
+}
