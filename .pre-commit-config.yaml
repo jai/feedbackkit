@@ -7,6 +7,8 @@ repos:
         name: Fix and stage changed files
         entry: bash -c 'make fix FILES="$*" && git add -- "$@"' --
         language: system
+        # One batch at a time: parallel batches each run git add and fail on the index lock.
+        require_serial: true
       - id: lint-kit
         name: Lint FeedbackKit
         entry: make lint-kit
