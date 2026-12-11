@@ -38,11 +38,34 @@ extension FeedbackThread {
 
 extension FeedbackRequestsModel {
     /// How many chats need the sender: each has a question of its agent's with no answer yet. Chats archived on this
-    /// device and chats that ended are left out, as the list shows no Needs you for them. Observable, and there
+    /// device and chats that ended are left out, as the list shows no Needs you for them; a new question in an
+    /// archived chat unarchives it, so it counts (#43). Observable, and there
     /// without the Feedback screen: from the list the device kept at once, then from each read (`refresh`,
     /// `received`, an open chat's changes). Give it to `.badge`, which shows nothing for zero.
     public var needsAttentionCount: Int {
         visibleThreads.count(where: \.needsAttention)
+    }
+
+    /// Brings back each archived chat whose agent asked a new question (#43), as a mail client unarchives a thread on
+    /// a new message: it counts in `needsAttentionCount` and shows in Needs you. A chat archived while it already
+    /// asked stays archived; only a question that `before` did not have unarchives.
+    func unarchiveNewQuestions(from before: [FeedbackThread], to after: [FeedbackThread]) {
+        guard !archived.isEmpty else {
+            return
+        }
+        let listed = Set(before.map(\.id))
+        let asked = Set(before.filter(\.needsAttention).map(\.id))
+        for thread in after where thread.needsAttention && archived.contains(thread.id)
+            && listed.contains(thread.id) && !asked.contains(thread.id) {
+            setArchived(archived.subtracting([thread.id]), changedThreadID: thread.id, isArchiving: false)
+        }
+    }
+
+    /// The list just read, put in place of the one shown, with any chat it newly asks in brought out of the archive.
+    func applyRead(_ read: FeedbackList, prepared: FeedbackPreparedRefreshSearch) {
+        let before = list.threads
+        applyPreparedList(read, prepared: prepared)
+        unarchiveNewQuestions(from: before, to: read.threads)
     }
 
     /// A push from FeedbackKit's Worker arrived or was tapped (`FeedbackPush(userInfo:)`): a question counts at once,

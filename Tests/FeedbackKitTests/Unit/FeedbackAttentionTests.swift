@@ -57,6 +57,32 @@ struct FeedbackAttentionTests {
         #expect(model.needsAttentionCount == 2)
     }
 
+    /// A question that arrives in an archived chat brings it back (#43): the chat leaves the archive and counts, as
+    /// a mail client unarchives a thread on a new message. A chat archived while it already asked stays archived.
+    @Test func aQuestionInAnArchivedChatUnarchivesItAndCounts() async {
+        let worker = FeedbackHTTP(list: Self.list(Self.row("sesn_1", Self.queued), Self.row("sesn_2", Self.asks)))
+        let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await model.refresh()
+        model.archive("sesn_1")
+        model.archive("sesn_2")
+        #expect(model.needsAttentionCount == 0)
+
+        worker.lists(Self.list(Self.row("sesn_1", Self.asks), Self.row("sesn_2", Self.asks)))
+        await model.refresh()
+
+        #expect(model.needsAttentionCount == 1, "the new question counts")
+        #expect(model.archived == ["sesn_2"], "the chat that asked anew is unarchived; the one archived asking is not")
+        #expect(model.displayedNeedsYouThreads.map(\.id) == ["sesn_1"])
+
+        worker.lists(Self.list(Self.row("sesn_1", Self.asks), Self.row("sesn_2", Self.queued)))
+        await model.refresh()
+        model.archive("sesn_1")
+        worker.lists(nil, status: 503)
+        await model.received(FeedbackPush(chat: "sesn_2", kind: .reply, asks: true))
+        #expect(model.archived == ["sesn_1"], "a question's push unarchives too, before any read")
+        #expect(model.needsAttentionCount == 1)
+    }
+
     /// At launch the badge is what the device kept, before any read and without the Feedback screen.
     @Test func theCountIsThereFromTheKeptListBeforeAnyRead() async {
         let memory = Memory()

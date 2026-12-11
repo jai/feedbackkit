@@ -165,7 +165,7 @@ extension FeedbackRequestsModel {
             } else if !list.threads.isEmpty {
                 pinCurrentPresentation()
             }
-            applyPreparedList(read, prepared: prepared)
+            applyRead(read, prepared: prepared)
             seedUnreadBaselineIfNeeded(from: read.threads)
             pruneUnreadWatermarks(toLive: read.threads)
             listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
@@ -228,7 +228,9 @@ extension FeedbackRequestsModel {
         if !list.threads.isEmpty {
             pinCurrentPresentation()
         }
-        applyIncrementalThreadUpdate(at: index, previous: list.threads[index], updated: changed)
+        let previous = list.threads[index]
+        applyIncrementalThreadUpdate(at: index, previous: previous, updated: changed)
+        unarchiveNewQuestions(from: [previous], to: [changed])
         listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
         listPresentation.syncPromotedNeedsYou(
             needsYouFeedbackThreads,
@@ -369,7 +371,7 @@ extension FeedbackRequestsModel {
         setArchived(archived.subtracting([thread]), changedThreadID: thread, isArchiving: false)
     }
 
-    private func setArchived(_ threads: Set<String>, changedThreadID: String, isArchiving: Bool) {
+    func setArchived(_ threads: Set<String>, changedThreadID: String, isArchiving: Bool) {
         applyArchiveMutation(nextArchived: threads, changedThreadID: changedThreadID, isArchiving: isArchiving)
         defaults?.set(threads.sorted(), forKey: Self.archivedKey)
     }
