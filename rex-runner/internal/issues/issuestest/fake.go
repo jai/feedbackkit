@@ -106,6 +106,18 @@ func (g *GitHub) Candidates(repo string, since time.Time) ([]issues.Candidate, e
 	return out, nil
 }
 
+func (g *GitHub) CreatedSince(repo string, since time.Time) ([]issues.Candidate, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []issues.Candidate
+	for k, i := range g.Issues {
+		if strings.HasPrefix(k, repo+"#") && !i.PullRequest && !i.CreatedAt.Before(since) {
+			out = append(out, issues.Candidate{Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, StateReason: i.StateReason, CreatedAt: i.CreatedAt})
+		}
+	}
+	return out, nil
+}
+
 func (g *GitHub) Create(repo, title, body string, labels []string) (issues.Issue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -116,7 +128,7 @@ func (g *GitHub) Create(repo, title, body string, labels []string) (issues.Issue
 	}
 	g.nextIssue[repo]++
 	n := g.nextIssue[repo]
-	i := &FakeIssue{Issue: issues.Issue{Number: n, URL: issues.IssueURL(repo, n), State: "open"}, Title: title, Body: body, Labels: append([]string(nil), labels...)}
+	i := &FakeIssue{Issue: issues.Issue{Number: n, URL: issues.IssueURL(repo, n), State: "open"}, Title: title, Body: body, Labels: append([]string(nil), labels...), CreatedAt: time.Now().UTC()}
 	g.Issues[key(repo, n)] = i
 	g.write("create %s#%d", repo, n)
 	return i.Issue, nil

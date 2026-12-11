@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,7 +20,9 @@ import (
 
 // linkChatTo ties a chat to an issue a person names (`issue link`): for a chat whose bug already has an issue that
 // matching would not find, such as one without the feedback label.
-func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, number int, opt issues.Options) (issues.Outcome, error) {
+// With replace, a chat already tracked elsewhere moves: its old issue is given up (issues.Tracker.Detach) once the
+// new link is saved.
+func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, number int, replace bool, opt issues.Options) (issues.Outcome, error) {
 	chatID = chatIDOf(chatID)
 	var out issues.Outcome
 	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
@@ -33,22 +36,48 @@ func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, num
 		if repo == "" {
 			return errors.New("the chat names no repo: pass --repo")
 		}
+		var old *issues.Triage
 		if t := rec.Triage; t != nil && t.Issue != 0 {
 			if t.Repo == repo && t.Issue == number {
 				out = issues.Outcome{Triage: *t, Plan: []string{"already linked"}}
 				return nil
 			}
-			return fmt.Errorf("chat %s is tracked as %s; unlink it first", chatID, t.IssueRef())
+			if !replace {
+				return fmt.Errorf("chat %s is tracked as %s; pass --replace to move it", chatID, t.IssueRef())
+			}
+			if t.Repo != repo {
+				return fmt.Errorf("chat %s is tracked on %s; a move stays in one repo", chatID, t.Repo)
+			}
+			cur := *t
+			old = &cur
 		}
 		tr, err := issueTracker(cfg)
 		if err != nil {
 			return err
 		}
 		out, err = tr.LinkTo(ctx, reportOf(rec), rec.Triage, repo, number, opt)
-		if err != nil || opt.DryRun {
+		if err != nil {
 			return err
 		}
-		return saveTriage(cfg, chatID, out.Triage)
+		if old != nil {
+			out.Triage.Overrides = append(out.Triage.Overrides, issues.Override{At: issueNow(), From: old.Issue, To: number, Why: "moved by hand"})
+		}
+		if !opt.DryRun {
+			if err := saveTriage(cfg, chatID, out.Triage); err != nil {
+				return err
+			}
+		}
+		if old == nil {
+			return nil
+		}
+		dopt := opt
+		dopt.KeepOpen = sharedIssue(cfg, chatID, old.Repo, old.Issue)
+		plan, err := tr.Detach(*old, chatID, number, dopt)
+		out.Plan = append(out.Plan, plan...)
+		if err != nil {
+			return fmt.Errorf("moved to #%d, but %s was not given up: %w", number, old.IssueRef(), err)
+		}
+		return nil
 	})
 	return out, err
 }
@@ -61,6 +90,9 @@ type rowRecord struct {
 	Issue int       `json:"issue"`
 	URL   string    `json:"url"`
 	At    time.Time `json:"at"`
+	// Pending marks an issue a run set out to open and did not record: the next run reads the repo's issues since
+	// At for it before it opens one.
+	Pending bool `json:"pending,omitempty"`
 }
 
 func loadRowLedger(cfg config.Config) (map[string]rowRecord, error) {
@@ -165,7 +197,7 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo}, Skipped: "released: no issue wanted"})
 				continue
 			}
-			if rec, ok := ledger[key]; ok {
+			if rec, ok := ledger[key]; ok && !rec.Pending {
 				done := issues.RowOutcome{Key: key, Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL, Action: "recorded"}
 				if r.Group != "" {
 					if prev, seen := planned[r.GroupKey(source)]; seen && prev.Issue != rec.Issue {
@@ -182,7 +214,7 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 				gk := r.GroupKey(source)
 				shared, ok := planned[gk]
 				if !ok {
-					if rec, done := ledger[gk]; done {
+					if rec, done := ledger[gk]; done && !rec.Pending {
 						shared, ok = issues.RowOutcome{Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL}, true
 					}
 				}
@@ -216,7 +248,17 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 			if grouped {
 				issueKey = r.GroupKey(source) // the issue is the group's: its marker names the group
 			}
-			out, err := tr.OpenRow(ctx, r.Row, issueKey, issues.Options{DryRun: dryRun})
+			var pending time.Time
+			if rec, ok := ledger[issueKey]; ok && rec.Pending {
+				pending = rec.At
+			} else if !dryRun && r.ExistingIssue == 0 {
+				// Say what is about to be opened before opening it, so a run that stops after GitHub took it is found.
+				ledger[issueKey] = rowRecord{Repo: r.Repo, At: issueNow(), Pending: true}
+				if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), ledger); err != nil {
+					return err
+				}
+			}
+			out, err := tr.OpenRow(ctx, r.Row, issueKey, pending, issues.Options{DryRun: dryRun})
 			out.Key = key
 			results = append(results, rowResult{RowOutcome: out})
 			if err != nil {
@@ -259,7 +301,7 @@ func readBackRow(row issues.Row, out issues.RowOutcome) error {
 		return fmt.Errorf("read back %s#%d: the title differs from what was sent", out.Repo, out.Issue)
 	}
 	for _, l := range append(append([]string(nil), issues.Labels...), row.Labels...) {
-		if !containsString(got.Labels, l) {
+		if !slices.ContainsFunc(got.Labels, func(h string) bool { return strings.EqualFold(h, l) }) {
 			return fmt.Errorf("read back %s#%d: label %s is missing", out.Repo, out.Issue, l)
 		}
 	}
@@ -267,15 +309,6 @@ func readBackRow(row issues.Row, out issues.RowOutcome) error {
 		return fmt.Errorf("read back %s#%d: it is %s, not %s", out.Repo, out.Issue, got.State, want)
 	}
 	return nil
-}
-
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // rowSummary counts a run's rows per repo and action.

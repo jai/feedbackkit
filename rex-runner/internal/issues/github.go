@@ -28,6 +28,9 @@ type GitHub interface {
 	AddLabels(repo string, number int, labels []string) error
 	RemoveLabel(repo string, number int, label string) error
 	Comment(repo string, number int, body string) error
+	// CreatedSince lists every issue created at or after since, newest first. A list too long to read whole is an
+	// error, never a partial list.
+	CreatedSince(repo string, since time.Time) ([]Candidate, error)
 	// OpenedAt is when the issue's current open spell began: its last reopen, else its creation.
 	OpenedAt(repo string, number int) (time.Time, error)
 	// Referencing lists the commits GitHub saw referencing the issue, in any repo. A timeline too long to read whole
@@ -175,6 +178,40 @@ func (i ghIssue) issue() Issue {
 
 // maxCandidatePages bounds Candidates: 100 issues a page, per label.
 const maxCandidatePages = 3
+
+func (g GH) CreatedSince(repo string, since time.Time) ([]Candidate, error) {
+	var out []Candidate
+	for page := 1; page <= maxTimelinePages; page++ {
+		q := url.Values{}
+		q.Set("state", "all")
+		q.Set("sort", "created")
+		q.Set("direction", "desc")
+		q.Set("per_page", "100")
+		q.Set("page", strconv.Itoa(page))
+		var list []ghIssue
+		if err := g.call(repo, "GET", "repos/"+repo+"/issues?"+q.Encode(), nil, &list); err != nil {
+			return nil, err
+		}
+		for _, i := range list {
+			if i.CreatedAt.Before(since) {
+				return out, nil
+			}
+			if i.PullRequest != nil {
+				continue
+			}
+			body := ""
+			if i.Body != nil {
+				body = *i.Body
+			}
+			it := i.issue()
+			out = append(out, Candidate{Number: i.Number, Title: i.Title, Body: body, State: it.State, StateReason: it.StateReason, CreatedAt: i.CreatedAt})
+		}
+		if len(list) < 100 {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("%s: more than %d pages of issues since %s", repo, maxTimelinePages, since.UTC().Format(time.RFC3339))
+}
 
 func (g GH) Candidates(repo string, since time.Time) ([]Candidate, error) {
 	seen := map[int]bool{}

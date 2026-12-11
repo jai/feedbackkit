@@ -69,7 +69,8 @@ func (tr Tracker) LinkTo(ctx context.Context, r Report, prev *Triage, repo strin
 func missingLabels(have, want []string) []string {
 	var missing []string
 	for _, l := range want {
-		if !slices.Contains(have, l) {
+		// GitHub matches label names without case and returns its own spelling.
+		if !slices.ContainsFunc(have, func(h string) bool { return strings.EqualFold(h, l) }) {
 			missing = append(missing, l)
 		}
 	}
@@ -198,7 +199,9 @@ const (
 // OpenRow gives a row its issue: an existing one gets the labels it lacks; otherwise an issue that already carries
 // the row's marker is reused, and only then is one opened (closed at once when the row says so). DryRun writes
 // nothing.
-func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, opt Options) (RowOutcome, error) {
+// pending, when set, is when an earlier run set out to open this row's issue and may have: the repo's issues since
+// then are read whole for the row's marker before a new one is opened.
+func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, pending time.Time, opt Options) (RowOutcome, error) {
 	out := RowOutcome{Key: key, Repo: row.Repo}
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -233,7 +236,7 @@ func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, opt Options)
 		}
 		return out, nil
 	}
-	if n, err := tr.findRow(row.Repo, key); err != nil {
+	if n, err := tr.findRow(row.Repo, key, pending); err != nil {
 		return out, err
 	} else if n > 0 {
 		out.Issue, out.URL, out.Action = n, IssueURL(row.Repo, n), RowFound
@@ -286,9 +289,12 @@ func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, opt Options)
 }
 
 // findRow looks for an issue that already carries the row's marker: one opened by a run that stopped before it
-// could record it.
-func (tr Tracker) findRow(repo, key string) (int, error) {
-	cands, err := tr.GH.Candidates(repo, tr.now().Add(-CandidateWindow))
+// could record it. Only a run that set out to open it can have, so with no pending time there is nothing to find.
+func (tr Tracker) findRow(repo, key string, pending time.Time) (int, error) {
+	if pending.IsZero() {
+		return 0, nil
+	}
+	cands, err := tr.GH.CreatedSince(repo, pending.Add(-time.Minute))
 	if err != nil {
 		return 0, fmt.Errorf("list issues: %w", err)
 	}

@@ -36,10 +36,10 @@ func TestLinkTiesAChatToANamedIssueAndLabelsIt(t *testing.T) {
 	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "tap broke"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{DryRun: true}); err != nil || len(gh.Writes) != 0 || !strings.Contains(strings.Join(out.Plan, ";"), "label owner/repo#7 feedback,bug") {
+	if out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, false, issues.Options{DryRun: true}); err != nil || len(gh.Writes) != 0 || !strings.Contains(strings.Join(out.Plan, ";"), "label owner/repo#7 feedback,bug") {
 		t.Fatalf("dry run: %+v %v %v", out.Plan, err, gh.Writes)
 	}
-	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{})
+	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, false, issues.Options{})
 	if err != nil || out.Triage.Issue != 7 || out.Triage.Action != issues.ActionLinked || out.Triage.Status != issues.StatusDone {
 		t.Fatalf("%+v %v", out.Triage, err)
 	}
@@ -49,11 +49,11 @@ func TestLinkTiesAChatToANamedIssueAndLabelsIt(t *testing.T) {
 	if err := requireTriaged(cfg, "fb_1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{}); err != nil {
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, false, issues.Options{}); err != nil {
 		t.Fatalf("a second link to the same issue: %v", err)
 	}
 	gh.Add("owner/repo", 8, "Other", "open", "", "feedback", "bug")
-	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 8, issues.Options{}); err == nil {
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 8, false, issues.Options{}); err == nil {
 		t.Fatal("linked a tracked chat to another issue")
 	}
 	if _, err := unlinkChat(context.Background(), cfg, "fb_1", 7, "not #7", issues.Options{}); err != nil {
@@ -69,7 +69,7 @@ func TestLinkingAFinishedChatToAClosedIssueLeavesItClosed(t *testing.T) {
 	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo"}); err != nil {
 		t.Fatal(err)
 	}
-	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{Closed: true})
+	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, false, issues.Options{Closed: true})
 	if err != nil || gh.Issue("owner/repo", 7).State != "closed" || !out.Triage.Finished {
 		t.Fatalf("%+v %v", out.Triage, err)
 	}
@@ -139,6 +139,11 @@ func TestARowWhoseIssueWasOpenedButNotRecordedIsFoundNotOpenedAgain(t *testing.T
 	path := writeRows(t, `{"id":"b-1","repo":"owner/repo","title":"Settings crash"}`)
 	i := gh.Add("owner/repo", 3, "Settings crash", "open", "", "feedback", "bug")
 	i.Body = "text\n\n" + issues.RowMarker("overhaul/ledger.jsonl#b-1")
+	i.CreatedAt = time.Now().UTC()
+	// The earlier run said it would open the row, then stopped before recording the issue.
+	if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), map[string]rowRecord{"overhaul/ledger.jsonl#b-1": {Repo: "owner/repo", At: time.Now().UTC().Add(-time.Minute), Pending: true}}); err != nil {
+		t.Fatal(err)
+	}
 	got, err := openRows(context.Background(), cfg, path, "", 0, false)
 	if err != nil || got[0].Action != issues.RowFound || got[0].Issue != 3 {
 		t.Fatalf("%+v %v", got, err)
@@ -251,7 +256,7 @@ func TestALinkKeepsTheChatsOwnWordsForAnUndo(t *testing.T) {
 	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "The list stays blank after a refresh"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{}); err != nil {
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, false, issues.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	out, err := unlinkChat(context.Background(), cfg, "fb_1", 7, "not #7", issues.Options{})
@@ -282,7 +287,7 @@ func TestAPullRequestIsNeverTakenForAnIssue(t *testing.T) {
 	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{}); err == nil {
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, false, issues.Options{}); err == nil {
 		t.Fatal("linked a chat to a pull request")
 	}
 	path := writeRows(t, `{"row":1,"repo":"owner/repo","existing_issue":7}`)
@@ -307,5 +312,41 @@ func TestARecoveryCloseCountsTowardTheLimitAndABarePrimaryRowIsSkipped(t *testin
 	got, err := openRows(context.Background(), cfg, path, "", 1, false)
 	if err != nil || got[0].Skipped == "" || got[1].Action != issues.RowFound || got[2].Skipped != "past --limit" {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestAnUnrecordedIssueWithoutAPendingIntentIsNotSearchedFor(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t, `{"id":"b-1","repo":"owner/repo","title":"Settings crash"}`)
+	got, err := openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil || got[0].Action != issues.RowCreated {
+		t.Fatalf("%+v %v", got, err)
+	}
+	led, _ := loadRowLedger(cfg)
+	if r := led["overhaul/ledger.jsonl#b-1"]; r.Pending || r.Issue != got[0].Issue {
+		t.Fatalf("ledger %+v", r)
+	}
+}
+
+func TestAMovedChatGivesUpTheIssueItOpened(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	gh.Add("owner/repo", 5, "Save does nothing (older)", "open", "", "Feedback", "Bug")
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 5, false, issues.Options{}); err == nil {
+		t.Fatal("moved without --replace")
+	}
+	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 5, true, issues.Options{})
+	if err != nil || out.Triage.Issue != 5 || triageOf(t, cfg, "fb_1").Issue != 5 {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	if i := gh.Issue("owner/repo", 1); i.State != "closed" || i.StateReason != "not_planned" {
+		t.Fatalf("the opened issue was not given up: %+v", i)
+	}
+	if l := gh.Issue("owner/repo", 5).Labels; strings.Join(l, ",") != "Feedback,Bug" {
+		t.Fatalf("labels were added again in another case: %v", l)
 	}
 }

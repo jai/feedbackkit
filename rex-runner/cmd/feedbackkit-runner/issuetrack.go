@@ -798,6 +798,7 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 	days := fs.Int("days", 7, "audit: how many days back")
 	issueNum := fs.Int("issue", 0, "link: the issue to tie the chat to")
 	repoFlag := fs.String("repo", "", "link: the issue's repo (owner/name); default the chat's")
+	replace := fs.Bool("replace", false, "link: move a chat already tracked elsewhere; its old issue is closed as a duplicate, or put back as it was")
 	noChat := fs.Bool("no-chat", false, "open: give each row of --from its issue, for bugs no chat's own issue covers")
 	from := fs.String("from", "", "open --no-chat: the list, one JSON row a line")
 	source := fs.String("source", "", "open --no-chat: the list's name in each issue's marker; default <folder>/<file>")
@@ -851,7 +852,7 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 		if *issueNum <= 0 {
 			return errors.New("--issue is required")
 		}
-		out, err := linkChatTo(ctx, cfg, *chatID, strings.TrimSpace(*repoFlag), *issueNum, issues.Options{Closed: *closed, DryRun: *dryRun})
+		out, err := linkChatTo(ctx, cfg, *chatID, strings.TrimSpace(*repoFlag), *issueNum, *replace, issues.Options{Closed: *closed, DryRun: *dryRun})
 		if err != nil {
 			return err
 		}
