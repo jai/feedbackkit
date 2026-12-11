@@ -113,7 +113,7 @@ func (row Row) GroupKey(source string) string { return source + "#group:" + row.
 
 var (
 	rowIDRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	sourceRe = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,120}$`)
+	sourceRe = regexp.MustCompile(`^[A-Za-z0-9._/ -]{1,300}$`)
 	labelRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9:._-]{0,49}$`)
 	repoRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 	chatRe   = regexp.MustCompile(`^fb_[0-9a-f]{16}$`)

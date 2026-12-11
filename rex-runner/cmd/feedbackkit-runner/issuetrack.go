@@ -801,7 +801,7 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 	replace := fs.Bool("replace", false, "link: move a chat already tracked elsewhere; its old issue is closed as a duplicate, or put back as it was")
 	noChat := fs.Bool("no-chat", false, "open: give each row of --from its issue, for bugs no chat's own issue covers")
 	from := fs.String("from", "", "open --no-chat: the list, one JSON row a line")
-	source := fs.String("source", "", "open --no-chat: the list's name in each issue's marker; default <folder>/<file>")
+	source := fs.String("source", "", "open --no-chat: the list's name in each issue's marker; default the list's full path")
 	limit := fs.Int("limit", 0, "open --no-chat: write at most this many rows (0: all)")
 	_ = fs.Parse(rest)
 

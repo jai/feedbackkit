@@ -95,7 +95,7 @@ func TestRowsOpenOnceThroughTheGateAndAreReadBack(t *testing.T) {
 	if err != nil || len(gh.Writes) != 0 || len(dry) != 5 {
 		t.Fatalf("dry run: %v %v %+v", err, gh.Writes, dry)
 	}
-	if dry[0].Skipped == "" || dry[1].Rendered == nil || !strings.Contains(dry[1].Rendered.Body, "Possibly related: #9") || !strings.Contains(dry[1].Rendered.Body, issues.RowMarker("overhaul/ledger.jsonl#row-2")) || strings.Contains(dry[1].Rendered.Body, "ledger.jsonl") {
+	if dry[0].Skipped == "" || dry[1].Rendered == nil || !strings.Contains(dry[1].Rendered.Body, "Possibly related: #9") || !strings.Contains(dry[1].Rendered.Body, issues.RowMarker(rowSource(path)+"#row-2")) || strings.Contains(dry[1].Rendered.Body, "ledger.jsonl") {
 		t.Fatalf("rows 1-2: %+v", dry[:2])
 	}
 	if !dry[2].Rendered.Gated || strings.Contains(dry[2].Rendered.Body, "example.com") || dry[2].Rendered.Title != "Bug in Settings" {
@@ -138,10 +138,10 @@ func TestARowWhoseIssueWasOpenedButNotRecordedIsFoundNotOpenedAgain(t *testing.T
 	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
 	path := writeRows(t, `{"id":"b-1","repo":"owner/repo","title":"Settings crash"}`)
 	i := gh.Add("owner/repo", 3, "Settings crash", "open", "", "feedback", "bug")
-	i.Body = "text\n\n" + issues.RowMarker("overhaul/ledger.jsonl#b-1")
+	i.Body = "text\n\n" + issues.RowMarker(rowSource(path)+"#b-1")
 	i.CreatedAt = time.Now().UTC()
 	// The earlier run said it would open the row, then stopped before recording the issue.
-	if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), map[string]rowRecord{"overhaul/ledger.jsonl#b-1": {Repo: "owner/repo", At: time.Now().UTC().Add(-time.Minute), Pending: true}}); err != nil {
+	if err := state.WriteAtomic(filepath.Join(cfg.StateDir, rowLedgerFile), map[string]rowRecord{rowSource(path) + "#b-1": {Repo: "owner/repo", At: time.Now().UTC().Add(-time.Minute), Pending: true}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := openRows(context.Background(), cfg, path, "", 0, false)
@@ -184,7 +184,7 @@ func TestGroupedRowsShareOneIssueAndReleasedRowsGetNone(t *testing.T) {
 	if err != nil || dry[0].Action != issues.RowCreated || dry[1].Action != "grouped" || dry[2].Skipped == "" || dry[3].Action != "grouped" {
 		t.Fatalf("dry run: %+v %v", dry, err)
 	}
-	if !strings.Contains(dry[0].Rendered.Body, issues.RowMarker("overhaul/ledger.jsonl#group:ci-alarms")) {
+	if !strings.Contains(dry[0].Rendered.Body, issues.RowMarker(rowSource(path)+"#group:ci-alarms")) {
 		t.Fatalf("marker: %s", dry[0].Rendered.Body)
 	}
 	got, err := openRows(context.Background(), cfg, path, "", 1, false)
@@ -325,7 +325,7 @@ func TestAnUnrecordedIssueWithoutAPendingIntentIsNotSearchedFor(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	led, _ := loadRowLedger(cfg)
-	if r := led["overhaul/ledger.jsonl#b-1"]; r.Pending || r.Issue != got[0].Issue {
+	if r := led[rowSource(path)+"#b-1"]; r.Pending || r.Issue != got[0].Issue {
 		t.Fatalf("ledger %+v", r)
 	}
 }
@@ -423,5 +423,23 @@ func TestAFailedMoveToAClosedIssueKeepsItsHistoryForTheRetry(t *testing.T) {
 	}
 	if _, err := unlinkChat(context.Background(), cfg, "fb_1", 5, "not #5", issues.Options{}); err != nil || gh.Issue("owner/repo", 5).State != "closed" {
 		t.Fatalf("undo left #5 open: %v %+v", err, gh.Issue("owner/repo", 5))
+	}
+}
+
+func TestTwoListsWithTheSameNameNeverShareARow(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/a": false, "owner/b": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	a := writeRows(t, `{"row":1,"repo":"owner/a","title":"Bug in a"}`)
+	b := writeRows(t, `{"row":1,"repo":"owner/b","title":"Bug in b"}`)
+	if _, err := openRows(context.Background(), cfg, a, "", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := openRows(context.Background(), cfg, b, "", 0, false)
+	if err != nil || got[0].Action != issues.RowCreated || got[0].Repo != "owner/b" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := openRows(context.Background(), cfg, b, rowSource(a), 0, false); err == nil {
+		t.Fatal("a row recorded for another repo was reused")
 	}
 }

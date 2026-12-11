@@ -127,13 +127,13 @@ func loadRowLedger(cfg config.Config) (map[string]rowRecord, error) {
 	return m, json.Unmarshal(raw, &m)
 }
 
-// rowSource names a list by its folder and file, e.g. app-overhaul/ledger.jsonl.
+// rowSource names a list by its full path, so two lists never share row keys. Only a hash of it reaches an issue.
 func rowSource(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
 	}
-	return filepath.Base(filepath.Dir(abs)) + "/" + filepath.Base(abs)
+	return filepath.Clean(abs)
 }
 
 // listRow is a row as the list gives it; Primary marks the bug a chat's own issue covers, which this path skips.
@@ -216,6 +216,9 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 			if r.State == "released" && r.ExistingIssue == 0 {
 				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo}, Skipped: "released: no issue wanted"})
 				continue
+			}
+			if rec, ok := ledger[key]; ok && rec.Repo != r.Repo {
+				return fmt.Errorf("row %s was recorded for %s, not %s: give this list its own --source", key, rec.Repo, r.Repo)
 			}
 			if rec, ok := ledger[key]; ok && !rec.Pending {
 				done := issues.RowOutcome{Key: key, Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL, Action: "recorded"}
