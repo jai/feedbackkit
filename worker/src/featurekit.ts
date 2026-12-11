@@ -37,7 +37,6 @@ import {
   feedbackList,
   type FeedbackStore,
   isFeedbackId,
-  keepRef,
   listServedLog,
   parseAgentArea,
   parseAgentBuilder,
@@ -66,7 +65,7 @@ import { migrate } from "./migrate.ts";
 import { agentPush, type ApnsKey, checkKey, type Device, type Push, sendPush } from "./push.ts";
 import { runnerWake, wakeRunner } from "./runner-wake.ts";
 import { verifyToken } from "./token.ts";
-import { clientRefOf, sha256Hex } from "./util.ts";
+import { clientRefOf } from "./util.ts";
 
 /** Live mode: one room per followed chat (live.ts, the package `@jai/agentchat-live`). Read again every 15 s while
  * followed, for changes no write makes. */
@@ -272,12 +271,12 @@ async function feedbackRoute(
       return Response.json({ error: "That feedback can't be sent." }, { status: 400 });
     }
     // A retry of a message that went names uploads it took already: its receipt answers before they are checked.
-    const target = await once(store, id, body, async () => {
+    const target = await once(store, id, body, async (ref) => {
       if (!(await videosReady(store, input))) {
         refusedVideo = true;
         return null;
       }
-      return addFeedback(store, id ?? null, input, now);
+      return addFeedback(store, id ?? null, input, now, ref);
     });
     if (refusedVideo) {
       return Response.json({ error: "A video on this message has not been uploaded." }, { status: 400 });
@@ -326,13 +325,13 @@ async function feedbackRoute(
     );
   }
   let limited = false;
-  const target = await once(store, id, body, async () => {
+  const target = await once(store, id, body, async (ref) => {
     if (!id && !(await takeIssue(store, now))) {
       limited = true;
       return null;
     }
     try {
-      return await addIssueFeedback(context, id ?? null, input);
+      return await addIssueFeedback(context, id ?? null, input, ref);
     } catch (error) {
       if (!id) {
         await giveBackIssue(store, now);
@@ -390,27 +389,30 @@ async function deleteRoute(id: string | undefined, store: FeedbackStore, env: Fe
 }
 
 /**
- * A send with a `client_ref` is kept once: a retry answers the chat its first try made, and sends nothing again.
- * Two tries at the same moment can both go; the app's outbox sends one at a time.
+ * A send with a `client_ref` is kept once: a retry answers the chat its first try made, and sends nothing again. The
+ * ref goes on the message in the transaction that inserts it, and a UNIQUE index refuses a second message with it, so
+ * a twin sent at the same moment fails and answers the first one's chat.
  */
 async function once(
   store: FeedbackStore,
   id: string | undefined,
   body: unknown,
-  send: () => Promise<string | null>,
+  send: (ref: string | null) => Promise<string | null>,
 ): Promise<string | null> {
   const ref = clientRefOf(body);
-  const key = ref ? await sha256Hex(`${id ?? "new"}:${ref}`) : null;
-  const seen = key ? await chatOfRef(store, key) : null;
+  const seen = ref ? await chatOfRef(store, id ?? null, ref) : null;
   if (seen) {
     return seen;
   }
-  const chat = await send();
-  if (key && chat) {
-    // Sent already: a receipt that can't be kept must not answer an error, or the app sends it again.
-    await keepRef(store, key, chat).catch((error) => console.error("feedback receipt not kept", error));
+  try {
+    return await send(ref);
+  } catch (error) {
+    const twin = ref ? await chatOfRef(store, id ?? null, ref) : null;
+    if (twin) {
+      return twin;
+    }
+    throw error;
   }
-  return chat;
 }
 
 /** An issue that was not opened: its place under the cap goes back. */

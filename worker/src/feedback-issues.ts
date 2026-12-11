@@ -6,7 +6,7 @@ import type {
   FeedbackStore,
   FeedbackThread,
 } from "./feedback.ts";
-import { issueThreadList, newId, titleOf } from "./feedback.ts";
+import { chatIdOfRef, issueThreadList, newId, titleOf } from "./feedback.ts";
 
 /**
  * Feedback as GitHub issues (docs/worker.md): for a sender an app does not let build, new feedback opens a public
@@ -170,17 +170,26 @@ async function messagesOf(store: FeedbackStore, id: string): Promise<StoredMessa
   return results;
 }
 
-function insertMessage(store: FeedbackStore, chat: string, message: StoredMessage): D1PreparedStatement {
+function insertMessage(
+  store: FeedbackStore,
+  chat: string,
+  message: StoredMessage,
+  clientRef: string | null,
+): D1PreparedStatement {
   return store.db
-    .prepare("INSERT INTO messages (id, chat, at, text, images, status) VALUES (?, ?, ?, ?, ?, NULL)")
-    .bind(message.id, chat, message.at, message.text, message.images);
+    .prepare("INSERT INTO messages (id, chat, at, text, images, status, client_ref) VALUES (?, ?, ?, ?, ?, NULL, ?)")
+    .bind(message.id, chat, message.at, message.text, message.images, clientRef);
 }
 
-/** A new chat when `chat` is null: it opens the issue. Else a comment on the chat's issue. Null: no such chat. */
+/**
+ * A new chat when `chat` is null: it opens the issue. Else a comment on the chat's issue. Null: no such chat. A
+ * `clientRef` goes on the message in the transaction that keeps it (see `addMessage`).
+ */
 export async function addIssueFeedback(
   context: IssueFeedback,
   chat: string | null,
   input: FeedbackInput,
+  clientRef: string | null = null,
 ): Promise<string | null> {
   const stored = chat ? await issueChatOf(context.store, chat) : null;
   if (chat && !stored) {
@@ -192,10 +201,10 @@ export async function addIssueFeedback(
   if (stored) {
     const body = [OURS, `**@${context.login}:** ${input.text}`, ...images].join("\n\n");
     await context.issues.comment(stored.issue.number, body);
-    await insertMessage(context.store, stored.id, message).run();
+    await insertMessage(context.store, stored.id, message, clientRef).run();
     return stored.id;
   }
-  const id = newId("fb");
+  const id = clientRef ? await chatIdOfRef(context.store, clientRef) : newId("fb");
   const title = titleOf(input.text);
   const issue = await context.issues.open(title, issueBody(input.text, images, context.login, input.build));
   const { store } = context;
@@ -206,7 +215,7 @@ export async function addIssueFeedback(
           " VALUES (?, ?, ?, 'issue', ?, ?, ?, ?, ?)",
       )
       .bind(id, store.app, store.login, title, now, store.name ?? null, issue.number, issue.url),
-    insertMessage(store, id, message),
+    insertMessage(store, id, message, clientRef),
   ]);
   return id;
 }

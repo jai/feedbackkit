@@ -4,6 +4,7 @@ import type { Chat, ChatMessage } from "./chat.ts";
 import { parsePreferredAgent, parsePreferredModel } from "./eval-parser.ts";
 import { parseShipped, type Shipped } from "./shipped.ts";
 import { applyTitleWrite, titleOwnerOf, type TitleOwner, type TitleWrite } from "./title-owner.ts";
+import { sha256Hex } from "./util.ts";
 
 export { isWorkingFresh, WORKING_STALE_MS, type ThreadAgentState };
 
@@ -300,19 +301,28 @@ async function chatRow(store: FeedbackStore, chat: string, kind: "agent" | "issu
     .first<ChatRow>();
 }
 
-/** The chat a send with this `client_ref` key made, if one did. */
-export async function chatOfRef(store: FeedbackStore, key: string): Promise<string | null> {
+/**
+ * The chat a send with this `client_ref` went to, if one did: in `chat`, or with no chat named in any of the sender's
+ * chats. The message keeps the ref, and `messages_by_client_ref` (UNIQUE on chat and ref) refuses a second one.
+ */
+export async function chatOfRef(store: FeedbackStore, chat: string | null, ref: string): Promise<string | null> {
   return store.db
-    .prepare("SELECT chat FROM refs WHERE app = ? AND login = ? AND key = ?")
-    .bind(store.app, store.login, key)
+    .prepare(
+      "SELECT m.chat AS chat FROM messages m JOIN chats c ON c.id = m.chat" +
+        " WHERE c.app = ? AND c.login = ? AND m.client_ref = ?" +
+        (chat ? " AND m.chat = ?" : "") +
+        " LIMIT 1",
+    )
+    .bind(store.app, store.login, ref, ...(chat ? [chat] : []))
     .first<string>("chat");
 }
 
-export async function keepRef(store: FeedbackStore, key: string, chat: string): Promise<void> {
-  await store.db
-    .prepare("INSERT OR IGNORE INTO refs (app, login, key, chat) VALUES (?, ?, ?, ?)")
-    .bind(store.app, store.login, key, chat)
-    .run();
+/**
+ * The id of the new chat a send with this `client_ref` opens: the same for every retry, so the chat's primary key
+ * refuses a second one in the same transaction as the insert.
+ */
+export async function chatIdOfRef(store: FeedbackStore, ref: string): Promise<string> {
+  return `fb_${(await sha256Hex(`${store.app}:${store.login}:${ref}`)).slice(0, 16)}`;
 }
 
 export function isFeedbackId(id: string): boolean {
@@ -664,15 +674,16 @@ export function chatView(
 /**
  * A message from the sender: a new chat when `chat` is null, else the next in that chat. Null: no such chat. The
  * screenshots go to R2 first, then the chat and the message to D1 in one transaction: once this answers, the message
- * is kept (one checkmark).
+ * is kept (one checkmark). A `clientRef` goes on the message in that transaction: a second send with it is refused.
  */
 export async function addFeedback(
   store: FeedbackStore,
   chat: string | null,
   input: FeedbackInput,
   now: number,
+  clientRef: string | null = null,
 ): Promise<string | null> {
-  return (await addMessage(store, chat, input, now))?.chat ?? null;
+  return (await addMessage(store, chat, input, now, clientRef))?.chat ?? null;
 }
 
 /** As `addFeedback`, answering the message's id too; `clientRef` is the app's own id for it (the live protocol's). */
@@ -710,7 +721,7 @@ export async function addMessage(
   if (videos === null) {
     throw new Error("a video is not the sender's ready upload");
   }
-  const id = target ?? newId("fb");
+  const id = target ?? (clientRef ? await chatIdOfRef(store, clientRef) : newId("fb"));
   const message = newId("m");
   const keys = input.images.map((_, index) => imageKey(store.prefix, id, message, index));
   await Promise.all(input.images.map((image, index) => store.bucket.put(keys[index], JSON.stringify(image))));

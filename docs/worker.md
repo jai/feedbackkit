@@ -105,6 +105,9 @@ A video's bytes are raw under `apps/<app>/users/<login>/feedback/uploads/<upload
 
 - A send writes its screenshots to R2, then its chat and message to D1 in one transaction, then answers: a message
   the app has an answer for is kept (one checkmark). `delivered` from the runner is the second.
+- A send's `client_ref` goes on its message in that same transaction, and a UNIQUE index on `(chat, client_ref)`
+  refuses a second one; a new chat's id comes from the sender and the ref, so its primary key does the same. A retry
+  answers the first send's chat, even when the first try failed after its insert.
 - A claim is one `UPDATE … WHERE status = 'pending'`, so it succeeds once.
 - Before 2026-11-15 the chats lived in R2 as JSON under each sender's prefix. `POST /admin/migrate` (bearer
   `ADMIN_TOKEN`, [migrate.ts](../worker/src/migrate.ts)) copies them into D1 and answers counts per sender, R2 against

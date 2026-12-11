@@ -72,6 +72,56 @@ test("an owner's and a builder's feedback each wait for the runner as their own 
   assert.equal(wrong.status, 404);
 });
 
+/** D1 that fails the first statement after a batch with a message insert commits: the Worker stops right after. */
+function failsAfterInsert(db: D1Database): D1Database {
+  let armed = false;
+  const trip = () => {
+    if (armed) {
+      armed = false;
+      throw new Error("lost after the insert");
+    }
+  };
+  return new Proxy(db, {
+    get(target, key) {
+      if (key === "batch") {
+        return async (statements: Array<{ sql: string }>) => {
+          trip();
+          const results = await target.batch(statements as unknown as D1PreparedStatement[]);
+          armed ||= statements.some((one) => one.sql.startsWith("INSERT INTO messages"));
+          return results;
+        };
+      }
+      if (key === "prepare") {
+        return (sql: string) => {
+          trip();
+          return target.prepare(sql);
+        };
+      }
+      return Reflect.get(target, key);
+    },
+  });
+}
+
+test("a send's client_ref keeps it once, even when the Worker fails right after the insert", async () => {
+  const e = env();
+  const db = e.DB as D1Database & { sqlite: { prepare(sql: string): { get(...args: unknown[]): unknown } } };
+  e.DB = failsAfterInsert(db);
+  const count = (text: string) =>
+    (db.sqlite.prepare("SELECT count(*) AS n FROM messages WHERE text = ?").get(text) as { n: number }).n;
+  await fromApp(e, "/feedback", "octocat", { text: "Bigger diff font", client_ref: "a" }).catch(() => null);
+  const first = await (await fromApp(e, "/feedback", "octocat", { text: "Bigger diff font", client_ref: "a" })).json();
+  assert.equal(count("Bigger diff font"), 1, "the retry of a new chat's send sends nothing again");
+  await fromApp(e, `/feedback/${first.id}`, "octocat", { text: "And the sidebar", client_ref: "b" }).catch(() => null);
+  const reply = await (
+    await fromApp(e, `/feedback/${first.id}`, "octocat", { text: "And the sidebar", client_ref: "b" })
+  ).json();
+  assert.equal(reply.id, first.id);
+  assert.equal(count("And the sidebar"), 1, "the retry of a reply sends nothing again");
+  const other = await (await fromApp(e, "/feedback", "hubot", { text: "Bigger diff font", client_ref: "a" })).json();
+  assert.notEqual(other.id, first.id, "another sender's same client_ref is their own send");
+  assert.equal(count("Bigger diff font"), 2);
+});
+
 test("nobody reaches feedback without the app Worker's or the runner's token, and an app with no issues refuses others", async () => {
   const e = env();
   const bare = await serveFeatureKit(
