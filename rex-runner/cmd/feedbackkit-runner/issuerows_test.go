@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,7 +95,7 @@ func TestRowsOpenOnceThroughTheGateAndAreReadBack(t *testing.T) {
 	if err != nil || len(gh.Writes) != 0 || len(dry) != 5 {
 		t.Fatalf("dry run: %v %v %+v", err, gh.Writes, dry)
 	}
-	if dry[0].Skipped == "" || dry[1].Rendered == nil || !strings.Contains(dry[1].Rendered.Body, "Possibly related: #9") || !strings.Contains(dry[1].Rendered.Body, "<!-- feedbackkit-row: overhaul/ledger.jsonl#row-2 -->") {
+	if dry[0].Skipped == "" || dry[1].Rendered == nil || !strings.Contains(dry[1].Rendered.Body, "Possibly related: #9") || !strings.Contains(dry[1].Rendered.Body, issues.RowMarker("overhaul/ledger.jsonl#row-2")) || strings.Contains(dry[1].Rendered.Body, "ledger.jsonl") {
 		t.Fatalf("rows 1-2: %+v", dry[:2])
 	}
 	if !dry[2].Rendered.Gated || strings.Contains(dry[2].Rendered.Body, "example.com") || dry[2].Rendered.Title != "Bug in Settings" {
@@ -178,7 +179,7 @@ func TestGroupedRowsShareOneIssueAndReleasedRowsGetNone(t *testing.T) {
 	if err != nil || dry[0].Action != issues.RowCreated || dry[1].Action != "grouped" || dry[2].Skipped == "" || dry[3].Action != "grouped" {
 		t.Fatalf("dry run: %+v %v", dry, err)
 	}
-	if !strings.Contains(dry[0].Rendered.Body, "feedbackkit-row: overhaul/ledger.jsonl#group-ci-alarms") {
+	if !strings.Contains(dry[0].Rendered.Body, issues.RowMarker("overhaul/ledger.jsonl#group:ci-alarms")) {
 		t.Fatalf("marker: %s", dry[0].Rendered.Body)
 	}
 	got, err := openRows(context.Background(), cfg, path, "", 1, false)
@@ -188,5 +189,73 @@ func TestGroupedRowsShareOneIssueAndReleasedRowsGetNone(t *testing.T) {
 	again, err := openRows(context.Background(), cfg, path, "", 0, false)
 	if err != nil || again[1].Action != "recorded" || again[1].Issue != got[0].Issue || len(gh.Writes) != 1 {
 		t.Fatalf("rerun: %+v %v", again, err)
+	}
+}
+
+func TestARowAndAGroupWithLikeNamesNeverShareAnIssue(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t,
+		`{"id":"group-x","repo":"owner/repo","title":"one bug"}`,
+		`{"id":"a","repo":"owner/repo","group":"x","title":"another bug"}`,
+	)
+	got, err := openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil || got[0].Issue == got[1].Issue {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestAGroupJoinsTheIssueItsFirstRowNames(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 5, "Alarms repeat", "open", "", "feedback", "bug")
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t,
+		`{"row":1,"repo":"owner/repo","group":"g","existing_issue":5}`,
+		`{"row":2,"repo":"owner/repo","group":"g","title":"another alarm"}`,
+	)
+	got, err := openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil || got[1].Issue != 5 || got[1].Action != "grouped" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	conflict := writeRows(t,
+		`{"row":1,"repo":"owner/repo","group":"h","existing_issue":5}`,
+		`{"row":2,"repo":"owner/repo","group":"h","existing_issue":6}`,
+	)
+	if _, err := openRows(context.Background(), cfg, conflict, "other/list.jsonl", 0, true); err == nil {
+		t.Fatal("a group with two named issues was accepted")
+	}
+}
+
+func TestARowOpenedButNotClosedIsClosedOnTheRerun(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	path := writeRows(t, `{"row":1,"repo":"owner/repo","title":"Fixed already","closed":true}`)
+	gh.FailClose = errors.New("server error")
+	if _, err := openRows(context.Background(), cfg, path, "", 0, false); err == nil {
+		t.Fatal("the failed close was not reported")
+	}
+	got, err := openRows(context.Background(), cfg, path, "", 0, false)
+	if err != nil || got[0].Action != issues.RowFound || gh.Issue("owner/repo", got[0].Issue).State != "closed" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestALinkKeepsTheChatsOwnWordsForAnUndo(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	gh.Add("owner/repo", 7, "Lock Screen tap opens the wrong page", "open", "", "feedback", "bug")
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "The list stays blank after a refresh"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 7, issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := unlinkChat(context.Background(), cfg, "fb_1", 7, "not #7", issues.Options{})
+	if err != nil || strings.Contains(gh.Issue("owner/repo", out.Triage.Issue).Title, "Lock Screen") || !strings.Contains(gh.Issue("owner/repo", out.Triage.Issue).Body, "blank after a refresh") {
+		t.Fatalf("%+v %v %+v", out.Triage, err, gh.Issue("owner/repo", out.Triage.Issue))
 	}
 }

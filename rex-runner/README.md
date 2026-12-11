@@ -98,7 +98,7 @@ chat whose issue is about another. It reads a list, one JSON row a line:
 - A row with `"state": "released"` and no `existing_issue` is a bug already fixed and released: it gets no issue.
 - Rows with the same `group` are one bug: they share one issue, written from the group's first row.
 - Any other row gets a new issue from the same template and gate as a chat's, with `Possibly related: #N` (from
-  `related`, or the chat's own issue), the row's labels, and a hidden marker naming the list and the row. A `closed`
+  `related`, or the chat's own issue), the row's labels, and a hidden marker holding a hash of the list and row names (never the names: they would skip the gate). A `closed`
   row's issue is closed at once.
 - The run stops at the first bad row or failed write. Each new issue is read back (title, labels, state) before
   `issue-rows.json` in the state dir records it, so a rerun skips it; an issue opened but not recorded is found by its

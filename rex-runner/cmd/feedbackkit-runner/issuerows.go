@@ -161,10 +161,18 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 				continue
 			}
 			if rec, ok := ledger[key]; ok {
-				results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL, Action: "recorded"}})
+				done := issues.RowOutcome{Key: key, Repo: rec.Repo, Issue: rec.Issue, URL: rec.URL, Action: "recorded"}
+				if r.Group != "" {
+					if prev, seen := planned[r.GroupKey(source)]; seen && prev.Issue != rec.Issue {
+						return fmt.Errorf("row %s: group %s has #%d and #%d", key, r.Group, prev.Issue, rec.Issue)
+					} else if !seen {
+						planned[r.GroupKey(source)] = done
+					}
+				}
+				results = append(results, rowResult{RowOutcome: done})
 				continue
 			}
-			grouped := r.Group != "" && r.ExistingIssue == 0
+			grouped := r.Group != ""
 			if grouped {
 				gk := r.GroupKey(source)
 				shared, ok := planned[gk]
@@ -176,6 +184,9 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 				if ok {
 					if shared.Repo != r.Repo {
 						return fmt.Errorf("row %s: group %s spans %s and %s", key, r.Group, shared.Repo, r.Repo)
+					}
+					if r.ExistingIssue != 0 && r.ExistingIssue != shared.Issue {
+						return fmt.Errorf("row %s: group %s already has %s#%d, not #%d", key, r.Group, shared.Repo, shared.Issue, r.ExistingIssue)
 					}
 					results = append(results, rowResult{RowOutcome: issues.RowOutcome{Key: key, Repo: r.Repo, Issue: shared.Issue, URL: shared.URL, Action: "grouped", Plan: []string{"shares " + gk}}})
 					if !dryRun {
@@ -196,11 +207,11 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 					r.Related = c.Triage.Issue
 				}
 			}
-			row := r.Row
+			issueKey := key
 			if grouped {
-				row.ID = "group-" + r.Group // the issue is the group's: its marker names the group
+				issueKey = r.GroupKey(source) // the issue is the group's: its marker names the group
 			}
-			out, err := tr.OpenRow(ctx, row, source, issues.Options{DryRun: dryRun})
+			out, err := tr.OpenRow(ctx, r.Row, issueKey, issues.Options{DryRun: dryRun})
 			out.Key = key
 			results = append(results, rowResult{RowOutcome: out})
 			if err != nil {
@@ -209,7 +220,7 @@ func openRows(ctx context.Context, cfg config.Config, path, source string, limit
 			if out.Action == issues.RowCreated || out.Action == issues.RowLabelled {
 				writes++
 			}
-			if !dryRun && out.Action == issues.RowCreated {
+			if !dryRun && (out.Action == issues.RowCreated || out.Action == issues.RowFound) {
 				if err := readBackRow(r.Row, out); err != nil {
 					return fmt.Errorf("row %s: %w", key, err)
 				}

@@ -2,6 +2,8 @@ package issues
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 
 	"fmt"
 	"regexp"
@@ -27,7 +29,19 @@ func (tr Tracker) LinkTo(ctx context.Context, r Report, prev *Triage, repo strin
 			t.Since = prev.Since
 		}
 	}
-	t.Fields = &Fields{Title: issue.Title}
+	// The chat's own words stay its fields, so an undo opens its own issue from them.
+	switch {
+	case prev != nil && prev.Fields != nil:
+		t.Fields = prev.Fields
+	case strings.TrimSpace(r.Text) != "" || strings.TrimSpace(r.Title) != "":
+		title := oneLine(r.Title, 80)
+		if title == "" {
+			title = oneLine(r.Text, 80)
+		}
+		t.Fields = &Fields{Title: title, Symptom: oneLine(r.Text, 300)}
+	default:
+		t.Fields = &Fields{Title: issue.Title}
+	}
 	out := Outcome{}
 	if missing := missingLabels(issue.Labels, Labels); len(missing) > 0 {
 		out.Plan = append(out.Plan, fmt.Sprintf("label %s#%d %s", repo, number, strings.Join(missing, ",")))
@@ -86,7 +100,8 @@ type Row struct {
 }
 
 // GroupKey names a group's shared issue.
-func (row Row) GroupKey(source string) string { return source + "#group-" + row.Group }
+// Its ':' never appears in a row ID, so a group and a row never share a key.
+func (row Row) GroupKey(source string) string { return source + "#group:" + row.Group }
 
 var (
 	rowIDRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -130,11 +145,15 @@ func (row *Row) Normalize(source string) error {
 	return nil
 }
 
-// RowMarker is the hidden line that ties an issue to its row.
-func RowMarker(key string) string { return fmt.Sprintf("<!-- feedbackkit-row: %s -->", key) }
+// RowMarker is the hidden line that ties an issue to its row. It holds a hash of the key, never the key: list and
+// row names would reach a public issue without passing the gate.
+func RowMarker(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("<!-- feedbackkit-row: %s -->", hex.EncodeToString(sum[:12]))
+}
 
-// RenderRow writes a row's issue from the fixed template, through the gate.
-func RenderRow(row Row, source string, private bool, g Gate) Rendered {
+// RenderRow writes a row's issue from the fixed template, through the gate. key is the row's or its group's.
+func RenderRow(row Row, key string, private bool, g Gate) Rendered {
 	seen := "**First seen:** " + row.FirstSeen.UTC().Format("2006-01-02")
 	if row.FirstSeen.IsZero() {
 		seen = "**First seen:** unknown"
@@ -143,7 +162,7 @@ func RenderRow(row Row, source string, private bool, g Gate) Rendered {
 		seen += ", in Feedback chat " + row.Chat
 	}
 	f := Fields{Title: row.Title, Symptom: row.Symptom, Expected: row.Expected, Area: row.Area, Platform: row.Platform}
-	return render(f, private, row.Related, g, seen+".", RowMarker(row.Key(source)), "")
+	return render(f, private, row.Related, g, seen+".", RowMarker(key), "")
 }
 
 // RowOutcome is what one row did, or would do.
@@ -168,8 +187,7 @@ const (
 // OpenRow gives a row its issue: an existing one gets the labels it lacks; otherwise an issue that already carries
 // the row's marker is reused, and only then is one opened (closed at once when the row says so). DryRun writes
 // nothing.
-func (tr Tracker) OpenRow(ctx context.Context, row Row, source string, opt Options) (RowOutcome, error) {
-	key := row.Key(source)
+func (tr Tracker) OpenRow(ctx context.Context, row Row, key string, opt Options) (RowOutcome, error) {
 	out := RowOutcome{Key: key, Repo: row.Repo}
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -197,13 +215,28 @@ func (tr Tracker) OpenRow(ctx context.Context, row Row, source string, opt Optio
 	} else if n > 0 {
 		out.Issue, out.URL, out.Action = n, IssueURL(row.Repo, n), RowFound
 		out.Plan = append(out.Plan, fmt.Sprintf("%s#%d already carries this row", row.Repo, n))
+		// A run that stopped after opening it may not have finished: close it if the row says so.
+		if row.Closed {
+			issue, err := tr.GH.Get(row.Repo, n)
+			if err != nil {
+				return out, fmt.Errorf("read %s#%d: %w", row.Repo, n, err)
+			}
+			if issue.State != "closed" {
+				out.Plan = append(out.Plan, "close it: the bug is already fixed")
+				if !opt.DryRun {
+					if err := tr.GH.SetState(row.Repo, n, "closed", "completed"); err != nil {
+						return out, fmt.Errorf("close %s#%d: %w", row.Repo, n, err)
+					}
+				}
+			}
+		}
 		return out, nil
 	}
 	private, err := tr.GH.Private(row.Repo)
 	if err != nil {
 		private = false // unknown counts as public
 	}
-	rendered := RenderRow(row, source, private, tr.Gate)
+	rendered := RenderRow(row, key, private, tr.Gate)
 	out.Rendered, out.Action = &rendered, RowCreated
 	out.Plan = append(out.Plan, fmt.Sprintf("open an issue on %s (private=%v, gated=%v)", row.Repo, private, rendered.Gated))
 	if row.Closed {
