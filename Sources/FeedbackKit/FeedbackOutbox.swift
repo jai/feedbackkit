@@ -148,12 +148,14 @@ extension FeedbackRequestsModel {
     func attempt(_ item: OutboxItem) async -> OutboxVerdict {
         let client = client
         do {
-            let body = try JSONDecoder().decode(JSONValue.self, from: item.body)
-            if let verdict = await videosGate(body, item: item) {
-                return verdict
+            let saved = try JSONDecoder().decode(JSONValue.self, from: item.body)
+            let body: JSONValue
+            switch await videosGate(saved, item: item) {
+            case .send(let named): body = named
+            case .stop(let verdict): return verdict
             }
             let chat = try await client.connection.send(item.path, body, as: FeedbackChat.self)
-            await forgetVideos(body)
+            await forgetVideos(saved)
             settle(item.id, lane: item.lane, .sent(chat))
             return .accepted(Data())
         } catch {
@@ -214,9 +216,10 @@ extension FeedbackRequestsModel {
         }
     }
 
-    /// Why the Worker refused a message, in words for the composer: the direct path's can carry signed URLs.
+    /// Why the Worker refused a message, in words for the composer: the direct path's can carry signed URLs, so only a
+    /// video's own words show there.
     func refusalWords(_ why: String) -> String {
-        client.direct == nil ? why : Self.sendFailed
+        client.direct == nil || FeedbackVideoProblem.isWords(why) ? why : Self.sendFailed
     }
 
     static let sendFailed = "Could not send feedback. Try again."

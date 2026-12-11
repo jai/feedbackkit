@@ -1,7 +1,6 @@
 import AgentChatKit
 import AgentChatLive
 import AVFoundation
-import DurableNetworking
 @testable import FeedbackKit
 import FeedbackKitTestSupport
 import Foundation
@@ -229,65 +228,9 @@ private enum ComposerVideoProbe {
     }
 }
 
-/// A video goes up from its file through the system's background session, and its message waits for it (#39).
-@MainActor
-@Suite(.serialized)
-struct FeedbackVideoBackgroundTests {
-    private func film() async throws -> URL { try await makeFilm() }
-
-    /// A video goes up through the background session from its file, not in memory (#39), and its message waits in
-    /// the outbox for it. The app is suspended and made again meanwhile; when the system says the upload is done,
-    /// the message goes, once, naming the video.
-    @Test func aVideoGoesUpInTheBackgroundAndItsMessageFollowsOnceAfterASuspension() async throws {
-        let url = try await film()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let folder = FileManager.default.temporaryDirectory.appending(path: "feedback-videos-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
-        var backoff = OutboxBackoff()
-        backoff.base = .milliseconds(10)
-        backoff.cap = .milliseconds(40)
-        let place = FeedbackOutbox(file: folder.appending(path: "outbox.json"), backoff: backoff)
-        let rest = DirectHTTP()
-        let system = HeldUploads()
-        let client = FeedbackClient(direct: FeedbackDirect(
-            baseURL: URL(string: "https://worker.test")!, token: { _ in "fixture" }, http: rest, streams: rest, images: rest
-        ))
-
-        do {
-            let model = FeedbackRequestsModel(client: client, defaults: nil, outbox: place, videoUploads: system)
-            let route = model.compose(reusing: nil)
-            model.drafts[route.box] = "Look at this"
-            await model.attachments(for: route.box).add(video: url)
-            await model.send(route)
-
-            #expect(model.error == FeedbackRequestsModel.videoGoingUp, "\(model.error ?? "no words")")
-            #expect(model.isSending(route.box) && model.draft(for: route.box).isEmpty)
-        }
-        #expect(system.held.count == 1, "the system holds the upload while the app is away")
-        let put = try #require(system.held.first?.value)
-        #expect(put.request.httpMethod == "PUT" && put.request.httpBody == nil, "the bytes go from the file")
-        #expect(FileManager.default.fileExists(atPath: put.file.path))
-        #expect(await rest.requests("POST", "/v2/feedback").isEmpty, "the message waits for its video")
-
-        let again = FeedbackRequestsModel(client: client, defaults: nil, outbox: place, videoUploads: system)
-        await system.completeAll(status: 200)
-        for _ in 0 ..< 400 where await !again.outbox.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-
-        let messages = await rest.requests("POST", "/v2/feedback")
-        try #require(messages.count == 1, "the message went once")
-        let sent = try JSONValue.decode(#require(messages[0].httpBody))
-        #expect(sent["videos"]?.array?.first?["uri"]?.string == "/v2/feedback/uploads/up_1")
-        #expect(await rest.requests("PUT", "/v2/feedback/uploads/up_1").isEmpty, "no upload from memory")
-        #expect(!FileManager.default.fileExists(atPath: put.file.path), "the uploaded file is gone")
-        #expect(again.error == nil)
-    }
-}
-
 /// A two-second H.264 film of 160×120 frames, written to a temporary file.
 @MainActor
-private func makeFilm() async throws -> URL {
+func makeFilm() async throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -316,40 +259,4 @@ private func makeFilm() async throws -> URL {
     await writer.finishWriting()
     #expect(writer.status == .completed)
     return url
-}
-
-/// The system's background session as a test holds it: uploads wait, across models, until the test completes them.
-private final class HeldUploads: FeedbackVideoUploads, @unchecked Sendable {
-    private let lock = NSLock()
-    private var uploads: [String: (request: URLRequest, file: URL)] = [:]
-    private var answered: FeedbackVideoUploads.Answered?
-
-    var held: [String: (request: URLRequest, file: URL)] { lock.withLock { uploads } }
-
-    func handOff(id: String, request: URLRequest, fromFile file: URL) async -> Bool {
-        lock.withLock {
-            guard uploads[id] == nil else { return false }
-            uploads[id] = (request, file)
-            return true
-        }
-    }
-
-    func ids() async -> Set<String> { lock.withLock { Set(uploads.keys) } }
-
-    func cancel(id: String) async { _ = lock.withLock { uploads.removeValue(forKey: id) } }
-
-    func answer(with answered: @escaping FeedbackVideoUploads.Answered) {
-        lock.withLock { self.answered = answered }
-    }
-
-    func completeAll(status: Int) async {
-        let (done, answered) = lock.withLock {
-            defer { uploads = [:] }
-            return (uploads, self.answered)
-        }
-        for (id, upload) in done {
-            let response = HTTPURLResponse(url: upload.request.url!, statusCode: status, httpVersion: nil, headerFields: nil)
-            await answered?(id, Data(), response)
-        }
-    }
 }

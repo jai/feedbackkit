@@ -49,6 +49,21 @@ enum FeedbackVideoProblem: Error, Equatable {
             "The video did not go up. Try again."
         }
     }
+
+    /// No network, or a refusal the Worker may not give again: the outbox tries again.
+    var mayPass: Bool {
+        switch self {
+        case .notSent, .refused(status: 408), .refused(status: 425), .refused(status: 429): true
+        case .refused(let status): (500 ... 599).contains(status)
+        case .tooLarge, .unreadable: false
+        }
+    }
+
+    /// Whether `words` are a video's own reason, which the composer can show as they are.
+    static func isWords(_ words: String) -> Bool {
+        [refused(status: 403), refused(status: 413), refused(status: 415), unreadable, notSent]
+            .contains { $0.words == words }
+    }
 }
 
 /// A video's file made ready for the Worker: MP4 or QuickTime, at most 50 MB. One over the limit, or of another kind,

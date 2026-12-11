@@ -58,7 +58,8 @@ extension FeedbackRequestsModel {
         }
         var videos: [MessageVideo] = []
         for clip in clips {
-            if let video = uploaded[box]?[clip.url] {
+            // In the background, the outbox item carries the video to its end (#61): a send again keeps it anew.
+            if videoRoute == nil, let video = uploaded[box]?[clip.url] {
                 videos.append(video)
                 continue
             }
@@ -70,8 +71,8 @@ extension FeedbackRequestsModel {
             let uri: String
             if let uploadVideo {
                 uri = try await uploadVideo(file, clip.url.lastPathComponent)
-            } else if let direct = client.direct, let route = videoRoute {
-                uri = try await uploadInBackground(file, name: clip.url.lastPathComponent, direct: direct, route: route)
+            } else if client.direct != nil, let route = videoRoute {
+                uri = try await uploadInBackground(file, name: clip.url.lastPathComponent, route: route)
             } else if let direct = client.direct {
                 uri = try await direct.upload(file, name: clip.url.lastPathComponent)
             } else {

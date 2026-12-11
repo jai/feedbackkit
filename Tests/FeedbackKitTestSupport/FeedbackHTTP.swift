@@ -51,11 +51,12 @@ public final class FeedbackHTTP: @unchecked Sendable {
 public actor DirectHTTP: HTTPTransport, StreamingTransport {
     public private(set) var requests: [URLRequest] = []
     private var statuses: [Int]
-    private let fails: Bool
+    private var fails: Bool
     private let list: String
     private let chat: String
     private let media: Data
-    private var tickets = 0
+    /// How many upload tickets were given.
+    public private(set) var tickets = 0
     /// `list`: what `GET /v2/feedback` answers, instead of no chats. `chat`: what a chat's routes and a send answer,
     /// instead of a chat with no messages. `media`: the bytes of a message's attachment.
     public init(
@@ -67,6 +68,11 @@ public actor DirectHTTP: HTTPTransport, StreamingTransport {
         self.list = list
         self.chat = chat
         self.media = media
+    }
+
+    /// Every request fails from now on, as with no network, or goes again.
+    public func setFails(_ fails: Bool) {
+        self.fails = fails
     }
 
     /// The requests of one method to one path, in order.

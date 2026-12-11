@@ -3,7 +3,9 @@ import DurableNetworking
 import Foundation
 
 // Videos go up through the system's background session, from their file (#39): the app can be suspended or ended
-// while one goes, and its message waits in the outbox until the system says it is up.
+// while one goes, and its message waits in the outbox until the system says it is up. Nothing is asked of the Worker
+// at send time: the message's outbox item asks for each video's upload ticket (#61), so a video sent with no network
+// waits like any message.
 
 /// The system's background uploads, or a test's stand-in for them.
 protocol FeedbackVideoUploads: AnyObject, Sendable {
@@ -57,18 +59,29 @@ final class SystemVideoUploads: FeedbackVideoUploads, @unchecked Sendable {
     }
 }
 
-/// One video on its way: where it goes, the file it goes from, and what came of it. Kept on disk beside the outbox,
-/// so a launch knows the uploads an earlier one started.
+/// One video on its way: the file it goes from, where it goes once it has its ticket, and what came of it. Kept on
+/// disk beside the outbox, so a launch knows the uploads an earlier one started.
 struct FeedbackVideoUpload: Codable, Equatable, Sendable {
-    /// The `uri` the message names; also the upload's id with the system.
+    /// What the saved message names it, and the upload's id with the system: `local:` and a UUID until its ticket
+    /// comes (#61), the Worker's `uri` for one an earlier version saved with its ticket.
     let uri: String
     let file: String
-    let target: URL
-    let headers: [String: String]
-    let sameOrigin: Bool
+    /// Where the bytes go, from the ticket; nil until the outbox item asks for it.
+    var target: URL?
+    var headers: [String: String]
+    var sameOrigin: Bool
+    /// The `uri` the Worker gave it, which the message names when it goes.
+    var ticketURI: String?
+    /// What the ticket asks room for.
+    var name: String?
+    var mimeType: String?
+    var size: Int?
     var isDone = false
     var failure: String?
     var tries = 1
+
+    /// The name the Worker knows it by.
+    var workerURI: String { ticketURI ?? uri }
 }
 
 /// The uploads on their way, and their files, beside the outbox. Off the main actor: the files are large.
@@ -114,9 +127,30 @@ actor FeedbackVideoLedger {
         return named.allSatisfy(\.isDone) ? .done : .going
     }
 
-    /// The uploads still going.
+    /// The uploads still going: with their ticket, handed to the system.
     var going: [FeedbackVideoUpload] {
-        uploads.values.filter { !$0.isDone && $0.failure == nil }
+        uploads.values.filter { !$0.isDone && $0.failure == nil && $0.target != nil }
+    }
+
+    /// The videos a message names that have no ticket yet.
+    func unticketed(_ uris: [String]) -> [FeedbackVideoUpload] {
+        uris.compactMap { uploads[$0] }.filter { $0.target == nil && $0.failure == nil }
+    }
+
+    /// The ticket came: where the bytes go, and the Worker's `uri` for the video.
+    func ticket(_ uri: String, put: URLRequest, workerURI: String, sameOrigin: Bool) {
+        guard var upload = uploads[uri] else { return }
+        upload.target = put.url
+        upload.headers = (put.allHTTPHeaderFields ?? [:]).filter { $0.key != "Authorization" }
+        upload.sameOrigin = sameOrigin
+        upload.ticketURI = workerURI
+        uploads[uri] = upload
+        save()
+    }
+
+    /// The Worker's `uri` for each video a message names.
+    func workerURIs(_ uris: [String]) -> [String: String] {
+        uris.reduce(into: [:]) { names, uri in names[uri] = uploads[uri]?.workerURI }
     }
 
     func finish(_ uri: String, failure: String?) {
@@ -153,6 +187,12 @@ actor FeedbackVideoLedger {
     }
 }
 
+/// Whether a queued message can go now, named as it goes, or what this try comes to.
+enum FeedbackVideoGate {
+    case send(JSONValue)
+    case stop(OutboxVerdict)
+}
+
 /// The background path for a model: the system's uploads and the ledger of what they carry.
 struct FeedbackVideoRoute: Sendable {
     let uploads: any FeedbackVideoUploads
@@ -185,37 +225,39 @@ extension FeedbackRequestsModel {
         return true
     }
 
-    /// Hands the video to the system from a kept copy of its file; its message names the `uri` and waits for it.
-    func uploadInBackground(_ file: FeedbackVideoFile, name: String, direct: FeedbackDirect,
-                            route: FeedbackVideoRoute) async throws -> String {
-        let room = try await direct.uploadRequest(file, name: name)
+    /// Keeps a copy of the video beside the outbox, with no network: its message names it by a local `uri`, and its
+    /// outbox item asks for the ticket and puts it up (#61).
+    func uploadInBackground(_ file: FeedbackVideoFile, name: String, route: FeedbackVideoRoute) async throws -> String {
         let kept: URL
         do {
             kept = try await route.ledger.keep(file.url)
         } catch {
             throw FeedbackVideoProblem.unreadable
         }
+        let uri = "local:\(UUID().uuidString)"
         await route.ledger.add(FeedbackVideoUpload(
-            uri: room.uri, file: kept.lastPathComponent, target: room.put.url ?? kept,
-            headers: (room.put.allHTTPHeaderFields ?? [:]).filter { $0.key != "Authorization" },
-            sameOrigin: room.sameOrigin
+            uri: uri, file: kept.lastPathComponent, headers: [:], sameOrigin: false,
+            name: name, mimeType: file.mimeType, size: file.size
         ))
-        _ = await route.uploads.handOff(id: room.uri, request: room.put, fromFile: kept)
-        return room.uri
+        return uri
     }
 
-    /// Before a queued message goes, its videos must be up: the try waits for the system's answers, however long the
-    /// app is away. Nil when it can go; else the verdict for this try.
-    func videosGate(_ body: JSONValue, item: OutboxItem) async -> OutboxVerdict? {
-        let uris = body["videos"]?.array?.compactMap { $0["uri"]?.string } ?? []
-        guard let route = videoRoute, !uris.isEmpty else { return nil }
+    /// Before a queued message goes, its videos must be up: the try asks for each one's ticket and hands it to the
+    /// system, then waits for the system's answers, however long the app is away. `send` with the message as it goes,
+    /// naming each video by the Worker's `uri`; else the verdict for this try.
+    func videosGate(_ body: JSONValue, item: OutboxItem) async -> FeedbackVideoGate {
+        let uris = Self.videoURIs(body)
+        guard let route = videoRoute, !uris.isEmpty else { return .send(body) }
+        if let verdict = await ticketVideos(uris, route: route, item: item) {
+            return .stop(verdict)
+        }
         while true {
             switch await route.ledger.state(uris) {
             case .done:
-                return nil
+                return await .send(Self.naming(body, route.ledger.workerURIs(uris)))
             case .failed(let why):
                 await route.ledger.forget(uris)
-                return .rejected(why)
+                return .stop(.rejected(why))
             case .going:
                 settle(item.id, lane: item.lane, .waiting(Self.videoGoingUp))
                 let answers = videoAnswers
@@ -228,10 +270,59 @@ extension FeedbackRequestsModel {
                     videoWaiters.append(waiter)
                 }
                 if Task.isCancelled {
-                    return .retry("cancelled")
+                    return .stop(.retry("cancelled"))
                 }
             }
         }
+    }
+
+    /// Each video without its ticket asks for one now, from the saved message, and goes up. A try with no network
+    /// waits like any message; a ticket the Worker refuses for good ends the message with why. Nil once all have one.
+    private func ticketVideos(_ uris: [String], route: FeedbackVideoRoute, item: OutboxItem) async -> OutboxVerdict? {
+        for upload in await route.ledger.unticketed(uris) {
+            let file = route.ledger.folder.appending(path: upload.file)
+            guard let direct = client.direct, let mimeType = upload.mimeType, let size = upload.size else {
+                await route.ledger.forget(uris)
+                return .rejected(FeedbackVideoProblem.notSent.words)
+            }
+            do {
+                let room = try await direct.uploadRequest(
+                    FeedbackVideoFile(url: file, mimeType: mimeType, size: size, isCopy: false),
+                    name: upload.name ?? upload.file
+                )
+                await route.ledger.ticket(upload.uri, put: room.put, workerURI: room.uri, sameOrigin: room.sameOrigin)
+                _ = await route.uploads.handOff(id: upload.uri, request: room.put, fromFile: file)
+            } catch {
+                if Task.isCancelled {
+                    return .retry("cancelled")
+                }
+                let problem = error as? FeedbackVideoProblem ?? .notSent
+                guard problem.mayPass else {
+                    await route.ledger.forget(uris)
+                    return .rejected(problem.words)
+                }
+                settle(item.id, lane: item.lane, .waiting(Self.waitingToSend))
+                return .retry(problem.words)
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func videoURIs(_ body: JSONValue) -> [String] {
+        body["videos"]?.array?.compactMap { $0["uri"]?.string } ?? []
+    }
+
+    /// The message with each video named by the Worker's `uri`.
+    nonisolated static func naming(_ body: JSONValue, _ names: [String: String]) -> JSONValue {
+        guard case .object(var fields) = body, let videos = fields["videos"]?.array else { return body }
+        fields["videos"] = .array(videos.map { video in
+            guard case .object(var named) = video, let uri = named["uri"]?.string, let name = names[uri] else {
+                return video
+            }
+            named["uri"] = .string(name)
+            return .object(named)
+        })
+        return .object(fields)
     }
 
     /// A video's upload was answered: each message waiting on one looks again.
@@ -244,7 +335,7 @@ extension FeedbackRequestsModel {
 
     /// The message went or will not: its videos' records go.
     func forgetVideos(_ body: JSONValue) async {
-        let uris = body["videos"]?.array?.compactMap { $0["uri"]?.string } ?? []
+        let uris = Self.videoURIs(body)
         guard let route = videoRoute, !uris.isEmpty else { return }
         await route.ledger.forget(uris)
     }
@@ -278,10 +369,10 @@ extension FeedbackRequestsModel {
     }
 
     private func handOffAgain(_ upload: FeedbackVideoUpload, renew: Bool) async {
-        guard let route = videoRoute else { return }
+        guard let route = videoRoute, let target = upload.target else { return }
         let file = route.ledger.folder.appending(path: upload.file)
         guard let direct = client.direct,
-              let put = try? await direct.put(upload.target, headers: upload.headers, sameOrigin: upload.sameOrigin,
+              let put = try? await direct.put(target, headers: upload.headers, sameOrigin: upload.sameOrigin,
                                               renew: renew),
               await route.uploads.handOff(id: upload.uri, request: put, fromFile: file)
         else {
