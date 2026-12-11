@@ -1,0 +1,918 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+	"github.com/jai/feedbackkit/rex-runner/internal/worker"
+)
+
+// Issue tracking for bug chats (README "Issues for bug chats"): triage at claim, the gates on delegate, spawn and
+// report, closing at the release tag, and the daily audit. Off unless config.json `issues.enabled` is true.
+
+// Variables so tests can stand in for GitHub, the judge and the clock.
+var (
+	issueGitHub issues.GitHub = issues.GH{Do: issues.GHDo}
+	issueJudge                = func(s config.IssueSettings) issues.Judge {
+		return issues.ClaudeJudge{Bin: s.Command, Model: s.Model, ConfigDir: s.ConfigDir}
+	}
+	issueNow = func() time.Time { return time.Now().UTC() }
+)
+
+const (
+	// triageTimeout bounds one triage: the judge twice and a few GitHub calls.
+	triageTimeout = 90 * time.Second
+	// maxTriageAttempts stops the serve loop retrying a chat; the audit lists it.
+	maxTriageAttempts = 12
+	// issueWatchDays is how long after triage a bug's issue is watched for its release.
+	issueWatchDays = 90
+)
+
+func issuesOn(cfg config.Config) bool {
+	return config.LoadIssueSettings(cfg.StateDir).Enabled
+}
+
+func issueTracker(cfg config.Config) (issues.Tracker, error) {
+	s := config.LoadIssueSettings(cfg.StateDir)
+	gate, err := issues.NewGate(s.DenyPatterns, s.DenyNames)
+	if err != nil {
+		return issues.Tracker{}, err
+	}
+	return issues.Tracker{GH: issueGitHub, Judge: issueJudge(s), Gate: gate, Now: issueNow}, nil
+}
+
+// chatIDOf is the chat a builder or brief names: `fb_x_model` is fb_x.
+func chatIDOf(raw string) string {
+	if id := baseFeedbackChatID(raw); id != "" {
+		return id
+	}
+	return strings.TrimSpace(raw)
+}
+
+// reportOf is the chat as triage reads it: its title and the sender's first message.
+func reportOf(rec state.ChatRecord) issues.Report {
+	r := issues.Report{Chat: rec.ChatID, Title: rec.Title, At: issueNow()}
+	if len(rec.UserMessages) > 0 {
+		r.Text = rec.UserMessages[0].Text
+		if at, err := time.Parse(time.RFC3339, rec.UserMessages[0].At); err == nil {
+			r.At = at
+		}
+	}
+	return r
+}
+
+var errNoChat = errors.New("no chat record")
+
+// triageChat triages one chat and keeps the decision in its record (not on a dry run). One triage runs per chat at a
+// time; a chat already decided is left alone unless opt forces a bug.
+func triageChat(ctx context.Context, cfg config.Config, chatID, build, text string, opt issues.Options) (issues.Outcome, error) {
+	chatID = chatIDOf(chatID)
+	var out issues.Outcome
+	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return errNoChat
+			}
+			return err
+		}
+		if t := rec.Triage; t != nil && t.Status == issues.StatusDone {
+			if !opt.ForceBug {
+				out.Triage = *t
+				return nil
+			}
+			if t.Issue != 0 {
+				return fmt.Errorf("chat %s is already tracked as %s", chatID, t.IssueRef())
+			}
+		}
+		r := reportOf(rec)
+		r.Build = build
+		if strings.TrimSpace(text) == "" && rec.Triage != nil {
+			text = rec.Triage.ReportText // given by hand on an earlier try
+		}
+		if strings.TrimSpace(text) != "" {
+			r.Text = text
+		}
+		if strings.TrimSpace(r.Text) == "" {
+			r.Text = r.Title // a screenshot or video sent with no words: its title is all there is
+		}
+		tr, err := issueTracker(cfg)
+		if strings.TrimSpace(r.Text) == "" {
+			err = fmt.Errorf("the chat has no words to read: `issue open --chat %s --text \"...\"` or `issue skip`", chatID)
+		}
+		if err != nil {
+			prev := rec.Triage
+			out.Triage = issues.Triage{Status: issues.StatusPending, Repo: rec.Repo, Error: err.Error(), Since: issueNow(), Attempts: 1}
+			if prev != nil {
+				out.Triage.Since, out.Triage.Attempts = prev.Since, prev.Attempts+1
+			}
+		} else {
+			tctx, cancel := context.WithTimeout(ctx, triageTimeout)
+			out = tr.Triage(tctx, r, rec.Repo, rec.Triage, opt)
+			cancel()
+		}
+		if strings.TrimSpace(text) != "" {
+			out.Triage.ReportText = text
+		}
+		if opt.DryRun {
+			return nil
+		}
+		return saveTriage(cfg, chatID, out.Triage)
+	})
+	return out, err
+}
+
+func saveTriage(cfg config.Config, chatID string, t issues.Triage) error {
+	return state.WithChatLock(cfg.StateDir, chatID, func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		rec.Triage = &t
+		return state.SaveChat(cfg.StateDir, rec)
+	})
+}
+
+// triageReply is what the chat is told about its issue; nothing for a chat that has none.
+func triageReply(t issues.Triage) string {
+	if t.Finished {
+		return "" // a chat that already ended is not written to: a post would make it writable again
+	}
+	switch t.Action {
+	case issues.ActionOpened:
+		return fmt.Sprintf("I'm tracking this bug as %s: %s", t.IssueRef(), t.URL)
+	case issues.ActionReopened:
+		return fmt.Sprintf("This looks like a bug that was fixed before, %s, so I reopened it as a regression: %s\nNot the same bug? Reply \"not #%d\".", t.IssueRef(), t.URL, t.Issue)
+	case issues.ActionLinked:
+		return fmt.Sprintf("This matches a bug already tracked as %s: %s\nNot the same bug? Reply \"not #%d\".", t.IssueRef(), t.URL, t.Issue)
+	}
+	return ""
+}
+
+// triageNote is the coordinator's line about the chat's triage, added to its inbox event.
+func triageNote(chatID string, t issues.Triage) string {
+	switch {
+	case t.Status != issues.StatusDone:
+		return fmt.Sprintf(" | Issue triage pending (%s): delegate and spawn wait until `feedbackkit-runner issue triage --chat %s` succeeds, or `issue open` / `issue skip --reason` decides it.", t.Error, chatID)
+	case t.Kind == issues.KindBug && t.Issue != 0:
+		return fmt.Sprintf(" | Bug %s as %s. Fix commits must say `Refs %s` and change a test; `report --status done` checks this.", t.Action, t.IssueRef(), t.IssueRef())
+	default:
+		return fmt.Sprintf(" | Triage: %s, no issue (wrong? `feedbackkit-runner issue open --chat %s`).", t.Kind, chatID)
+	}
+}
+
+// postChatNote adds one agent message to the chat and posts the agent side, leaving its live state as it was.
+func postChatNote(ctx context.Context, cfg config.Config, wc *worker.Client, chatID, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	if wc == nil {
+		if cfg.WorkerURL == "" || cfg.RunnerToken == "" {
+			return errors.New("FEEDBACKKIT_URL and FEEDBACKKIT_RUNNER_TOKEN are required to post in the chat")
+		}
+		wc = worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
+	}
+	return state.WithChatLock(cfg.StateDir, chatID, func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		rec.Messages = append(rec.Messages, state.ChatReply{ID: fmt.Sprintf("issue-%d", now.UnixNano()), Text: text, At: now.Format(time.RFC3339)})
+		msgs := make([]worker.AgentMessage, 0, len(rec.Messages))
+		for _, m := range rec.Messages {
+			msgs = append(msgs, worker.AgentMessage{ID: m.ID, Text: m.Text, At: m.At})
+		}
+		var activity *string
+		if rec.Activity != "" {
+			a := rec.Activity
+			activity = &a
+		}
+		if err := wc.PostAgent(ctx, worker.AgentSidePayload{
+			App: rec.App, Login: rec.Login, Chat: rec.ChatID, Messages: msgs,
+			IsWorking: rec.Working, Activity: activity, Shipped: rec.Shipped, Asks: rec.Asks,
+		}); err != nil {
+			return err
+		}
+		return state.SaveChat(cfg.StateDir, rec)
+	})
+}
+
+// notifyTriage tells the chat of its issue once, and marks it told; a failure is tried again by the serve loop.
+func notifyTriage(ctx context.Context, cfg config.Config, wc *worker.Client, chatID string, t issues.Triage, text string) {
+	if t.Issue == 0 || t.Notified || text == "" {
+		return
+	}
+	if err := postChatNote(ctx, cfg, wc, chatID, text); err != nil {
+		log.Printf("issues: tell %s of %s: %v", chatID, t.IssueRef(), err)
+		return
+	}
+	if err := updateTriage(cfg, chatID, t.Issue, func(cur *issues.Triage) { cur.Notified = true }); err != nil {
+		log.Printf("issues: mark %s told: %v", chatID, err)
+	}
+}
+
+// triageAtClaim triages a new chat as it is claimed and tells the chat; it returns the coordinator's line.
+func triageAtClaim(ctx context.Context, cfg config.Config, wc *worker.Client, claimed *worker.ClaimResponse) string {
+	out, err := triageChat(ctx, cfg, claimed.Chat, claimed.Build, "", issues.Options{})
+	if err != nil {
+		log.Printf("triage %s: %v", claimed.Chat, err)
+		return fmt.Sprintf(" | Issue triage failed (%v): run `feedbackkit-runner issue triage --chat %s`.", err, claimed.Chat)
+	}
+	notifyTriage(ctx, cfg, wc, claimed.Chat, out.Triage, triageReply(out.Triage))
+	return triageNote(claimed.Chat, out.Triage)
+}
+
+var notIssueRe = regexp.MustCompile(`(?i)^\s*not\s+#(\d+)\s*[.!]?\s*$`)
+
+// notIssue reads the sender's "not #N", the undo of a false match.
+func notIssue(text string) (int, bool) {
+	m := notIssueRe.FindStringSubmatch(text)
+	if m == nil {
+		return 0, false
+	}
+	var n int
+	_, err := fmt.Sscan(m[1], &n)
+	return n, err == nil && n > 0
+}
+
+// unlinkChat undoes a false match: the earlier issue goes back to how it was and the chat gets its own issue.
+func unlinkChat(ctx context.Context, cfg config.Config, chatID string, number int, why string, opt issues.Options) (issues.Outcome, error) {
+	chatID = chatIDOf(chatID)
+	var out issues.Outcome
+	var handOff issues.Triage
+	defer func() {
+		if handOff.Issue != 0 {
+			handOffReopen(cfg, chatID, handOff)
+		}
+	}()
+	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		t := rec.Triage
+		if t == nil || t.Issue == 0 {
+			return fmt.Errorf("chat %s is linked to no issue", chatID)
+		}
+		if number != 0 && t.Issue != number {
+			return fmt.Errorf("chat %s is linked to %s, not #%d", chatID, t.IssueRef(), number)
+		}
+		tr, err := issueTracker(cfg)
+		if err != nil {
+			return err
+		}
+		opt.KeepOpen = sharedIssue(cfg, chatID, t.Repo, t.Issue)
+		if opt.KeepOpen && !opt.DryRun && t.Action == issues.ActionReopened && t.PriorState != "" {
+			handOff = *t
+		}
+		out, err = tr.Unlink(ctx, reportOf(rec), *t, why, opt)
+		if opt.DryRun {
+			return err
+		}
+		if out.Triage.Status != "" {
+			// Saved also when the new issue failed: the old one is already put back, and the retry opens the new one.
+			if saveErr := saveTriage(cfg, chatID, out.Triage); saveErr != nil && err == nil {
+				err = saveErr
+			}
+		}
+		return err
+	})
+	return out, err
+}
+
+// handOffReopen gives the reopen this chat made, and the issue's state before it, to the other chats still on the
+// issue, so the last of them to unlink can put the issue back.
+func handOffReopen(cfg config.Config, chatID string, from issues.Triage) {
+	recs, err := state.ListChats(cfg.StateDir)
+	if err != nil {
+		return
+	}
+	for _, rec := range recs {
+		o := rec.Triage
+		if rec.ChatID == chatID || o == nil || o.Repo != from.Repo || o.Issue != from.Issue || o.PriorState != "" {
+			continue
+		}
+		if err := updateTriage(cfg, rec.ChatID, from.Issue, func(cur *issues.Triage) {
+			cur.Action, cur.PriorState, cur.PriorReason = issues.ActionReopened, from.PriorState, from.PriorReason
+		}); err != nil {
+			log.Printf("issues: hand %s's reopen to %s: %v", from.IssueRef(), rec.ChatID, err)
+		}
+	}
+}
+
+// sharedIssue says whether another chat still tracks repo#number, so an unlink must leave it open.
+func sharedIssue(cfg config.Config, chatID, repo string, number int) bool {
+	recs, err := state.ListChats(cfg.StateDir)
+	if err != nil {
+		return true // unknown: keep it open
+	}
+	for _, rec := range recs {
+		o := rec.Triage
+		if rec.ChatID != chatID && o != nil && o.Repo == repo && o.Issue == number && o.Status == issues.StatusDone && o.ClosedTag == "" && !o.Finished {
+			return true
+		}
+	}
+	return false
+}
+
+// unlinkAtReply handles the sender's "not #N"; it returns the coordinator's line.
+func unlinkAtReply(ctx context.Context, cfg config.Config, wc *worker.Client, chatID string, number int) string {
+	out, err := unlinkChat(ctx, cfg, chatID, number, fmt.Sprintf("the sender replied \"not #%d\"", number), issues.Options{})
+	if err != nil {
+		return fmt.Sprintf(" | \"not #%d\" was not applied (%v); `feedbackkit-runner issue unlink --chat %s` does it by hand.", number, err, chatID)
+	}
+	notifyTriage(ctx, cfg, wc, chatID, out.Triage, fmt.Sprintf("Unlinked from #%d. I'm tracking this bug on its own as %s: %s", number, out.Triage.IssueRef(), out.Triage.URL))
+	return fmt.Sprintf(" | The sender said this is not #%d: unlinked, now tracked as %s.", number, out.Triage.IssueRef())
+}
+
+// requireTriaged is the gate on delegate and spawn: a chat whose triage is not decided may not start work. A chat
+// with no record, or one from before issue tracking (no triage at all), passes.
+func requireTriaged(cfg config.Config, chatID string) error {
+	if !issuesOn(cfg) {
+		return nil
+	}
+	id := chatIDOf(chatID)
+	rec, err := state.LoadChat(cfg.StateDir, id)
+	if err != nil || rec.Triage == nil || rec.Triage.Status == issues.StatusDone {
+		return nil
+	}
+	return fmt.Errorf("chat %s is not triaged yet (%s). Run `feedbackkit-runner issue triage --chat %s`, or decide it: `issue open --chat %s` for a bug, `issue skip --chat %s --reason \"...\"` for anything else", id, rec.Triage.Error, id, id, id)
+}
+
+// issueBriefLine tells a delegated or spawned agent which issue its fix belongs to.
+func issueBriefLine(cfg config.Config, chatID string) string {
+	if !issuesOn(cfg) {
+		return ""
+	}
+	rec, err := state.LoadChat(cfg.StateDir, chatIDOf(chatID))
+	if err != nil || rec.Triage == nil || rec.Triage.Kind != issues.KindBug || rec.Triage.Issue == 0 {
+		return ""
+	}
+	ref := rec.Triage.IssueRef()
+	return fmt.Sprintf("\n\nThis bug is tracked as %s (%s). Every fix commit says `Refs %s` (never Fixes or Closes: the issue closes when the fix is in a release), and the fix adds or changes a test, named after the issue where you can. `feedbackkit-runner report --status done` refuses the chat otherwise.", ref, rec.Triage.URL, ref)
+}
+
+var shippedCommitURL = regexp.MustCompile(`github\.com/([\w.-]+/[\w.-]+)/commit/([0-9a-f]{40})`)
+
+// fixCommits are the commits that reference the chat's issue and touch a test, and those that only reference it.
+func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error) {
+	cur := *rec.Triage
+	t := &cur
+	// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
+	if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil {
+		return nil, nil, fmt.Errorf("read when %s was last opened: %w", t.IssueRef(), err)
+	} else if opened.After(t.CycleStart) {
+		t.CycleStart = opened
+	}
+	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s's references: %w", t.IssueRef(), err)
+	}
+	seen := map[string]bool{}
+	for _, r := range refs {
+		seen[r.Repo+"@"+r.SHA] = true
+	}
+	if len(rec.Shipped) > 0 {
+		var s shipped
+		if json.Unmarshal(rec.Shipped, &s) == nil {
+			for _, c := range s.Commits {
+				if m := shippedCommitURL.FindStringSubmatch(c.URL); m != nil && !seen[m[1]+"@"+m[2]] {
+					seen[m[1]+"@"+m[2]] = true
+					refs = append(refs, issues.CommitRef{Repo: m[1], SHA: m[2]})
+				}
+			}
+		}
+	}
+	for _, r := range refs {
+		info, err := issueGitHub.Commit(r.Repo, r.SHA)
+		if err != nil || !issues.References(info.Message, r.Repo, t.Repo, t.Issue) || !t.InCycle(info.Date) {
+			continue
+		}
+		ref := r.Repo + "@" + shortSHA(r.SHA)
+		if issues.TouchesTest(info.Files) {
+			withTest = append(withTest, ref)
+		} else {
+			withoutTest = append(withoutTest, ref)
+		}
+	}
+	return withTest, withoutTest, nil
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+// requireFix is the gate on `report --status done`: a bug chat needs a commit that says `Refs owner/repo#N` and
+// changes a test, or a stated reason why there is no fix.
+func requireFix(cfg config.Config, chatID, noFixReason string) error {
+	if !issuesOn(cfg) {
+		return nil
+	}
+	id := chatIDOf(chatID)
+	rec, err := state.LoadChat(cfg.StateDir, id)
+	if err != nil || rec.Triage == nil {
+		return nil
+	}
+	t := rec.Triage
+	if t.Status != issues.StatusDone {
+		return requireTriaged(cfg, id)
+	}
+	if t.Kind != issues.KindBug {
+		return nil
+	}
+	if reason := strings.TrimSpace(noFixReason); reason != "" {
+		return updateTriage(cfg, id, t.Issue, func(cur *issues.Triage) { cur.NoFixReason = reason })
+	}
+	if t.Issue == 0 {
+		return fmt.Errorf("chat %s is a bug with no issue: run `feedbackkit-runner issue open --chat %s` first, or pass --no-fix-reason \"...\"", id, id)
+	}
+	withTest, withoutTest, err := fixCommits(rec)
+	if err != nil {
+		return fmt.Errorf("%v; try again, or pass --no-fix-reason \"...\"", err)
+	}
+	if len(withTest) == 0 {
+		msg := fmt.Sprintf("chat %s is tracked as %s, and no commit that says `Refs %s` changes a test file", id, t.IssueRef(), t.IssueRef())
+		if len(withoutTest) > 0 {
+			msg += " (these reference it with no test: " + strings.Join(withoutTest, ", ") + ")"
+		}
+		return errors.New(msg + ". Add a test in a commit that says `Refs " + t.IssueRef() + "`, or pass --no-fix-reason \"...\" when nothing was fixed")
+	}
+	return updateTriage(cfg, id, t.Issue, func(cur *issues.Triage) { cur.FixCommits, cur.NoFixReason = withTest, "" })
+}
+
+// updateTriage changes the chat's saved triage under its triage lock, and only while it still names issue: an
+// unlink that ran meanwhile wins.
+func updateTriage(cfg config.Config, chatID string, issue int, change func(*issues.Triage)) error {
+	return state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		if rec.Triage == nil || rec.Triage.Issue != issue {
+			return fmt.Errorf("chat %s changed issue meanwhile; run the command again", chatID)
+		}
+		change(rec.Triage)
+		return saveTriage(cfg, chatID, *rec.Triage)
+	})
+}
+
+// closeReleasedIssues closes each tracked bug's issue once a commit that references it is in a release and no commit
+// on the default branch that references it waits for one. The comment names the release tag.
+func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
+	recs, err := state.ListChats(cfg.StateDir)
+	if err != nil {
+		return 0, err
+	}
+	releases := map[string][]ghRelease{}
+	branches := map[string]string{}
+	contains := map[string]bool{}
+	files := map[string][]string{}
+	closed := 0
+	for _, rec := range recs {
+		if ctx.Err() != nil {
+			return closed, ctx.Err()
+		}
+		t := rec.Triage
+		if t == nil || t.Kind != issues.KindBug || t.Issue == 0 || t.ClosedTag != "" || t.Finished || issueNow().Sub(t.DecidedAt) > issueWatchDays*24*time.Hour {
+			continue
+		}
+		// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
+		opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue)
+		if err != nil {
+			continue
+		}
+		if opened.After(t.CycleStart) {
+			t.CycleStart = opened
+		}
+		refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+		if err != nil {
+			log.Printf("issues: references of %s: %v", t.IssueRef(), err)
+			continue
+		}
+		var latest *ghRelease
+		waiting := false
+		for _, r := range refs {
+			info, err := issueGitHub.Commit(r.Repo, r.SHA)
+			if err != nil {
+				waiting = true // evidence we cannot read holds the close back
+				break
+			}
+			if !issues.References(info.Message, r.Repo, t.Repo, t.Issue) || !t.InCycle(info.Date) {
+				continue
+			}
+			rels, ok := releases[r.Repo]
+			if !ok {
+				var relErr error
+				rels, relErr = fetchRepoReleases(r.Repo)
+				if relErr != nil {
+					waiting = true
+					break
+				}
+				releases[r.Repo] = rels
+			}
+			title, _, _ := strings.Cut(info.Message, "\n")
+			at := info.Date
+			if rel := findFirstReleaseForCommit(r.Repo, rels, worker.UnreleasedCommit{SHA: r.SHA, Title: title, At: &at}, contains, files); rel != nil {
+				if latest == nil || rel.PublishedAt > latest.PublishedAt {
+					latest = rel
+				}
+				continue
+			}
+			branch, ok := branches[r.Repo]
+			if !ok {
+				branch, _ = issueGitHub.DefaultBranch(r.Repo)
+				branches[r.Repo] = branch
+			}
+			// A commit on the default branch still waits for a release; one we cannot place holds the close too.
+			if on, err := onBranch(r.Repo, r.SHA, branch); err != nil || on {
+				waiting = true
+			}
+		}
+		if latest == nil || waiting {
+			continue
+		}
+		if done, err := closeAtRelease(cfg, rec.ChatID, *t, t.CycleStart, latest); err != nil {
+			log.Printf("issues: close %s at %s: %v", t.IssueRef(), latest.TagName, err)
+		} else if done {
+			closed++
+		}
+	}
+	return closed, nil
+}
+
+// onBranch says whether sha is on branch; an error when that cannot be known.
+func onBranch(repo, sha, branch string) (bool, error) {
+	if branch == "" {
+		return false, fmt.Errorf("%s: default branch unknown", repo)
+	}
+	raw, err := ghAPI(repo, "repos/"+repo+"/compare/"+sha+"..."+branch)
+	if err != nil {
+		return false, err
+	}
+	var cmp struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &cmp); err != nil || cmp.Status == "" {
+		return false, fmt.Errorf("compare %s...%s: no status", shortSHA(sha), branch)
+	}
+	return cmp.Status == "ahead" || cmp.Status == "identical", nil
+}
+
+// closeAtRelease closes the issue with the tag, under the chat's triage lock and only if the chat still names that
+// issue: an unlink that ran meanwhile wins.
+func closeAtRelease(cfg config.Config, chatID string, seen issues.Triage, cycle time.Time, rel *ghRelease) (bool, error) {
+	done := false
+	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		t := rec.Triage
+		if t == nil || t.Repo != seen.Repo || t.Issue != seen.Issue || t.ClosedTag != "" {
+			return nil
+		}
+		// Reopened while the scan read its evidence: that evidence is for an earlier open spell.
+		if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil || opened.After(cycle) {
+			return err
+		}
+		issue, err := issueGitHub.Get(t.Repo, t.Issue)
+		if err != nil {
+			return err
+		}
+		if err := issueGitHub.Comment(t.Repo, t.Issue, fmt.Sprintf("Fixed in %s: %s", rel.TagName, rel.HTMLURL)); err != nil {
+			return err
+		}
+		if issue.State == "open" {
+			if err := issueGitHub.SetState(t.Repo, t.Issue, "closed", "completed"); err != nil {
+				return err
+			}
+		}
+		t.ClosedTag = rel.TagName
+		done = true
+		return saveTriage(cfg, chatID, *t)
+	})
+	return done, err
+}
+
+// retryPendingTriage tries each pending chat again, and tells the chat once its triage is decided.
+func retryPendingTriage(ctx context.Context, cfg config.Config, wc *worker.Client) {
+	recs, err := state.ListChats(cfg.StateDir)
+	if err != nil {
+		return
+	}
+	for _, rec := range recs {
+		if ctx.Err() != nil {
+			return
+		}
+		t := rec.Triage
+		if t != nil && t.Status == issues.StatusDone && t.Issue != 0 && !t.Notified && issueNow().Sub(t.DecidedAt) < 7*24*time.Hour {
+			notifyTriage(ctx, cfg, wc, rec.ChatID, *t, triageReply(*t))
+			continue
+		}
+		if t == nil || t.Status == issues.StatusDone || t.Attempts >= maxTriageAttempts {
+			continue
+		}
+		out, err := triageChat(ctx, cfg, rec.ChatID, "", "", issues.Options{})
+		if err != nil {
+			log.Printf("issues: retry triage %s: %v", rec.ChatID, err)
+			continue
+		}
+		if out.Triage.Status == issues.StatusDone {
+			notifyTriage(ctx, cfg, wc, rec.ChatID, out.Triage, triageReply(out.Triage))
+			// The coordinator was told this chat waits: tell it the wait is over.
+			if _, _, err := appendRoutedEvent(cfg, inbox.Event{
+				Kind:    "triage_done",
+				ChatID:  rec.ChatID,
+				App:     rec.App,
+				Repo:    rec.Repo,
+				Summary: "Triage of " + rec.ChatID + " is decided on retry; delegate and spawn may go on" + triageNote(rec.ChatID, out.Triage),
+			}); err != nil {
+				log.Printf("issues: tell the coordinator %s is triaged: %v", rec.ChatID, err)
+			}
+		}
+	}
+}
+
+// issueAudit lists the gaps in issue tracking over the last days: one line each.
+func issueAudit(cfg config.Config, days int) []string {
+	recs, err := state.ListChats(cfg.StateDir)
+	if err != nil {
+		return []string{"chat records unreadable: " + err.Error()}
+	}
+	since := issueNow().Add(-time.Duration(days) * 24 * time.Hour)
+	var lines []string
+	for _, rec := range recs {
+		t := rec.Triage
+		if t == nil || t.Since.Before(since) {
+			continue
+		}
+		id := rec.ChatID
+		switch {
+		case t.Status != issues.StatusDone:
+			lines = append(lines, fmt.Sprintf("%s: triage pending after %d tries (%s)", id, t.Attempts, t.Error))
+			continue
+		case t.Kind != issues.KindBug:
+			continue
+		case t.Issue == 0:
+			lines = append(lines, fmt.Sprintf("%s: bug with no issue", id))
+			continue
+		}
+		if t.Finished {
+			continue
+		}
+		if t.NoFixReason != "" {
+			lines = append(lines, fmt.Sprintf("%s: %s reported done without a fix commit: %s", id, t.IssueRef(), t.NoFixReason))
+		}
+		if t.ClosedTag == "" {
+			if issue, err := issueGitHub.Get(t.Repo, t.Issue); err == nil && issue.State == "closed" {
+				lines = append(lines, fmt.Sprintf("%s: %s is closed with no release tag", id, t.IssueRef()))
+			}
+		}
+		if len(t.FixCommits) > 0 && !fixNamesIssue(rec) {
+			lines = append(lines, fmt.Sprintf("%s: warning, the fix for %s has no test named after the issue", id, t.IssueRef()))
+		}
+	}
+	sort.Strings(lines)
+	return lines
+}
+
+// fixNamesIssue says whether any fix commit's test names the issue.
+func fixNamesIssue(rec state.ChatRecord) bool {
+	t := rec.Triage
+	refs, err := issueGitHub.Referencing(t.Repo, t.Issue)
+	if err != nil {
+		return true // unknown: no warning
+	}
+	for _, r := range refs {
+		info, err := issueGitHub.Commit(r.Repo, r.SHA)
+		if err == nil && issues.References(info.Message, r.Repo, t.Repo, t.Issue) && t.InCycle(info.Date) && issues.NamesIssueInTest(info.Files, t.Issue) {
+			return true
+		}
+	}
+	return false
+}
+
+// auditDue says whether today's audit (in the configured zone, from the configured hour) has yet to run.
+func auditDue(cfg config.Config, now time.Time) (string, bool) {
+	s := config.LoadIssueSettings(cfg.StateDir)
+	loc, err := time.LoadLocation(s.AuditTZ)
+	if err != nil {
+		loc = time.UTC
+	}
+	local := now.In(loc)
+	day := local.Format("2006-01-02")
+	if local.Hour() < *s.AuditHour {
+		return day, false
+	}
+	raw, err := os.ReadFile(filepath.Join(cfg.StateDir, "issue-audit.json"))
+	if err == nil {
+		var last struct {
+			Day string `json:"day"`
+		}
+		if json.Unmarshal(raw, &last) == nil && last.Day == day {
+			return day, false
+		}
+	}
+	return day, true
+}
+
+// runIssueAudit writes the audit to `<runs dir>/_issue-audit/<day>.md` and, when it found gaps, sends the
+// orchestrator one event that names the file.
+func runIssueAudit(cfg config.Config, day string, days int) (string, []string, error) {
+	lines := issueAudit(cfg, days)
+	mark := func() error {
+		return state.WriteAtomic(filepath.Join(cfg.StateDir, "issue-audit.json"), map[string]any{"day": day, "gaps": len(lines)})
+	}
+	if len(lines) == 0 {
+		return "", nil, mark()
+	}
+	dir := filepath.Join(cfg.RunsDir, "_issue-audit")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", lines, err
+	}
+	path := filepath.Join(dir, day+".md")
+	body := fmt.Sprintf("# Issue audit %s (last %d days)\n\n- %s\n", day, days, strings.Join(lines, "\n- "))
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return "", lines, err
+	}
+	if _, _, err := appendRoutedEvent(cfg, inbox.Event{
+		Kind:    "issue_audit",
+		Summary: fmt.Sprintf("Daily issue audit: %d gap(s) in bug-chat issues. First: %s. Full list: %s", len(lines), lines[0], path),
+	}); err != nil {
+		return path, lines, err
+	}
+	return path, lines, mark()
+}
+
+// issueChores is the serve loop's issue tracking tick: pending triage, issues to close, and the daily audit.
+func issueChores(ctx context.Context, cfg config.Config, wc *worker.Client) {
+	if !issuesOn(cfg) {
+		return
+	}
+	retryPendingTriage(ctx, cfg, wc)
+	if n, err := closeReleasedIssues(ctx, cfg); err != nil {
+		log.Printf("issues: close released: %v", err)
+	} else if n > 0 {
+		log.Printf("issues: closed %d issue(s) at their release tag", n)
+	}
+	if day, due := auditDue(cfg, issueNow()); due {
+		if path, lines, err := runIssueAudit(cfg, day, 7); err != nil {
+			log.Printf("issues: audit: %v", err)
+		} else if len(lines) > 0 {
+			log.Printf("issues: audit found %d gap(s): %s", len(lines), path)
+		}
+	}
+}
+
+// cmdIssue is `feedbackkit-runner issue <show|triage|open|skip|unlink|audit|close-released>`.
+func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: issue <show|triage|open|skip|unlink|audit|close-released> [flags]")
+	}
+	sub, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("issue "+sub, flag.ExitOnError)
+	chatID := fs.String("chat", "", "feedback chat ID (fb_...)")
+	reason := fs.String("reason", "", "skip: why the chat needs no issue")
+	text := fs.String("text", "", "open/triage: the report's text, when the chat record keeps none")
+	closed := fs.Bool("closed", false, "open: the chat already finished; the new issue is closed at once and a closed match is not reopened")
+	dryRun := fs.Bool("dry-run", false, "open/triage/unlink: write nothing; print the decision and the issue text")
+	quiet := fs.Bool("no-reply", false, "open/triage/unlink: do not post in the chat")
+	days := fs.Int("days", 7, "audit: how many days back")
+	_ = fs.Parse(rest)
+
+	needChat := func() error {
+		if strings.TrimSpace(*chatID) == "" {
+			return errors.New("--chat is required")
+		}
+		return nil
+	}
+	print := func(out issues.Outcome) error {
+		res := map[string]any{"triage": out.Triage, "plan": out.Plan}
+		if out.Rendered != nil {
+			res["issue"] = map[string]any{"title": out.Rendered.Title, "body": out.Rendered.Body, "gated": out.Rendered.Gated, "gate_found": out.Rendered.Why}
+		}
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	tell := func(out issues.Outcome, text string) {
+		if *dryRun {
+			return
+		}
+		if *quiet || *closed {
+			// Not told on purpose: mark it, so the serve loop does not tell it later.
+			if out.Triage.Issue != 0 {
+				if err := updateTriage(cfg, chatIDOf(*chatID), out.Triage.Issue, func(cur *issues.Triage) { cur.Notified = true }); err != nil {
+					fmt.Fprintf(os.Stderr, "issue: could not mark the chat as not to be told: %v\n", err)
+				}
+			}
+			return
+		}
+		notifyTriage(ctx, cfg, nil, chatIDOf(*chatID), out.Triage, text)
+	}
+	switch sub {
+	case "show":
+		if err := needChat(); err != nil {
+			return err
+		}
+		rec, err := state.LoadChat(cfg.StateDir, chatIDOf(*chatID))
+		if err != nil {
+			return err
+		}
+		return print(issues.Outcome{Triage: derefTriage(rec.Triage)})
+	case "triage", "open":
+		if err := needChat(); err != nil {
+			return err
+		}
+		opt := issues.Options{ForceBug: sub == "open", Closed: *closed, DryRun: *dryRun}
+		out, err := triageChat(ctx, cfg, *chatID, "", *text, opt)
+		if err != nil {
+			return err
+		}
+		if out.Triage.Status != issues.StatusDone {
+			_ = print(out)
+			return fmt.Errorf("triage is still pending: %s", out.Triage.Error)
+		}
+		tell(out, triageReply(out.Triage))
+		return print(out)
+	case "skip":
+		if err := needChat(); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*reason) == "" {
+			return errors.New("--reason is required")
+		}
+		id := chatIDOf(*chatID)
+		var t issues.Triage
+		// Under the triage lock, so a triage in flight cannot open an issue over the skip, or the other way round.
+		if err := state.WithChatLock(cfg.StateDir, id+".triage", func() error {
+			rec, err := state.LoadChat(cfg.StateDir, id)
+			if err != nil {
+				return err
+			}
+			t = derefTriage(rec.Triage)
+			if t.Issue != 0 {
+				return fmt.Errorf("chat %s is tracked as %s; unlink it first", id, t.IssueRef())
+			}
+			if t.Since.IsZero() {
+				t.Since = issueNow()
+			}
+			if t.Kind == "" || t.Kind == issues.KindBug {
+				t.Kind = issues.KindRequest
+			}
+			t.Status, t.Action, t.SkipReason, t.Error, t.DecidedAt, t.Repo, t.Forced = issues.StatusDone, issues.ActionSkipped, strings.TrimSpace(*reason), "", issueNow(), rec.Repo, false
+			return saveTriage(cfg, id, t)
+		}); err != nil {
+			return err
+		}
+		return print(issues.Outcome{Triage: t})
+	case "unlink":
+		if err := needChat(); err != nil {
+			return err
+		}
+		out, err := unlinkChat(ctx, cfg, *chatID, 0, "unlinked by hand", issues.Options{DryRun: *dryRun})
+		if err != nil {
+			return err
+		}
+		tell(out, fmt.Sprintf("That was not the same bug. I'm tracking this one on its own as %s: %s", out.Triage.IssueRef(), out.Triage.URL))
+		return print(out)
+	case "audit":
+		lines := issueAudit(cfg, *days)
+		if len(lines) == 0 {
+			fmt.Println("issue audit: no gaps")
+			return nil
+		}
+		fmt.Printf("issue audit: %d gap(s)\n- %s\n", len(lines), strings.Join(lines, "\n- "))
+		return nil
+	case "close-released":
+		n, err := closeReleasedIssues(ctx, cfg)
+		fmt.Printf("closed %d issue(s) at their release tag\n", n)
+		return err
+	}
+	return fmt.Errorf("unknown issue command %q", sub)
+}
+
+func derefTriage(t *issues.Triage) issues.Triage {
+	if t == nil {
+		return issues.Triage{}
+	}
+	return *t
+}

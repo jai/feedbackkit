@@ -34,6 +34,50 @@ All runtime keys hot-reload in `serve` without a restart (environment variables 
 - `dependency_consumers`, `dependency_aliases`: two-hop kit-to-app release tracking for `sync-releases`
 - `public_base_url` (or `FEEDBACKKIT_PUBLIC_URL`): browser-facing origin for links the runner hands out, such as `changelog updated -> <url>/changelog#<chat>`. Set it when people reach the Worker through a sign-in proxy on another hostname; API calls still use `FEEDBACKKIT_URL`. Empty falls back to the Worker URL
 
+## Issues for bug chats
+
+With `"issues": {"enabled": true}` in `config.json`, every bug a Feedback chat reports gets a GitHub issue on the
+chat's repo, and the runner holds the work to it. Off by default; the setting hot-reloads, so turning it off is the
+roll back.
+
+- **Triage at claim.** A new chat's first message is sorted before the coordinator sees it. `[Release Clock]` alarms
+  and test pings need no model. Anything else goes to a cheap Claude model (`issues.model`, default
+  `claude-haiku-5-5`, through the `claude` CLI on its OAuth sign-in, with no tools, hooks or MCP servers), which calls
+  it a bug or a request and writes the issue's fields. Requests get no issue.
+- **One issue per bug.** The model compares a bug with the repo's issues labeled `feedback` or `bug`, open and
+  closed, from the last 180 days. At 0.8 or more the chat joins the matched issue: a closed one is reopened with the
+  `regression` label. From 0.5 the new issue says `Possibly related: #N`. The chat is told which issue it has, and the
+  coordinator's event names it.
+- **Undo.** The sender's reply `not #N`, or `feedbackkit-runner issue unlink --chat <id>`, closes #N again as it was,
+  takes off `regression`, and opens the chat's own issue. The override is kept in the chat record.
+- **Public repos.** The issue text is a fixed template (symptom, expected, where, first seen, the chat ID), never the
+  agent's. On a public repo, or one whose visibility is unknown, every field passes a deny-list gate: emails, phone
+  numbers, @-names, URLs, host names, IP addresses, home paths, money, health words, and the private
+  `issues.deny_names` and `issues.deny_patterns`. Anything found, and the issue says only "A bug reported from the
+  app. The details are private." Private repos also get the first message as sent. No issue gets screenshots.
+- **Gates.** `delegate` and `spawn` refuse a chat whose triage is pending. `report --status done` refuses a bug chat
+  until a commit that says `Refs owner/repo#N` changes a test file, unless `--no-fix-reason "..."` says why there is
+  no fix. Chats from before issue tracking have no triage and pass.
+- **Closing.** Every 10 minutes `serve` retries pending triage and closes each issue once a commit that references
+  it is in a release and none on the default branch waits for one, with a `Fixed in <tag>` comment.
+- **Daily audit.** Once a day from `issues.audit_hour` (default 2) in `issues.audit_tz` (default UTC), `serve` lists
+  pending triage, bugs with no issue, bugs reported done without a fix, issues closed with no release tag, and fixes
+  with no test named after the issue (a warning). The list goes to `<runs dir>/_issue-audit/<day>.md` and, when it is
+  not empty, to the orchestrator as an `issue_audit` event.
+
+```sh
+feedbackkit-runner issue show --chat fb_x
+feedbackkit-runner issue triage --chat fb_x           # retry a pending triage
+feedbackkit-runner issue open --chat fb_x [--closed] [--dry-run] [--no-reply] [--text "..."]  # it is a bug
+feedbackkit-runner issue skip --chat fb_x --reason "a question"                                # it is not
+feedbackkit-runner issue unlink --chat fb_x
+feedbackkit-runner issue audit [--days 7]
+feedbackkit-runner issue close-released
+```
+
+`--closed` is for a chat that already finished: its new issue is closed at once, and a closed match is linked, not
+reopened. `--dry-run` prints the decision and the issue text and writes nothing.
+
 ## Build & Install
 
 ```sh

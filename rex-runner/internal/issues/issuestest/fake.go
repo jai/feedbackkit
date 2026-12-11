@@ -1,0 +1,255 @@
+// Package issuestest has stand-ins for GitHub and the judge, for tests of issue tracking.
+package issuestest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+)
+
+// GitHub keeps issues and commits in memory and records every write.
+type GitHub struct {
+	mu       sync.Mutex
+	Repos    map[string]bool // repo -> private
+	Issues   map[string]*FakeIssue
+	Commits  map[string]issues.CommitInfo  // "repo@sha"
+	Refs     map[string][]issues.CommitRef // "repo#n"
+	Writes   []string
+	FailList error
+	// FailCreate fails the next Create once.
+	FailCreate error
+	// FailClose fails the next SetState to "closed" once.
+	FailClose error
+	nextIssue map[string]int
+}
+
+// FakeIssue is one issue as the fake keeps it.
+type FakeIssue struct {
+	issues.Issue
+	Title     string
+	Body      string
+	Labels    []string
+	Comments  []string
+	CreatedAt time.Time
+	// OpenedAt is the last reopen, when there was one.
+	OpenedAt time.Time
+}
+
+// NewGitHub makes an empty fake with these repos (true: private).
+func NewGitHub(repos map[string]bool) *GitHub {
+	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, nextIssue: map[string]int{}}
+}
+
+func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
+
+// Add puts an earlier issue in the fake.
+func (g *GitHub) Add(repo string, n int, title, state, reason string, labels ...string) *FakeIssue {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i := &FakeIssue{Issue: issues.Issue{Number: n, URL: issues.IssueURL(repo, n), State: state, StateReason: reason}, Title: title, Labels: labels}
+	g.Issues[key(repo, n)] = i
+	if n >= g.nextIssue[repo] {
+		g.nextIssue[repo] = n
+	}
+	return i
+}
+
+// AddCommit puts a commit in the fake and, when its message names an issue, the issue's reference to it.
+func (g *GitHub) AddCommit(c issues.CommitInfo, refsIssue string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.Commits[c.Repo+"@"+c.SHA] = c
+	if refsIssue != "" {
+		g.Refs[refsIssue] = append(g.Refs[refsIssue], issues.CommitRef{Repo: c.Repo, SHA: c.SHA})
+	}
+}
+
+// Issue returns an issue the fake keeps.
+func (g *GitHub) Issue(repo string, n int) *FakeIssue {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.Issues[key(repo, n)]
+}
+
+func (g *GitHub) write(format string, a ...any) {
+	g.Writes = append(g.Writes, fmt.Sprintf(format, a...))
+}
+
+func (g *GitHub) Private(repo string) (bool, error) {
+	p, ok := g.Repos[repo]
+	if !ok {
+		return false, errors.New("no such repo")
+	}
+	return p, nil
+}
+
+func (g *GitHub) DefaultBranch(repo string) (string, error) { return "main", nil }
+
+func (g *GitHub) Candidates(repo string, since time.Time) ([]issues.Candidate, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.FailList != nil {
+		return nil, g.FailList
+	}
+	var out []issues.Candidate
+	for k, i := range g.Issues {
+		if strings.HasPrefix(k, repo+"#") {
+			out = append(out, issues.Candidate{Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, StateReason: i.StateReason, CreatedAt: i.CreatedAt})
+		}
+	}
+	return out, nil
+}
+
+func (g *GitHub) Create(repo, title, body string, labels []string) (issues.Issue, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.FailCreate != nil {
+		err := g.FailCreate
+		g.FailCreate = nil
+		return issues.Issue{}, err
+	}
+	g.nextIssue[repo]++
+	n := g.nextIssue[repo]
+	i := &FakeIssue{Issue: issues.Issue{Number: n, URL: issues.IssueURL(repo, n), State: "open"}, Title: title, Body: body, Labels: append([]string(nil), labels...)}
+	g.Issues[key(repo, n)] = i
+	g.write("create %s#%d", repo, n)
+	return i.Issue, nil
+}
+
+func (g *GitHub) Get(repo string, n int) (issues.Issue, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i, ok := g.Issues[key(repo, n)]
+	if !ok {
+		return issues.Issue{}, errors.New("no such issue")
+	}
+	return i.Issue, nil
+}
+
+func (g *GitHub) SetState(repo string, n int, state, reason string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i, ok := g.Issues[key(repo, n)]
+	if !ok {
+		return errors.New("no such issue")
+	}
+	if state == "closed" && g.FailClose != nil {
+		err := g.FailClose
+		g.FailClose = nil
+		return err
+	}
+	if state == "open" && i.State != "open" {
+		i.OpenedAt = time.Now().UTC()
+	}
+	i.State, i.StateReason = state, reason
+	g.write("state %s#%d %s %s", repo, n, state, reason)
+	return nil
+}
+
+func (g *GitHub) AddLabels(repo string, n int, labels []string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i := g.Issues[key(repo, n)]
+	i.Labels = append(i.Labels, labels...)
+	g.write("label %s#%d +%s", repo, n, strings.Join(labels, ","))
+	return nil
+}
+
+func (g *GitHub) RemoveLabel(repo string, n int, label string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i := g.Issues[key(repo, n)]
+	kept := i.Labels[:0]
+	for _, l := range i.Labels {
+		if l != label {
+			kept = append(kept, l)
+		}
+	}
+	i.Labels = kept
+	g.write("label %s#%d -%s", repo, n, label)
+	return nil
+}
+
+func (g *GitHub) Comment(repo string, n int, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i := g.Issues[key(repo, n)]
+	i.Comments = append(i.Comments, body)
+	g.write("comment %s#%d", repo, n)
+	return nil
+}
+
+func (g *GitHub) OpenedAt(repo string, n int) (time.Time, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i, ok := g.Issues[key(repo, n)]
+	if !ok {
+		return time.Time{}, errors.New("no such issue")
+	}
+	if !i.OpenedAt.IsZero() {
+		return i.OpenedAt, nil
+	}
+	return i.CreatedAt, nil
+}
+
+func (g *GitHub) Referencing(repo string, n int) ([]issues.CommitRef, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]issues.CommitRef(nil), g.Refs[key(repo, n)]...), nil
+}
+
+func (g *GitHub) Commit(repo, sha string) (issues.CommitInfo, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	c, ok := g.Commits[repo+"@"+sha]
+	if !ok {
+		return issues.CommitInfo{}, errors.New("no such commit")
+	}
+	return c, nil
+}
+
+// Judge answers each prompt with the first answer whose key the prompt contains.
+type Judge struct {
+	mu      sync.Mutex
+	Answers []Answer
+	Prompts []string
+}
+
+// Answer is one canned answer: when the prompt contains When, say Say (or fail with Err).
+type Answer struct {
+	When string
+	Say  string
+	Err  error
+}
+
+func (j *Judge) Ask(_ context.Context, prompt string) (string, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.Prompts = append(j.Prompts, prompt)
+	for _, a := range j.Answers {
+		if strings.Contains(prompt, a.When) {
+			return a.Say, a.Err
+		}
+	}
+	return "", errors.New("the judge has no answer for this prompt")
+}
+
+// Bug is a classify answer for a bug with these fields.
+func Bug(title, symptom, area string) Answer {
+	return Answer{When: "You sort in-app feedback", Say: fmt.Sprintf("```json\n{\"kind\":\"bug\",\"confidence\":0.9,\"reason\":\"broken\",\"fields\":{\"title\":%q,\"symptom\":%q,\"expected\":\"It works.\",\"area\":%q,\"platform\":\"iPhone\"}}\n```", title, symptom, area)}
+}
+
+// Request is a classify answer for a request.
+func Request() Answer {
+	return Answer{When: "You sort in-app feedback", Say: `{"kind":"request","confidence":0.8,"reason":"new feature","fields":{"title":"","symptom":"","expected":""}}`}
+}
+
+// MatchAnswer is a match answer.
+func MatchAnswer(n int, confidence float64) Answer {
+	return Answer{When: "same bug as one of the earlier issues", Say: fmt.Sprintf(`{"match":%d,"confidence":%.2f,"reason":"same symptom"}`, n, confidence)}
+}

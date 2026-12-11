@@ -142,6 +142,15 @@ Each entry names the parts involved, the symbols to search for, and the tests th
   - `test_a_new_chat_starts_on_cube_04_while_cube_03_is_down_and_stays_there` (runner integration)
   - `buildersJSONIsWrittenWholeThenMovedIntoPlace` (`RunnerMenuCoreTests`)
 
+### A bug chat gets a GitHub issue
+
+- Parts: runner only (`config.json` `issues.enabled`). The Worker and the SDK do not change.
+- Search for: `triageAtClaim`, `issues.Tracker`, `issues.Render`, `issues.NewGate`, `requireTriaged`, `requireFix`,
+  `closeReleasedIssues`, `runIssueAudit`, `cmdIssue`.
+- Tests:
+  - `rex-runner/internal/issues/issues_test.go`
+  - `rex-runner/cmd/feedbackkit-runner/issuetrack_test.go`
+
 ### Pushes to the sender's devices
 
 - Parts: Worker.

@@ -116,3 +116,10 @@ func TestLoadRuntimePublicBaseURL(t *testing.T) {
 		t.Fatalf("invalid value must be ignored: got %q", got)
 	}
 }
+
+func TestTheIssueJudgeRunsOnTheBuildersAccountFromTheEnvironment(t *testing.T) {
+	t.Setenv("FEEDBACK_BUILDER_CONFIG_DIR", "/tmp/builder-account")
+	if got := LoadIssueSettings(t.TempDir()).ConfigDir; got != "/tmp/builder-account" {
+		t.Fatalf("ConfigDir = %q", got)
+	}
+}

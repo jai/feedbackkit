@@ -537,3 +537,57 @@ func LoadRuntimeGitIncludes(stateDir string) map[string]string {
 func LoadRuntimeGitTemplateDir(stateDir string) string {
 	return loadRuntimeString(stateDir, "git_template_dir", "")
 }
+
+// IssueSettings configure issue tracking for bug chats (config.json `issues`, read on every use so it hot-reloads).
+// The names and patterns the public-repo gate adds stay in this private file, never in the repo.
+type IssueSettings struct {
+	// Enabled turns on triage at claim, the gates and the daily audit. FEEDBACK_ISSUES_ENABLED overrides it.
+	Enabled bool `json:"enabled"`
+	// Model is the judge's Claude model; Command is the claude CLI; ConfigDir is the judge's CLAUDE_CONFIG_DIR
+	// (empty: the builders' account, builder_config_dir).
+	Model     string `json:"model"`
+	Command   string `json:"command"`
+	ConfigDir string `json:"config_dir"`
+	// DenyPatterns (regular expressions) and DenyNames are added to the gate for public repos.
+	DenyPatterns []string `json:"deny_patterns"`
+	DenyNames    []string `json:"deny_names"`
+	// AuditHour (0-23) in AuditTZ is when the daily audit runs.
+	AuditHour *int   `json:"audit_hour"`
+	AuditTZ   string `json:"audit_tz"`
+}
+
+// DefaultIssueAuditHour is the audit's hour when config.json names none, in UTC unless `audit_tz` names a zone.
+const DefaultIssueAuditHour = 2
+
+// DefaultIssueModel is the judge's model when config.json names none.
+const DefaultIssueModel = "claude-haiku-5-5"
+
+// LoadIssueSettings reads config.json `issues` with its defaults.
+func LoadIssueSettings(stateDir string) IssueSettings {
+	s := IssueSettings{}
+	if raw, err := os.ReadFile(filepath.Join(stateDir, "config.json")); err == nil {
+		var m struct {
+			Issues *IssueSettings `json:"issues"`
+		}
+		if json.Unmarshal(raw, &m) == nil && m.Issues != nil {
+			s = *m.Issues
+		}
+	}
+	if v, ok := os.LookupEnv("FEEDBACK_ISSUES_ENABLED"); ok {
+		s.Enabled = parseBool(v, s.Enabled)
+	}
+	if strings.TrimSpace(s.Model) == "" {
+		s.Model = DefaultIssueModel
+	}
+	if s.AuditHour == nil || *s.AuditHour < 0 || *s.AuditHour > 23 {
+		hour := DefaultIssueAuditHour
+		s.AuditHour = &hour
+	}
+	if strings.TrimSpace(s.AuditTZ) == "" {
+		s.AuditTZ = "UTC"
+	}
+	if strings.TrimSpace(s.ConfigDir) == "" {
+		s.ConfigDir = LoadRuntimeBuilderConfigDir(stateDir, strings.TrimSpace(os.Getenv("FEEDBACK_BUILDER_CONFIG_DIR")))
+	}
+	return s
+}
