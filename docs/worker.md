@@ -55,9 +55,11 @@ bodies carry the item's `app` and `login`; a claim answers them back with `repo`
 | `/runner/agent` | `{chat, messages: [{id, text, at}], isWorking, activity, thread, shipped?, ended?, asks?, title?, summary?, title_intent?}` | `{ok, title, title_set_by}`: the chat's name as it stands; `404` no chat; `400` a bad side |
 | `/runner/wait` | `{since, ms}`: the wake count the runner last saw, and how long to hold (at most 25,000) | `{seq}`; `404` no long poll |
 
-- A message is `pending` → `delivering` (claim) → `delivered` or `failed` (result). A claim is a compare-and-swap on
-  the message's R2 version, so it succeeds once. One left `delivering` for 15 minutes shows as failed and is never
-  offered again.
+- A message is `pending` → `delivering` (claim) → `delivered` or `failed` (result). A claim is one conditional
+  `UPDATE`, so it succeeds once per lease. A claim with no result in 5 minutes (its answer was lost, or the runner
+  restarted) has lost its lease: polls offer the message again and a new claim takes it. The runner keeps each message
+  once by its id, so a message it had queued is not queued again; it sends the result again. One left `delivering` for
+  15 minutes shows as failed and is never offered again.
 - `wait` is the runner's long poll. Each owner's or builder's message sent adds one to a count (the `RUNNER_WAKE`
   Durable Object, `worker/src/runner-wake.ts`). A `since` that is not the count, or none, answers at once; otherwise the
   answer comes at the next message or after `ms`. The runner then polls, so a message is claimed in about a second. The
@@ -108,7 +110,8 @@ A video's bytes are raw under `apps/<app>/users/<login>/feedback/uploads/<upload
 - A send's `client_ref` goes on its message in that same transaction, and a UNIQUE index on `(chat, client_ref)`
   refuses a second one; a new chat's id comes from the sender and the ref, so its primary key does the same. A retry
   answers the first send's chat, even when the first try failed after its insert.
-- A claim is one `UPDATE … WHERE status = 'pending'`, so it succeeds once.
+- A claim is one `UPDATE … WHERE status = 'pending'` (or `delivering` with its lease run out), so it succeeds once per
+  lease.
 - Before 2026-11-15 the chats lived in R2 as JSON under each sender's prefix. `POST /admin/migrate` (bearer
   `ADMIN_TOKEN`, [migrate.ts](../worker/src/migrate.ts)) copies them into D1 and answers counts per sender, R2 against
   D1. It can run again: a message's status only moves forward and an agent side only replaces an older one. R2 is

@@ -41,6 +41,19 @@ const MESSAGE_ID = /^m_[0-9a-f]{16}$/;
 const RUNNER_FRESH_MS = 90_000;
 /** A claimed message the runner never reported on: it stopped mid-delivery, and the message is not sent again. */
 const DELIVERY_STUCK_MS = 15 * 60_000;
+/**
+ * A claim's lease. A claimed message with no result after this (the claim's answer was lost, or the runner restarted)
+ * is offered and can be claimed again, until DELIVERY_STUCK_MS, when its chat says it failed. The runner keeps each
+ * message once by its id (docs/worker.md#the-runners-messages).
+ */
+const CLAIM_LEASE_MS = 5 * 60_000;
+/** A message the runner may claim at `now`: pending, or claimed and its lease run out before the chat says it failed. */
+const CLAIMABLE =
+  "(m.status = 'pending' OR (m.status = 'delivering' AND m.claimed_at < ?1 - " +
+  CLAIM_LEASE_MS +
+  " AND m.claimed_at >= ?1 - " +
+  DELIVERY_STUCK_MS +
+  "))";
 const MAX_AGENT_MESSAGES = 500;
 const MAX_AGENT_TEXT = 20_000;
 
@@ -1035,10 +1048,10 @@ export async function runnerPoll(
   detail: string | null = null,
 ): Promise<RunnerWork[]> {
   await runnerBeat(store.db, orca, now, detail);
-  return pendingWork(store);
+  return pendingWork(store, now);
 }
 
-export async function pendingWork(store: FeedbackStore): Promise<RunnerWork[]> {
+export async function pendingWork(store: FeedbackStore, now = Date.now()): Promise<RunnerWork[]> {
   const { results } = await store.db
     .prepare(
       "SELECT m.chat AS chat, m.id AS message, m.first AS first, m.at AS at, c.sender_name AS name," +
@@ -1046,9 +1059,9 @@ export async function pendingWork(store: FeedbackStore): Promise<RunnerWork[]> {
         " coalesce(m.preferred_agent, c.preferred_agent) AS preferred_agent," +
         " coalesce(m.preferred_model, c.preferred_model) AS preferred_model" +
         " FROM messages m JOIN chats c ON c.id = m.chat" +
-        " WHERE m.status = 'pending' AND c.app = ? AND c.login = ? AND c.kind = 'agent' ORDER BY m.at, m.id",
+        ` WHERE ${CLAIMABLE} AND c.app = ?2 AND c.login = ?3 AND c.kind = 'agent' ORDER BY m.at, m.id`,
     )
-    .bind(store.app, store.login)
+    .bind(now, store.app, store.login)
     .all<{
       chat: string;
       message: string;
@@ -1108,7 +1121,10 @@ export type ClaimAnswer =
     }
   | { ok: false; status: 404 | 409 };
 
-/** Pending → delivering, once: a second claim, or one racing it, is refused. Answers what the agent is to be told. */
+/**
+ * Pending → delivering, once: a second claim, or one racing it, is refused, unless the first claim's lease ran out with
+ * no result (CLAIM_LEASE_MS). Answers what the agent is to be told.
+ */
 export async function runnerClaim(store: FeedbackStore, chat: string, id: string, now: number): Promise<ClaimAnswer> {
   const found = await findMessage(store, chat, id);
   if (!found) {
@@ -1118,10 +1134,10 @@ export async function runnerClaim(store: FeedbackStore, chat: string, id: string
     bump(store.db, chat, { message: id, status: "pending" }),
     store.db
       .prepare(
-        "UPDATE messages SET status = 'delivering', claimed_at = ?, seq = (SELECT seq FROM chats WHERE id = ?)" +
-          " WHERE id = ? AND chat = ? AND status = 'pending'",
+        "UPDATE messages AS m SET status = 'delivering', claimed_at = ?1, seq = (SELECT seq FROM chats WHERE id = ?2)" +
+          ` WHERE m.id = ?3 AND m.chat = ?2 AND ${CLAIMABLE}`,
       )
-      .bind(now, chat, id, chat),
+      .bind(now, chat, id),
   ]);
   if (!claimed.meta.changes) {
     return { ok: false, status: 409 };

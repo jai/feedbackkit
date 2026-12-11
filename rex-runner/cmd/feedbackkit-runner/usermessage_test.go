@@ -24,9 +24,10 @@ const messageAt = 1_796_888_823_000 // 2026-12-10T07:47:03Z
 
 // claimServer is a Worker whose claims answer one message, and which keeps every agent side posted to it.
 type claimServer struct {
-	text   string
-	images []map[string]any
-	posted []string // every text in a posted agent side
+	text    string
+	images  []map[string]any
+	posted  []string // every text in a posted agent side
+	results int      // results posted
 }
 
 func (s *claimServer) start(t *testing.T) (config.Config, *worker.Client) {
@@ -50,6 +51,7 @@ func (s *claimServer) start(t *testing.T) (config.Config, *worker.Client) {
 			}
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		case "/runner/result":
+			s.results++
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		default:
 			http.NotFound(w, r)

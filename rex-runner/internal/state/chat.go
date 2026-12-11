@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -41,6 +42,9 @@ type ChatRecord struct {
 	Messages []ChatReply `json:"messages"`
 	// UserMessages is the sender's side, oldest first. It is never posted.
 	UserMessages []UserMessage `json:"user_messages,omitempty"`
+	// Queued is the IDs of the sender's messages already put in an inbox, the latest maxQueued. The Worker offers a
+	// claimed message again when no result came within its lease; one listed here is not queued twice.
+	Queued []string `json:"queued,omitempty"`
 	// Shipped is the last `shipped` object sent for this chat; every reply resends it, as the Worker replaces the side.
 	Shipped json.RawMessage `json:"shipped,omitempty"`
 	// Asks is whether the last reply asked the sender a question (`reply --ask`); each reply sets it anew, and a message
@@ -63,6 +67,25 @@ func (r *ChatRecord) PutUserMessage(msg UserMessage) {
 		}
 	}
 	r.UserMessages = append(r.UserMessages, msg)
+}
+
+// maxQueued is how many queued message IDs a chat keeps: the Worker offers a message again for only 15 minutes.
+const maxQueued = 50
+
+// IsQueued says whether the sender's message with this ID was put in an inbox already.
+func (r *ChatRecord) IsQueued(id string) bool {
+	return id != "" && slices.Contains(r.Queued, id)
+}
+
+// MarkQueued notes that the sender's message with this ID is in an inbox.
+func (r *ChatRecord) MarkQueued(id string) {
+	if id == "" || r.IsQueued(id) {
+		return
+	}
+	r.Queued = append(r.Queued, id)
+	if len(r.Queued) > maxQueued {
+		r.Queued = r.Queued[len(r.Queued)-maxQueued:]
+	}
 }
 
 func chatPath(stateDir, chatID string) string {

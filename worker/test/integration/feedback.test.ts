@@ -177,6 +177,39 @@ test("a message the runner took and never reported on fails after 15 minutes, an
   assert.equal(stuck.isWorking, false);
 });
 
+test("a claim the runner never confirmed is offered again once its 5-minute lease runs out; a confirmed one is not", async () => {
+  const store = memoryStore();
+  const lease = 5 * 60_000;
+  const chat = (await addFeedback(store, null, parseFeedbackInput({ text: "Bigger clock" })!, 1_000))!;
+  const [work] = await runnerPoll(store, true, 2_000);
+  assert.equal((await runnerClaim(store, chat, work.message, 3_000)).ok, true);
+  assert.deepEqual(await runnerPoll(store, true, 3_000 + lease), [], "not offered while the lease holds");
+  assert.equal((await runnerClaim(store, chat, work.message, 3_000 + lease)).ok, false, "nor claimed again");
+  const again = await runnerPoll(store, true, 3_000 + lease + 1);
+  assert.deepEqual(
+    again.map((one) => one.message),
+    [work.message],
+    "offered again once the claim's answer was lost",
+  );
+  assert.equal((await runnerClaim(store, chat, work.message, 3_000 + lease + 1)).ok, true, "and claimed again");
+  assert.equal(await runnerResult(store, chat, work.message, true, null), 200);
+  assert.deepEqual(await runnerPoll(store, true, 3_000 + 3 * lease), [], "a confirmed message is not offered");
+  assert.deepEqual(
+    await runnerClaim(store, chat, work.message, 3_000 + 3 * lease),
+    { ok: false, status: 409 },
+    "nor claimed again",
+  );
+
+  await addFeedback(store, chat, parseFeedbackInput({ text: "And bolder" })!, 10_000_000);
+  const [late] = await runnerPoll(store, true, 10_000_001);
+  await runnerClaim(store, chat, late.message, 10_000_002);
+  assert.deepEqual(
+    await runnerPoll(store, true, 10_000_002 + 15 * 60_000 + 1),
+    [],
+    "once the chat says it failed, it is not offered again",
+  );
+});
+
 test("each sender message keeps its persisted delivery state until the runner reports its outcome", async () => {
   const store = memoryStore();
   const chat = (await addFeedback(store, null, parseFeedbackInput({ text: "Bigger clock" })!, 1_000))!;

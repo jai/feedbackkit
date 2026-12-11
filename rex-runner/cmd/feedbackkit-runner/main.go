@@ -1540,10 +1540,14 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		reqModel = strings.TrimSpace(item.PreferredModel)
 	}
 	userMsg := state.UserMessage{ID: item.Message, Text: claimed.Text, At: sentAt(item)}
+	queued := false
 	if err := state.WithChatLock(cfg.StateDir, claimed.Chat, func() error {
 		rec, loadErr := state.LoadChat(cfg.StateDir, claimed.Chat)
 		if loadErr == nil {
 			kind = "user_reply"
+			if queued = rec.IsQueued(item.Message); queued {
+				return nil
+			}
 		} else {
 			rec = state.ChatRecord{
 				ChatID: claimed.Chat,
@@ -1585,8 +1589,14 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		}
 		return state.SaveChat(cfg.StateDir, rec)
 	}); err != nil {
-		// The message still has to reach the coordinator: the Worker does not offer it again.
+		// The message still has to reach the coordinator: the Worker offers it again only if no result is sent.
 		log.Printf("chat record %s: %v", claimed.Chat, err)
+	}
+	if queued {
+		// Offered again after its lease (a claim's or a result's answer was lost): queued once, its result sent again.
+		log.Printf("message %s of chat %s is queued already; sending its result again", item.Message, claimed.Chat)
+		_ = wc.Result(ctx, item, "delivered", "queued for coordinator")
+		return nil
 	}
 	// Attachments too are handed over only now: saved, or never seen.
 	userMsg.Attachments = claimedAttachments(ctx, cfg.RunsDir, wc, item, claimed)
@@ -1613,6 +1623,16 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		MessageChars: full.Chars,
 	}); err != nil {
 		return err
+	}
+	if err := state.WithChatLock(cfg.StateDir, claimed.Chat, func() error {
+		rec, err := state.LoadChat(cfg.StateDir, claimed.Chat)
+		if err != nil {
+			return err
+		}
+		rec.MarkQueued(item.Message)
+		return state.SaveChat(cfg.StateDir, rec)
+	}); err != nil {
+		log.Printf("note message %s of chat %s as queued: %v", item.Message, claimed.Chat, err)
 	}
 	_ = wc.Result(ctx, item, "delivered", "queued for coordinator")
 	return nil
