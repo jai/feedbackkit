@@ -406,3 +406,22 @@ func TestMovingAChatOffASharedReopenHandsTheReopenOn(t *testing.T) {
 		t.Fatalf("the last chat could not put #3 back: %+v", i)
 	}
 }
+
+func TestAFailedMoveToAClosedIssueKeepsItsHistoryForTheRetry(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	gh.Add("owner/repo", 5, "Save does nothing (older)", "closed", "completed", "feedback", "bug")
+	gh.FailClose = errors.New("server error")
+	if _, err := linkChatTo(context.Background(), cfg, "fb_1", "", 5, true, issues.Options{}); err == nil || gh.Issue("owner/repo", 5).State != "closed" {
+		t.Fatalf("%v %+v", err, gh.Issue("owner/repo", 5))
+	}
+	out, err := linkChatTo(context.Background(), cfg, "fb_1", "", 5, true, issues.Options{})
+	if err != nil || out.Triage.Action != issues.ActionReopened || out.Triage.PriorState != "closed" {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	if _, err := unlinkChat(context.Background(), cfg, "fb_1", 5, "not #5", issues.Options{}); err != nil || gh.Issue("owner/repo", 5).State != "closed" {
+		t.Fatalf("undo left #5 open: %v %+v", err, gh.Issue("owner/repo", 5))
+	}
+}

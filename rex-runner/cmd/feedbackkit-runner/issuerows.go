@@ -20,8 +20,8 @@ import (
 
 // linkChatTo ties a chat to an issue a person names (`issue link`): for a chat whose bug already has an issue that
 // matching would not find, such as one without the feedback label.
-// With replace, a chat already tracked elsewhere moves: its old issue is given up (issues.Tracker.Detach) once the
-// new link is saved.
+// With replace, a chat already tracked elsewhere moves: its old issue is given up (issues.Tracker.Detach), then the
+// chat is linked to the new one.
 func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, number int, replace bool, opt issues.Options) (issues.Outcome, error) {
 	chatID = chatIDOf(chatID)
 	var out issues.Outcome
@@ -61,24 +61,38 @@ func linkChatTo(ctx context.Context, cfg config.Config, chatID, repo string, num
 		if err != nil {
 			return err
 		}
-		out, err = tr.LinkTo(ctx, reportOf(rec), rec.Triage, repo, number, opt)
-		if err != nil {
-			return err
-		}
+		var detachPlan []string
 		if old != nil {
-			out.Triage.Overrides = append(out.Triage.Overrides, issues.Override{At: issueNow(), From: old.Issue, To: number, Why: "moved by hand"})
-			// The old issue is given up before the move is saved: if that fails the chat stays where it was, and the
-			// same command again finishes the move.
+			// The target must be a real issue before anything changes.
+			target, err := issueGitHub.Get(repo, number)
+			if err != nil {
+				return fmt.Errorf("read %s#%d: %w", repo, number, err)
+			}
+			if target.PullRequest {
+				return fmt.Errorf("%s#%d is a pull request, not an issue", repo, number)
+			}
+			// The old issue is given up first: if that fails nothing else has changed, and the same command again
+			// finishes the move. Linking last keeps the target's own reopen history.
 			dopt := opt
 			dopt.KeepOpen = sharedIssue(cfg, chatID, old.Repo, old.Issue)
-			plan, err := tr.Detach(*old, chatID, number, dopt)
-			out.Plan = append(out.Plan, plan...)
+			detachPlan, err = tr.Detach(*old, chatID, number, dopt)
 			if err != nil {
 				return fmt.Errorf("the chat stays on %s: %w", old.IssueRef(), err)
 			}
 			if dopt.KeepOpen && !opt.DryRun && old.Action == issues.ActionReopened && old.PriorState != "" {
 				handOff = *old // the chats still on it can put it back
 			}
+		}
+		out, err = tr.LinkTo(ctx, reportOf(rec), rec.Triage, repo, number, opt)
+		if err != nil {
+			if old != nil {
+				return fmt.Errorf("%s was given up, but the link to #%d failed (run the same command again): %w", old.IssueRef(), number, err)
+			}
+			return err
+		}
+		out.Plan = append(detachPlan, out.Plan...)
+		if old != nil {
+			out.Triage.Overrides = append(out.Triage.Overrides, issues.Override{At: issueNow(), From: old.Issue, To: number, Why: "moved by hand"})
 		}
 		if opt.DryRun {
 			return nil
