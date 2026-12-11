@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -833,5 +834,112 @@ func TestAReleaseClosesAnIssueWhoseFixGitHubDidNotLink(t *testing.T) {
 	}
 	if n, err := closeReleasedIssues(context.Background(), cfg); err != nil || n != 1 || gh.Issue("owner/repo", 1).State != "closed" {
 		t.Fatalf("n=%d err=%v %+v", n, err, gh.Issue("owner/repo", 1))
+	}
+}
+
+func TestABackfilledChatsOwnShippedFixCountsFromWhenTheChatBegan(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": true})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Replies are lost", "s", "Sync"), issuestest.MatchAnswer(0, 0)}}
+	withIssueTracking(t, cfg, gh, j, now)
+	began := now.Add(-10 * 24 * time.Hour)
+	before, fix := strings.Repeat("d", 40), strings.Repeat("e", 40)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: before, Date: began.Add(-time.Hour).Format(time.RFC3339), Message: "fix: older work", Files: []issues.File{{Name: "test/old.test.ts"}}}, "")
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: fix, Date: began.Add(24 * time.Hour).Format(time.RFC3339), Message: "fix: keep replies", Files: []issues.File{{Name: "test/replies.test.ts"}}}, "")
+	shippedRec := fmt.Sprintf(`{"commits":[{"sha":"%s","url":"https://github.com/owner/repo/commit/%s"},{"sha":"%s","url":"https://github.com/owner/repo/commit/%s"}]}`, before, before, fix, fix)
+	save := func(id string) {
+		if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: id, Repo: "owner/repo", Title: "Replies are lost", Shipped: json.RawMessage(shippedRec)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("fb_1")
+	// The backfill opened the issue already closed, ten days after the chat began and after its fix shipped.
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "replies vanish", issues.Options{ForceBug: true, Closed: true, FirstSeen: began})
+	if err != nil || out.Triage.Issue == 0 {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	gh.Issue("owner/repo", out.Triage.Issue).CreatedAt = now
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatalf("the chat's own fix, shipped before its issue existed, does not count: %v", err)
+	}
+	if got := triageOf(t, cfg, "fb_1").FixCommits; len(got) != 1 || got[0] != "owner/repo@eeeeeeeeeeee" {
+		t.Fatalf("fix commits %v: only the one shipped since the chat began", got)
+	}
+	// A live chat still needs a commit that names its issue: its shipped commits alone do not count.
+	j.Answers = []issuestest.Answer{issuestest.Bug("Replies are lost again", "s", "Sync"), issuestest.MatchAnswer(0, 0)}
+	save("fb_2")
+	if out, err := triageChat(context.Background(), cfg, "fb_2", "", "replies vanish again", issues.Options{ForceBug: true}); err != nil || out.Triage.Issue == 0 {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	if err := requireFix(cfg, "fb_2", ""); err == nil {
+		t.Fatal("a live chat passed on shipped commits that never name its issue")
+	}
+}
+
+func TestAnUnreadableBranchDoesNotHideAFixTheTimelineProves(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	gh.BranchErr = errors.New("server error")
+	if err := requireFix(cfg, "fb_1", ""); err == nil || !strings.Contains(err.Error(), "default branch") {
+		t.Fatalf("no fix anywhere and an unreadable branch: %v", err)
+	}
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("c", 40), Date: now.Add(-24 * time.Hour).Format(time.RFC3339), Message: "fix(save): keep the form\n\nRefs #1", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "owner/repo#1")
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatalf("the timeline's fix was lost to the branch error: %v", err)
+	}
+}
+
+func TestTheReleaseSweepReadsEachBranchOnce(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	for _, id := range []string{"fb_1", "fb_2", "fb_3"} {
+		tr := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "owner/repo", Issue: 1, Action: issues.ActionLinked, DecidedAt: now.Add(-time.Hour), CycleStart: now.Add(-time.Hour)}
+		if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: id, Repo: "owner/repo", Triage: &tr}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gh.Add("owner/repo", 1, "Save does nothing", "open", "", "bug").CreatedAt = now.Add(-2 * time.Hour)
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) { return []byte(`[]`), nil }
+	if _, err := closeReleasedIssues(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if gh.BranchCalls != 1 {
+		t.Fatalf("read the branch %d times for three chats on one repo", gh.BranchCalls)
+	}
+}
+
+func TestATruncatedBranchHoldsTheCloseBackButStillPassesTheGate(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	sha := strings.Repeat("c", 40)
+	gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: sha, Date: "2026-03-09T00:00:00Z", Message: "fix(save): keep the form\n\nRefs #1", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}})
+	gh.BranchErr = fmt.Errorf("list: %w", issues.ErrBranchTruncated)
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatalf("a fix in the truncated list does not count: %v", err)
+	}
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch {
+		case path == "repos/owner/repo/releases?per_page=100":
+			return []byte(`[{"tag_name":"v1.4.0","name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"2026-03-09T12:00:00Z"}]`), nil
+		case strings.HasPrefix(path, "repos/owner/repo/compare/"+sha+"..."):
+			return []byte(`{"status":"ahead"}`), nil
+		}
+		return []byte(`{}`), nil
+	}
+	if n, err := closeReleasedIssues(context.Background(), cfg); err != nil || n != 0 || gh.Issue("owner/repo", 1).State != "open" {
+		t.Fatalf("closed on a truncated history: n=%d err=%v", n, err)
 	}
 }

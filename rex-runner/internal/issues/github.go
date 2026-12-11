@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -37,7 +38,8 @@ type GitHub interface {
 	// is an error, never a partial list.
 	Referencing(repo string, number int) ([]CommitRef, error)
 	// BranchCommits lists the commits on the repo's default branch since then, newest first, with their messages
-	// but not their files. A list too long to read whole is an error, never a partial list.
+	// but not their files. A list too long to read whole comes back as its newest 3,000 with ErrBranchTruncated:
+	// enough for the done gate, never for a close.
 	BranchCommits(repo string, since time.Time) ([]CommitInfo, error)
 	Commit(repo, sha string) (CommitInfo, error)
 }
@@ -357,8 +359,11 @@ func (g GH) Referencing(repo string, number int) ([]CommitRef, error) {
 	return out, nil
 }
 
-// maxBranchPages bounds BranchCommits: 3,000 commits since a cycle began is more than any repo here makes.
+// maxBranchPages bounds BranchCommits to its newest 3,000 commits.
 const maxBranchPages = 30
+
+// ErrBranchTruncated says BranchCommits left older commits out.
+var ErrBranchTruncated = errors.New("the default branch has more commits since then than can be read")
 
 func (g GH) BranchCommits(repo string, since time.Time) ([]CommitInfo, error) {
 	var out []CommitInfo
@@ -386,7 +391,7 @@ func (g GH) BranchCommits(repo string, since time.Time) ([]CommitInfo, error) {
 			return out, nil
 		}
 	}
-	return nil, fmt.Errorf("more than %d commits on %s's default branch since %s", maxBranchPages*100, repo, since.UTC().Format(time.RFC3339))
+	return out, ErrBranchTruncated
 }
 
 func (g GH) Commit(repo, sha string) (CommitInfo, error) {

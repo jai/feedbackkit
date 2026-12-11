@@ -15,14 +15,17 @@ import (
 
 // GitHub keeps issues and commits in memory and records every write.
 type GitHub struct {
-	mu       sync.Mutex
-	Repos    map[string]bool // repo -> private
-	Issues   map[string]*FakeIssue
-	Commits  map[string]issues.CommitInfo  // "repo@sha"
-	Refs     map[string][]issues.CommitRef // "repo#n"
-	Branch   map[string][]string           // repo: the default branch's commit SHAs, oldest first
-	Writes   []string
-	FailList error
+	mu      sync.Mutex
+	Repos   map[string]bool // repo -> private
+	Issues  map[string]*FakeIssue
+	Commits map[string]issues.CommitInfo  // "repo@sha"
+	Refs    map[string][]issues.CommitRef // "repo#n"
+	Branch  map[string][]string           // repo: the default branch's commit SHAs, oldest first
+	// BranchErr fails BranchCommits; BranchCalls counts its calls.
+	BranchErr   error
+	BranchCalls int
+	Writes      []string
+	FailList    error
 	// FailCreate fails the next Create once.
 	FailCreate error
 	// FailClose fails the next SetState to "closed" once.
@@ -82,6 +85,10 @@ func (g *GitHub) AddBranchCommit(c issues.CommitInfo) {
 func (g *GitHub) BranchCommits(repo string, since time.Time) ([]issues.CommitInfo, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.BranchCalls++
+	if g.BranchErr != nil && !errors.Is(g.BranchErr, issues.ErrBranchTruncated) {
+		return nil, g.BranchErr
+	}
 	var out []issues.CommitInfo
 	for i := len(g.Branch[repo]) - 1; i >= 0; i-- {
 		c := g.Commits[repo+"@"+g.Branch[repo][i]]
@@ -90,7 +97,7 @@ func (g *GitHub) BranchCommits(repo string, since time.Time) ([]issues.CommitInf
 			out = append(out, c)
 		}
 	}
-	return out, nil
+	return out, g.BranchErr // ErrBranchTruncated comes with the list
 }
 
 // Issue returns an issue the fake keeps.
