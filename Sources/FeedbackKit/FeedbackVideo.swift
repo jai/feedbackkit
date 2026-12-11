@@ -139,6 +139,31 @@ extension FeedbackDirect {
     /// `POST /v2/feedback/uploads` asks for room, `PUT` sends the bytes with the same token: the answer is the `uri`
     /// the message then names in `videos`. Throws `FeedbackVideoProblem`.
     func upload(_ video: FeedbackVideoFile, name: String) async throws -> String {
+        do {
+            let room = try await uploadRequest(video, name: name)
+            guard let bytes = try? Data(contentsOf: video.url, options: .mappedIfSafe), !bytes.isEmpty else {
+                throw FeedbackVideoProblem.unreadable
+            }
+            var put = room.put
+            put.httpBody = bytes
+            put.setValue(nil, forHTTPHeaderField: "Authorization")
+            // The bearer only for the Worker's own origin, as for a screenshot.
+            _ = try await authorized(put, authenticated: room.sameOrigin, exchange: http.send)
+            return room.uri
+        } catch let problem as FeedbackVideoProblem {
+            throw problem
+        } catch let refusal as FeedbackRefusal {
+            throw FeedbackVideoProblem.refused(status: refusal.status)
+        } catch {
+            throw FeedbackVideoProblem.notSent
+        }
+    }
+
+    /// The room a video goes to: the `PUT` with its headers, and the bearer when it is the Worker's own origin, but no
+    /// body, so it can go from the file (#39); and the `uri` its message names. Throws `FeedbackVideoProblem`.
+    func uploadRequest(
+        _ video: FeedbackVideoFile, name: String
+    ) async throws -> (put: URLRequest, uri: String, sameOrigin: Bool) {
         guard baseURL.scheme?.lowercased() == "https" else { throw FeedbackVideoProblem.notSent }
         do {
             var ask = URLRequest(url: baseURL.appending(path: "v2/feedback/uploads"), timeoutInterval: 15)
@@ -151,19 +176,9 @@ extension FeedbackDirect {
             else {
                 throw FeedbackVideoProblem.notSent
             }
-            guard let bytes = try? Data(contentsOf: video.url, options: .mappedIfSafe), !bytes.isEmpty else {
-                throw FeedbackVideoProblem.unreadable
-            }
-            // The timeout is the longest silence, not the whole upload's time.
-            var put = URLRequest(url: target, timeoutInterval: 60)
-            put.httpMethod = "PUT"
-            for (field, value) in ticket.headers ?? [:] {
-                put.setValue(value, forHTTPHeaderField: field)
-            }
-            put.httpBody = bytes
-            // The bearer only for the Worker's own origin, as for a screenshot.
-            _ = try await authorized(put, authenticated: Self.sameOrigin(target, baseURL), exchange: http.send)
-            return ticket.uri
+            let sameOrigin = Self.sameOrigin(target, baseURL)
+            return try await (put(target, headers: ticket.headers ?? [:], sameOrigin: sameOrigin, renew: false),
+                              ticket.uri, sameOrigin)
         } catch let problem as FeedbackVideoProblem {
             throw problem
         } catch let refusal as FeedbackRefusal {
@@ -171,6 +186,19 @@ extension FeedbackDirect {
         } catch {
             throw FeedbackVideoProblem.notSent
         }
+    }
+
+    /// A video's `PUT` to `target`, with no body. The timeout is the longest silence, not the whole upload's time.
+    func put(_ target: URL, headers: [String: String], sameOrigin: Bool, renew: Bool) async throws -> URLRequest {
+        var put = URLRequest(url: target, timeoutInterval: 60)
+        put.httpMethod = "PUT"
+        for (field, value) in headers {
+            put.setValue(value, forHTTPHeaderField: field)
+        }
+        if sameOrigin {
+            put.setValue("Bearer \(try await token(renew))", forHTTPHeaderField: "Authorization")
+        }
+        return put
     }
 
     /// Where fetched videos wait to be played: the app's temporary folder, which the system empties in its own time.

@@ -121,6 +121,10 @@ public final class FeedbackRequestsModel {
     @ObservationIgnored let outbox: Outbox
     @ObservationIgnored var queuedSends: [String: FeedbackQueuedSend] = [:]
     @ObservationIgnored let draftStore: FeedbackDraftStore
+    /// Videos up through the system's background session, when the outbox is on disk (FeedbackVideoUploads.swift).
+    @ObservationIgnored let videoRoute: FeedbackVideoRoute?
+    @ObservationIgnored var videoWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored var videoAnswers = 0
     /// The boxes the sample screenshot went into once.
     @ObservationIgnored var seeded: Set<String> = []
     /// Changed only by `connect` (FeedbackConnectionChange.swift), with everything below that belongs to it.
@@ -185,6 +189,7 @@ public final class FeedbackRequestsModel {
         client: FeedbackClient, defaults: UserDefaults?, build: String? = nil, keep: FeedbackKeep? = nil,
         appKey: String? = nil, keepScope: String? = nil, selectionStore: FeedbackSelectionStore? = nil,
         unreadStore: FeedbackUnreadStore? = nil, outbox: FeedbackOutbox? = nil, draftStore: FeedbackDraftStore? = nil,
+        videoUploads: (any FeedbackVideoUploads)? = nil,
         searchEngine: FeedbackSearchEngine? = nil,
         searchDebounce: Duration = .zero,
         now: @escaping @Sendable () -> Date = Date.init,
@@ -200,7 +205,9 @@ public final class FeedbackRequestsModel {
         self.draftStore = draftStore ?? .make(defaults: defaults, appKey: appKey, keepScope: resolvedKeepScope)
         drafts = self.draftStore.load()
         let link = FeedbackOutboxLink()
-        self.outbox = FeedbackOutboxLink.outbox(outbox ?? .beside(keep), link: link, now: now)
+        let place = outbox ?? .beside(keep)
+        self.outbox = FeedbackOutboxLink.outbox(place, link: link, now: now)
+        videoRoute = client.samples == nil ? FeedbackVideoRoute.make(place, uploads: videoUploads) : nil
         searchState = FeedbackSearchState(engine: searchEngine ?? FeedbackSearchEngine())
         self.searchDebounce = searchDebounce
         self.build = build
@@ -214,6 +221,7 @@ public final class FeedbackRequestsModel {
             scheduleSearchIndexWarm()
         }
         link.model = self
+        videoRoute?.uploads.answer { [weak self] uri, _, response in await self?.videoAnswered(uri, response) }
         if client.samples == nil {
             Task { [weak self] in await self?.resumeOutbox() }
         }

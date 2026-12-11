@@ -10,7 +10,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/jai/agentchatkit", from: "0.12.0"),
-        .package(url: "https://github.com/jai/durable-networking", from: "0.1.0"),
+        .package(url: "https://github.com/jai/durable-networking", from: "0.13.0"),
     ],
     targets: [
         .target(name: "FeedbackKit", dependencies: [

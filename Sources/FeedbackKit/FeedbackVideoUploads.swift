@@ -1,0 +1,295 @@
+import AgentChatLive
+import DurableNetworking
+import Foundation
+
+// Videos go up through the system's background session, from their file (#39): the app can be suspended or ended
+// while one goes, and its message waits in the outbox until the system says it is up.
+
+/// The system's background uploads, or a test's stand-in for them.
+protocol FeedbackVideoUploads: AnyObject, Sendable {
+    typealias Answered = @Sendable (String, Data?, HTTPURLResponse?) async -> Void
+
+    /// Starts the upload of `file` as `id`, unless the system holds one with that id.
+    func handOff(id: String, request: URLRequest, fromFile file: URL) async -> Bool
+    /// The ids the system holds.
+    func ids() async -> Set<String>
+    func cancel(id: String) async
+    /// Where each upload's answer goes, for uploads this launch or an earlier one started.
+    func answer(with answered: @escaping Answered)
+}
+
+/// DurableNetworking's `BackgroundUploads`, made at launch so the system can deliver the answers of uploads an earlier
+/// launch started.
+final class SystemVideoUploads: FeedbackVideoUploads, @unchecked Sendable {
+    let identifier: String
+    private let lock = NSLock()
+    private var answered: Answered?
+    // swiftlint:disable:next implicitly_unwrapped_optional
+    private var uploads: BackgroundUploads!
+
+    init(identifier: String, directory: URL) {
+        self.identifier = identifier
+        uploads = BackgroundUploads(
+            identifier: identifier, logSubsystem: "FeedbackKit", directory: directory, request: { _ in nil },
+            answered: { [weak self] id, data, response in await self?.deliver(id, data, response) }
+        )
+    }
+
+    private func deliver(_ id: String, _ data: Data?, _ response: HTTPURLResponse?) async {
+        let answered = lock.withLock { self.answered }
+        await answered?(id, data, response)
+    }
+
+    func handOff(id: String, request: URLRequest, fromFile file: URL) async -> Bool {
+        await uploads.handOff(id: id, request: request, fromFile: file)
+    }
+
+    func ids() async -> Set<String> { await uploads.ids() }
+
+    func cancel(id: String) async { await uploads.cancel(id: id) }
+
+    func answer(with answered: @escaping Answered) {
+        lock.withLock { self.answered = answered }
+    }
+
+    func onFinishedEvents(_ done: @escaping @Sendable () -> Void) {
+        uploads.onFinishedEvents(done)
+    }
+}
+
+/// One video on its way: where it goes, the file it goes from, and what came of it. Kept on disk beside the outbox,
+/// so a launch knows the uploads an earlier one started.
+struct FeedbackVideoUpload: Codable, Equatable, Sendable {
+    /// The `uri` the message names; also the upload's id with the system.
+    let uri: String
+    let file: String
+    let target: URL
+    let headers: [String: String]
+    let sameOrigin: Bool
+    var isDone = false
+    var failure: String?
+    var tries = 1
+}
+
+/// The uploads on their way, and their files, beside the outbox. Off the main actor: the files are large.
+actor FeedbackVideoLedger {
+    enum State: Equatable {
+        case done
+        case going
+        case failed(String)
+    }
+
+    let folder: URL
+    private let file: URL
+    private var uploads: [String: FeedbackVideoUpload]
+
+    init(folder: URL) {
+        self.folder = folder
+        file = folder.appending(path: "videos.json")
+        uploads = (try? Data(contentsOf: file))
+            .flatMap { try? JSONDecoder().decode([String: FeedbackVideoUpload].self, from: $0) } ?? [:]
+    }
+
+    /// A copy of the video in the ledger's folder, which stays until the upload is answered.
+    func keep(_ video: URL) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let kept = folder.appending(path: "\(UUID().uuidString).\(video.pathExtension.isEmpty ? "mp4" : video.pathExtension)")
+        try FileManager.default.copyItem(at: video, to: kept)
+        return kept
+    }
+
+    func add(_ upload: FeedbackVideoUpload) {
+        uploads[upload.uri] = upload
+        save()
+    }
+
+    func upload(_ uri: String) -> FeedbackVideoUpload? { uploads[uri] }
+
+    /// Where the videos a message names stand: all up, one still going, or one that will not go.
+    func state(_ uris: [String]) -> State {
+        let named = uris.compactMap { uploads[$0] }
+        if let failure = named.compactMap(\.failure).first {
+            return .failed(failure)
+        }
+        return named.allSatisfy(\.isDone) ? .done : .going
+    }
+
+    /// The uploads still going.
+    var going: [FeedbackVideoUpload] {
+        uploads.values.filter { !$0.isDone && $0.failure == nil }
+    }
+
+    func finish(_ uri: String, failure: String?) {
+        guard var upload = uploads[uri] else { return }
+        upload.isDone = failure == nil
+        upload.failure = failure
+        uploads[uri] = upload
+        try? FileManager.default.removeItem(at: folder.appending(path: upload.file))
+        save()
+    }
+
+    /// One more try; false once it has had enough.
+    func retry(_ uri: String) -> Bool {
+        guard var upload = uploads[uri], upload.tries < 5 else { return false }
+        upload.tries += 1
+        uploads[uri] = upload
+        save()
+        return true
+    }
+
+    /// The message went, or will not: its uploads are forgotten.
+    func forget(_ uris: [String]) {
+        for uri in uris {
+            if let upload = uploads.removeValue(forKey: uri) {
+                try? FileManager.default.removeItem(at: folder.appending(path: upload.file))
+            }
+        }
+        save()
+    }
+
+    private func save() {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(uploads).write(to: file, options: .atomic)
+    }
+}
+
+/// The background path for a model: the system's uploads and the ledger of what they carry.
+struct FeedbackVideoRoute: Sendable {
+    let uploads: any FeedbackVideoUploads
+    let ledger: FeedbackVideoLedger
+
+    /// Background uploads need a durable outbox: in memory, videos go up from the foreground as before.
+    static func make(_ place: FeedbackOutbox, uploads: (any FeedbackVideoUploads)?) -> FeedbackVideoRoute? {
+        guard let outboxFile = place.file else { return nil }
+        let folder = outboxFile.deletingLastPathComponent().appending(path: "videos", directoryHint: .isDirectory)
+        let system = uploads ?? SystemVideoUploads(
+            identifier: "FeedbackKit.videos.\(outboxFile.deletingLastPathComponent().lastPathComponent)",
+            directory: folder
+        )
+        return FeedbackVideoRoute(uploads: system, ledger: FeedbackVideoLedger(folder: folder))
+    }
+}
+
+extension FeedbackRequestsModel {
+    /// What the composer says while a message waits for its video to go up.
+    static let videoGoingUp = "Your video is going up. The message follows it by itself."
+
+    /// A host's app delegate passes the system's background-session events here
+    /// (`application(_:handleEventsForBackgroundURLSession:completionHandler:)`): true when they are this model's video
+    /// uploads, and `completion` runs once they have all arrived.
+    public func handleBackgroundEvents(forSession identifier: String, completion: @escaping @Sendable () -> Void) -> Bool {
+        guard let system = videoRoute?.uploads as? SystemVideoUploads, system.identifier == identifier else {
+            return false
+        }
+        system.onFinishedEvents(completion)
+        return true
+    }
+
+    /// Hands the video to the system from a kept copy of its file; its message names the `uri` and waits for it.
+    func uploadInBackground(_ file: FeedbackVideoFile, name: String, direct: FeedbackDirect,
+                            route: FeedbackVideoRoute) async throws -> String {
+        let room = try await direct.uploadRequest(file, name: name)
+        let kept: URL
+        do {
+            kept = try await route.ledger.keep(file.url)
+        } catch {
+            throw FeedbackVideoProblem.unreadable
+        }
+        await route.ledger.add(FeedbackVideoUpload(
+            uri: room.uri, file: kept.lastPathComponent, target: room.put.url ?? kept,
+            headers: (room.put.allHTTPHeaderFields ?? [:]).filter { $0.key != "Authorization" },
+            sameOrigin: room.sameOrigin
+        ))
+        _ = await route.uploads.handOff(id: room.uri, request: room.put, fromFile: kept)
+        return room.uri
+    }
+
+    /// Before a queued message goes, its videos must be up: the try waits for the system's answers, however long the
+    /// app is away. Nil when it can go; else the verdict for this try.
+    func videosGate(_ body: JSONValue, item: OutboxItem) async -> OutboxVerdict? {
+        let uris = body["videos"]?.array?.compactMap { $0["uri"]?.string } ?? []
+        guard let route = videoRoute, !uris.isEmpty else { return nil }
+        while true {
+            switch await route.ledger.state(uris) {
+            case .done:
+                return nil
+            case .failed(let why):
+                await route.ledger.forget(uris)
+                return .rejected(why)
+            case .going:
+                settle(item.id, lane: item.lane, .waiting(Self.videoGoingUp))
+                let answers = videoAnswers
+                await resumeVideoUploads()
+                // An answer that came while this looked is not waited for again.
+                guard await route.ledger.state(uris) == .going, answers == videoAnswers, !Task.isCancelled else {
+                    continue
+                }
+                await withCheckedContinuation { waiter in
+                    videoWaiters.append(waiter)
+                }
+                if Task.isCancelled {
+                    return .retry("cancelled")
+                }
+            }
+        }
+    }
+
+    /// A video's upload was answered: each message waiting on one looks again.
+    private func wakeVideoWaiters() {
+        videoAnswers += 1
+        let waiters = videoWaiters
+        videoWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    /// The message went or will not: its videos' records go.
+    func forgetVideos(_ body: JSONValue) async {
+        let uris = body["videos"]?.array?.compactMap { $0["uri"]?.string } ?? []
+        guard let route = videoRoute, !uris.isEmpty else { return }
+        await route.ledger.forget(uris)
+    }
+
+    /// The system answered an upload: up, refused, or to try again. Its message is tried at once.
+    func videoAnswered(_ uri: String, _ response: HTTPURLResponse?) async {
+        guard let route = videoRoute, let upload = await route.ledger.upload(uri) else { return }
+        let status = response?.statusCode ?? 0
+        switch status {
+        case 200 ..< 300:
+            await route.ledger.finish(uri, failure: nil)
+        case 0, 401, 408, 425, 429, 500 ... 599:
+            if await route.ledger.retry(uri) {
+                await handOffAgain(upload, renew: status == 401)
+                return
+            }
+            await route.ledger.finish(uri, failure: FeedbackVideoProblem.notSent.words)
+        default:
+            await route.ledger.finish(uri, failure: FeedbackVideoProblem.refused(status: status).words)
+        }
+        wakeVideoWaiters()
+    }
+
+    /// At launch, and while a message waits: each upload the system no longer holds is handed to it again.
+    func resumeVideoUploads() async {
+        guard let route = videoRoute else { return }
+        let held = await route.uploads.ids()
+        for upload in await route.ledger.going where !held.contains(upload.uri) {
+            await handOffAgain(upload, renew: false)
+        }
+    }
+
+    private func handOffAgain(_ upload: FeedbackVideoUpload, renew: Bool) async {
+        guard let route = videoRoute else { return }
+        let file = route.ledger.folder.appending(path: upload.file)
+        guard let direct = client.direct,
+              let put = try? await direct.put(upload.target, headers: upload.headers, sameOrigin: upload.sameOrigin,
+                                              renew: renew),
+              await route.uploads.handOff(id: upload.uri, request: put, fromFile: file)
+        else {
+            if await !route.uploads.ids().contains(upload.uri) {
+                await route.ledger.finish(upload.uri, failure: FeedbackVideoProblem.notSent.words)
+                wakeVideoWaiters()
+            }
+            return
+        }
+    }
+}

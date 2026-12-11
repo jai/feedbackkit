@@ -1,5 +1,5 @@
 {
-  "originHash" : "1ba13dc5ada12540138f79b33043a82aa9eba1f9d8a2bb2ec0bd7cd55aaafe5e",
+  "originHash" : "c896132efe4805fce4885101d9694c15cde14eef8b316c758a12ebc8bd94f904",
   "pins" : [
     {
       "identity" : "agentchatkit",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jai/durable-networking",
       "state" : {
-        "revision" : "526af915d950d608d858fba4d200ef91aaef7f34",
-        "version" : "0.2.0"
+        "revision" : "3af7eb00be3a00cba82a6549711ed7a9b552de2b",
+        "version" : "0.13.0"
       }
     }
   ],
