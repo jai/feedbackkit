@@ -93,12 +93,15 @@ type Triage struct {
 	ClosedTag  string   `json:"closed_tag,omitempty"`
 	// Finished says the chat had already finished when its issue was opened (the backfill): the issue was closed at
 	// once, and no release closes or audits it.
-	Finished  bool       `json:"finished,omitempty"`
-	Error     string     `json:"error,omitempty"`
-	Attempts  int        `json:"attempts,omitempty"`
-	Since     time.Time  `json:"since,omitzero"`
-	DecidedAt time.Time  `json:"decided_at,omitzero"`
-	Overrides []Override `json:"overrides,omitempty"`
+	Finished  bool      `json:"finished,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	Attempts  int       `json:"attempts,omitempty"`
+	Since     time.Time `json:"since,omitzero"`
+	DecidedAt time.Time `json:"decided_at,omitzero"`
+	// CycleStart is when the issue's current open spell began: opened or reopened by this triage, or, for an open
+	// issue the chat joined, when that issue was opened. Fix commits count from here.
+	CycleStart time.Time  `json:"cycle_start,omitzero"`
+	Overrides  []Override `json:"overrides,omitempty"`
 }
 
 // IssueRef is "owner/repo#N".
@@ -116,7 +119,11 @@ func (t *Triage) InCycle(date string) bool {
 	if err != nil {
 		return false
 	}
-	return t.DecidedAt.IsZero() || !at.Before(t.DecidedAt)
+	start := t.CycleStart
+	if start.IsZero() {
+		start = t.DecidedAt
+	}
+	return start.IsZero() || !at.Before(start)
 }
 
 // Report is the chat as triage reads it: its title and first message.
@@ -214,6 +221,7 @@ type Candidate struct {
 	Body        string
 	State       string
 	StateReason string
+	CreatedAt   time.Time
 }
 
 // Match is the judge's best earlier issue, or none (Number 0).

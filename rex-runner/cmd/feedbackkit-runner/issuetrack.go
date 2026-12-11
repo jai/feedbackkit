@@ -105,9 +105,12 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 			r.Text = text
 		}
 		if strings.TrimSpace(r.Text) == "" {
-			return fmt.Errorf("chat %s keeps no message text: pass --text", chatID)
+			r.Text = r.Title // a screenshot or video sent with no words: its title is all there is
 		}
 		tr, err := issueTracker(cfg)
+		if strings.TrimSpace(r.Text) == "" {
+			err = fmt.Errorf("the chat has no words to read: `issue open --chat %s --text \"...\"` or `issue skip`", chatID)
+		}
 		if err != nil {
 			prev := rec.Triage
 			out.Triage = issues.Triage{Status: issues.StatusPending, Repo: rec.Repo, Error: err.Error(), Since: issueNow(), Attempts: 1}
@@ -360,8 +363,7 @@ func requireFix(cfg config.Config, chatID, noFixReason string) error {
 		return nil
 	}
 	if reason := strings.TrimSpace(noFixReason); reason != "" {
-		t.NoFixReason = reason
-		return saveTriage(cfg, id, *t)
+		return updateTriage(cfg, id, t.Issue, func(cur *issues.Triage) { cur.NoFixReason = reason })
 	}
 	if t.Issue == 0 {
 		return fmt.Errorf("chat %s is a bug with no issue: run `feedbackkit-runner issue open --chat %s` first, or pass --no-fix-reason \"...\"", id, id)
@@ -377,8 +379,23 @@ func requireFix(cfg config.Config, chatID, noFixReason string) error {
 		}
 		return errors.New(msg + ". Add a test in a commit that says `Refs " + t.IssueRef() + "`, or pass --no-fix-reason \"...\" when nothing was fixed")
 	}
-	t.FixCommits = withTest
-	return saveTriage(cfg, id, *t)
+	return updateTriage(cfg, id, t.Issue, func(cur *issues.Triage) { cur.FixCommits = withTest })
+}
+
+// updateTriage changes the chat's saved triage under its triage lock, and only while it still names issue: an
+// unlink that ran meanwhile wins.
+func updateTriage(cfg config.Config, chatID string, issue int, change func(*issues.Triage)) error {
+	return state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		if rec.Triage == nil || rec.Triage.Issue != issue {
+			return fmt.Errorf("chat %s changed issue meanwhile; run the command again", chatID)
+		}
+		change(rec.Triage)
+		return saveTriage(cfg, chatID, *rec.Triage)
+	})
 }
 
 // closeReleasedIssues closes each tracked bug's issue once a commit that references it is in a release and no commit
@@ -440,36 +457,71 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 				branch, _ = issueGitHub.DefaultBranch(r.Repo)
 				branches[r.Repo] = branch
 			}
-			if branch != "" && tagContainsCommit(r.Repo, r.SHA, branch, contains) {
+			// A commit on the default branch still waits for a release; one we cannot place holds the close too.
+			if on, err := onBranch(r.Repo, r.SHA, branch); err != nil || on {
 				waiting = true
 			}
 		}
 		if latest == nil || waiting {
 			continue
 		}
+		if done, err := closeAtRelease(cfg, rec.ChatID, *t, latest); err != nil {
+			log.Printf("issues: close %s at %s: %v", t.IssueRef(), latest.TagName, err)
+		} else if done {
+			closed++
+		}
+	}
+	return closed, nil
+}
+
+// onBranch says whether sha is on branch; an error when that cannot be known.
+func onBranch(repo, sha, branch string) (bool, error) {
+	if branch == "" {
+		return false, fmt.Errorf("%s: default branch unknown", repo)
+	}
+	raw, err := ghAPI(repo, "repos/"+repo+"/compare/"+sha+"..."+branch)
+	if err != nil {
+		return false, err
+	}
+	var cmp struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &cmp); err != nil || cmp.Status == "" {
+		return false, fmt.Errorf("compare %s...%s: no status", shortSHA(sha), branch)
+	}
+	return cmp.Status == "ahead" || cmp.Status == "identical", nil
+}
+
+// closeAtRelease closes the issue with the tag, under the chat's triage lock and only if the chat still names that
+// issue: an unlink that ran meanwhile wins.
+func closeAtRelease(cfg config.Config, chatID string, seen issues.Triage, rel *ghRelease) (bool, error) {
+	done := false
+	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
+		rec, err := state.LoadChat(cfg.StateDir, chatID)
+		if err != nil {
+			return err
+		}
+		t := rec.Triage
+		if t == nil || t.Repo != seen.Repo || t.Issue != seen.Issue || t.ClosedTag != "" {
+			return nil
+		}
 		issue, err := issueGitHub.Get(t.Repo, t.Issue)
 		if err != nil {
-			continue
+			return err
 		}
-		note := fmt.Sprintf("Fixed in %s: %s", latest.TagName, latest.HTMLURL)
-		if err := issueGitHub.Comment(t.Repo, t.Issue, note); err != nil {
-			log.Printf("issues: comment on %s: %v", t.IssueRef(), err)
-			continue
+		if err := issueGitHub.Comment(t.Repo, t.Issue, fmt.Sprintf("Fixed in %s: %s", rel.TagName, rel.HTMLURL)); err != nil {
+			return err
 		}
 		if issue.State == "open" {
 			if err := issueGitHub.SetState(t.Repo, t.Issue, "closed", "completed"); err != nil {
-				log.Printf("issues: close %s: %v", t.IssueRef(), err)
-				continue
+				return err
 			}
 		}
-		t.ClosedTag = latest.TagName
-		if err := saveTriage(cfg, rec.ChatID, *t); err != nil {
-			log.Printf("issues: keep %s closed at %s: %v", t.IssueRef(), latest.TagName, err)
-			continue
-		}
-		closed++
-	}
-	return closed, nil
+		t.ClosedTag = rel.TagName
+		done = true
+		return saveTriage(cfg, chatID, *t)
+	})
+	return done, err
 }
 
 // retryPendingTriage tries each pending chat again, and tells the chat once its triage is decided.

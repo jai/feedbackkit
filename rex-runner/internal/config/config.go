@@ -587,7 +587,7 @@ func LoadIssueSettings(stateDir string) IssueSettings {
 		s.AuditTZ = "UTC"
 	}
 	if strings.TrimSpace(s.ConfigDir) == "" {
-		s.ConfigDir = LoadRuntimeBuilderConfigDir(stateDir, "")
+		s.ConfigDir = LoadRuntimeBuilderConfigDir(stateDir, strings.TrimSpace(os.Getenv("FEEDBACK_BUILDER_CONFIG_DIR")))
 	}
 	return s
 }

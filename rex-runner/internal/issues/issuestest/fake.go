@@ -29,10 +29,11 @@ type GitHub struct {
 // FakeIssue is one issue as the fake keeps it.
 type FakeIssue struct {
 	issues.Issue
-	Title    string
-	Body     string
-	Labels   []string
-	Comments []string
+	Title     string
+	Body      string
+	Labels    []string
+	Comments  []string
+	CreatedAt time.Time
 }
 
 // NewGitHub makes an empty fake with these repos (true: private).
@@ -94,7 +95,7 @@ func (g *GitHub) Candidates(repo string, since time.Time) ([]issues.Candidate, e
 	var out []issues.Candidate
 	for k, i := range g.Issues {
 		if strings.HasPrefix(k, repo+"#") {
-			out = append(out, issues.Candidate{Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, StateReason: i.StateReason})
+			out = append(out, issues.Candidate{Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, StateReason: i.StateReason, CreatedAt: i.CreatedAt})
 		}
 	}
 	return out, nil

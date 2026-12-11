@@ -319,3 +319,88 @@ func TestACommitThatCannotBeReadHoldsTheCloseBack(t *testing.T) {
 		t.Fatalf("closed on part of the evidence (n=%d)", n)
 	}
 }
+
+func TestACommitWhoseBranchCannotBeReadHoldsTheCloseBack(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	released, pending := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: released, Date: "2026-03-09T00:00:00Z", Message: "fix: a\n\nRefs #1"}, "owner/repo#1")
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: pending, Date: "2026-03-09T13:00:00Z", Message: "fix: b\n\nRefs #1"}, "owner/repo#1")
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch {
+		case path == "repos/owner/repo/releases?per_page=100":
+			return []byte(`[{"tag_name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"2026-03-09T12:00:00Z"}]`), nil
+		case strings.HasPrefix(path, "repos/owner/repo/compare/"+released+"...v1.4.0"):
+			return []byte(`{"status":"ahead"}`), nil
+		case strings.HasPrefix(path, "repos/owner/repo/compare/"+pending+"...main"):
+			return nil, errors.New("server error")
+		}
+		return []byte(`{"status":"diverged"}`), nil
+	}
+	if n, _ := closeReleasedIssues(context.Background(), cfg); n != 0 || gh.Issue("owner/repo", 1).State != "open" {
+		t.Fatalf("closed without knowing where a fix is (n=%d)", n)
+	}
+}
+
+func TestAReleaseNeverClosesAnIssueTheChatWasUnlinkedFrom(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	seen := triageOf(t, cfg, "fb_1")
+	moved := seen
+	moved.Issue = 2
+	if err := saveTriage(cfg, "fb_1", moved); err != nil {
+		t.Fatal(err)
+	}
+	done, err := closeAtRelease(cfg, "fb_1", seen, &ghRelease{TagName: "v1.0.0"})
+	if err != nil || done || gh.Issue("owner/repo", 1).State != "open" || triageOf(t, cfg, "fb_1").Issue != 2 {
+		t.Fatalf("done=%v err=%v", done, err)
+	}
+}
+
+func TestAChatWithNoWordsIsReadByItsTitleOrHeldPending(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Request()}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", Title: "Screen goes blank", UserMessages: []state.UserMessage{{ID: "m1", Attachments: "shot.png"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{}); err != nil || out.Triage.Status != issues.StatusDone || !strings.Contains(j.Prompts[0], "Screen goes blank") {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_2", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Attachments: "shot.png"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := triageChat(context.Background(), cfg, "fb_2", "", "", issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireTriaged(cfg, "fb_2"); err == nil || !strings.Contains(err.Error(), "no words") {
+		t.Fatalf("a chat with nothing to read passes: %v", err)
+	}
+}
+
+func TestASecondChatOnAnOpenIssueCanUseItsExistingFix(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	gh.Add("owner/repo", 5, "Save does nothing", "open", "", "bug").CreatedAt = now.Add(-72 * time.Hour)
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(5, 0.9)}}
+	withIssueTracking(t, cfg, gh, j, now)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("9", 40), Date: now.Add(-24 * time.Hour).Format(time.RFC3339), Message: "fix: save\n\nRefs #5", Files: []issues.File{{Name: "Tests/SaveTests.swift"}}}, "owner/repo#5")
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{}); err != nil || out.Triage.Action != issues.ActionLinked {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatalf("the open issue's fix does not count: %v", err)
+	}
+}

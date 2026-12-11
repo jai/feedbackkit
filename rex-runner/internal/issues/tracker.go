@@ -164,7 +164,7 @@ func (tr Tracker) link(t *Triage, out *Outcome, r Report, repo string, c Candida
 			}
 		}
 		t.Issue, t.URL = c.Number, IssueURL(repo, c.Number)
-		t.Action, t.PriorState, t.PriorReason = ActionReopened, c.State, c.StateReason
+		t.Action, t.PriorState, t.PriorReason, t.CycleStart = ActionReopened, c.State, c.StateReason, tr.now()
 		if !opt.DryRun {
 			_ = tr.GH.AddLabels(repo, c.Number, []string{RegressionLabel})
 			_ = tr.GH.Comment(repo, c.Number, fmt.Sprintf("Seen again in Feedback chat %s on %s. Reopened as a regression.", r.Chat, day))
@@ -172,6 +172,10 @@ func (tr Tracker) link(t *Triage, out *Outcome, r Report, repo string, c Candida
 		return nil
 	}
 	t.Issue, t.URL, t.Action, t.Finished = c.Number, IssueURL(repo, c.Number), ActionLinked, opt.Closed
+	t.CycleStart = c.CreatedAt
+	if t.CycleStart.IsZero() {
+		t.CycleStart = tr.now()
+	}
 	out.Plan = append(out.Plan, fmt.Sprintf("link to %s#%d (%s)", repo, c.Number, c.State))
 	if !opt.DryRun {
 		_ = tr.GH.Comment(repo, c.Number, fmt.Sprintf("Also seen in Feedback chat %s on %s.", r.Chat, day))
@@ -195,7 +199,7 @@ func (tr Tracker) open(t *Triage, out *Outcome, r Report, repo string, f Fields,
 	if err != nil {
 		return fmt.Errorf("open issue: %w", err)
 	}
-	t.Issue, t.URL, t.Finished = issue.Number, issue.URL, opt.Closed
+	t.Issue, t.URL, t.Finished, t.CycleStart = issue.Number, issue.URL, opt.Closed, tr.now()
 	if t.URL == "" {
 		t.URL = IssueURL(repo, issue.Number)
 	}
@@ -239,7 +243,7 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	next.Issue, next.URL, next.Action, next.PriorState, next.PriorReason, next.Related = 0, "", "", "", "", from
 	// The new issue starts its own life: nothing of the old one's fix, release or audit carries over.
 	next.ClosedTag, next.FixCommits, next.NoFixReason, next.Gated, next.Finished = "", nil, "", false, false
-	next.MatchConfidence, next.MatchReason, next.DecidedAt = 0, "", tr.now()
+	next.MatchConfidence, next.MatchReason, next.DecidedAt, next.CycleStart = 0, "", tr.now(), time.Time{}
 	next.Overrides = append(next.Overrides, Override{At: tr.now(), From: from, Why: why})
 	if err := tr.open(&next, &out, r, repo, *t.Fields, private, opt); err != nil {
 		return Outcome{}, err

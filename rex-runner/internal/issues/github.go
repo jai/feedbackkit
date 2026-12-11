@@ -134,13 +134,14 @@ func (g GH) DefaultBranch(repo string) (string, error) {
 }
 
 type ghIssue struct {
-	Number      int     `json:"number"`
-	HTMLURL     string  `json:"html_url"`
-	Title       string  `json:"title"`
-	Body        *string `json:"body"`
-	State       string  `json:"state"`
-	StateReason *string `json:"state_reason"`
-	PullRequest any     `json:"pull_request"`
+	Number      int       `json:"number"`
+	HTMLURL     string    `json:"html_url"`
+	Title       string    `json:"title"`
+	Body        *string   `json:"body"`
+	State       string    `json:"state"`
+	StateReason *string   `json:"state_reason"`
+	PullRequest any       `json:"pull_request"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 func (i ghIssue) issue() Issue {
@@ -181,7 +182,7 @@ func (g GH) Candidates(repo string, since time.Time) ([]Candidate, error) {
 					body = *i.Body
 				}
 				it := i.issue()
-				out = append(out, Candidate{Number: i.Number, Title: i.Title, Body: body, State: it.State, StateReason: it.StateReason})
+				out = append(out, Candidate{Number: i.Number, Title: i.Title, Body: body, State: it.State, StateReason: it.StateReason, CreatedAt: i.CreatedAt})
 			}
 			if len(list) < 100 {
 				break
