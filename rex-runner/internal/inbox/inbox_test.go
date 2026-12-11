@@ -1,6 +1,8 @@
 package inbox
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -113,5 +115,64 @@ func TestAMessagesControlCharactersAreNotTyped(t *testing.T) {
 	batch := FormatBatch([]Event{{Kind: "user_reply", Summary: "start", Message: "one\x1b[201~\r\ntwo\x03\tthree\x15\u009bend"}})
 	if want := "   | one[201~\n   | two    threeend"; !strings.HasSuffix(batch, want) {
 		t.Fatalf("batch = %q, want it to end in %q", batch, want)
+	}
+}
+
+// Power lost mid-append leaves a partial last line. The next append starts on a line of its own, so only the partial
+// event is lost; once everything is acked, the file keeps only the last events Recent shows.
+func TestATruncatedLineCostsOnlyItselfAndAFullAckCompacts(t *testing.T) {
+	q := New(t.TempDir())
+	for i := range 30 {
+		if _, err := q.Append(Event{Kind: "builder_update", ChatID: fmt.Sprintf("fb-%02d", i), Summary: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.OpenFile(q.logPath(), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"id":"ev-cut","kind":"user_re`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, err := q.Append(Event{Kind: "user_reply", ChatID: "fb-new", Summary: "after the cut"}); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, next, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 31 || pending[0].ChatID != "fb-00" || pending[29].ChatID != "fb-29" || pending[30].ChatID != "fb-new" {
+		t.Fatalf("pending = %d events, want the 30 old ones and the new one", len(pending))
+	}
+
+	if err := q.Ack(next); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(q.logPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(raw), "\n"); lines != 20 {
+		t.Fatalf("after a full ack the log holds %d lines, want the last 20", lines)
+	}
+	if rem, _, _ := q.Pending(); len(rem) != 0 {
+		t.Fatalf("pending after a full ack and compaction = %d, want 0", len(rem))
+	}
+	recent, err := q.Recent(20)
+	if err != nil || len(recent) != 20 || recent[19].ChatID != "fb-new" {
+		t.Fatalf("recent after compaction = %d events (err=%v), want the last 20", len(recent), err)
+	}
+
+	// An ack of a line count from before the compaction changes nothing: a new event stays pending.
+	if _, err := q.Append(Event{Kind: "user_reply", ChatID: "fb-later", Summary: "later"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Ack(next); err != nil {
+		t.Fatal(err)
+	}
+	if rem, after, _ := q.Pending(); len(rem) != 1 || rem[0].ChatID != "fb-later" || after != next+1 {
+		t.Fatalf("pending after a stale ack = %+v (next %d), want fb-later at %d", rem, after, next+1)
 	}
 }

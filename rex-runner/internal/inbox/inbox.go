@@ -10,8 +10,6 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-
-	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
 // Target identifies which persistent Rex tab's FIFO inbox owns an event.
@@ -69,12 +67,19 @@ type Event struct {
 	MessageChars int    `json:"message_chars,omitempty"`
 }
 
+// cursorFile counts events from the queue's start, across compactions: AckedLines are acked, and the first Compacted
+// of them are no longer in the log. A line count from before a compaction still names the same events.
 type cursorFile struct {
 	AckedLines int       `json:"acked_lines"`
+	Compacted  int       `json:"compacted,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// Queue manages an append-only FIFO JSONL inbox with an atomic ack cursor.
+// keepAcked is how many acked events a compaction keeps, for Recent.
+const keepAcked = 20
+
+// Queue manages an append-only FIFO JSONL inbox with an atomic ack cursor. Each append is synced to disk and starts
+// on a line of its own; once every event is acked, the log keeps only the last keepAcked.
 type Queue struct {
 	Dir    string
 	Prefix string
@@ -129,13 +134,27 @@ func (q *Queue) Append(ev Event) (Event, error) {
 			return err
 		}
 		raw = append(raw, '\n')
-		f, err := os.OpenFile(q.logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		f, err := os.OpenFile(q.logPath(), os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		_, err = f.Write(raw)
-		return err
+		// A last line cut short (power lost mid-append) is ended first, so only it is skipped, not this event too.
+		if info, err := f.Stat(); err != nil {
+			return err
+		} else if info.Size() > 0 {
+			last := make([]byte, 1)
+			if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+				return err
+			}
+			if last[0] != '\n' {
+				raw = append([]byte{'\n'}, raw...)
+			}
+		}
+		if _, err := f.Write(raw); err != nil {
+			return err
+		}
+		return f.Sync()
 	})
 	return ev, err
 }
@@ -145,14 +164,14 @@ func (q *Queue) Pending() ([]Event, int, error) {
 	var events []Event
 	var total int
 	err := q.withLock(func() error {
-		acked := q.readCursorLocked()
+		c := q.readCursorLocked()
 		all, err := q.readAllLocked()
 		if err != nil {
 			return err
 		}
-		total = len(all)
-		if acked < len(all) {
-			events = append(events, all[acked:]...)
+		total = c.Compacted + len(all)
+		if acked := c.AckedLines - c.Compacted; acked < len(all) {
+			events = append(events, all[max(acked, 0):]...)
 		}
 		return nil
 	})
@@ -179,30 +198,89 @@ func (q *Queue) Recent(limit int) ([]Event, error) {
 	return out, err
 }
 
-// Ack advances the cursor to at least nextLine.
+// Ack advances the cursor to at least nextLine. When that acks every event in the log, the log is compacted to the
+// last keepAcked events.
 func (q *Queue) Ack(nextLine int) error {
 	return q.withLock(func() error {
-		cur := q.readCursorLocked()
-		if nextLine <= cur {
+		c := q.readCursorLocked()
+		if nextLine <= c.AckedLines {
 			return nil
 		}
-		return state.WriteAtomic(q.cursorPath(), cursorFile{
-			AckedLines: nextLine,
-			UpdatedAt:  time.Now().UTC(),
-		})
+		c.AckedLines = nextLine
+		c.UpdatedAt = time.Now().UTC()
+		all, err := q.readAllLocked()
+		if err != nil {
+			return err
+		}
+		drop := len(all) - keepAcked
+		if c.AckedLines < c.Compacted+len(all) || drop <= 0 {
+			return writeSynced(q.cursorPath(), c)
+		}
+		// The cursor first: a crash before the log is rewritten delivers the dropped events again, never skips one.
+		c.Compacted += drop
+		if err := writeSynced(q.cursorPath(), c); err != nil {
+			return err
+		}
+		var log []byte
+		for _, ev := range all[drop:] {
+			raw, err := json.Marshal(ev)
+			if err != nil {
+				return err
+			}
+			log = append(append(log, raw...), '\n')
+		}
+		return writeFileSynced(q.logPath(), log)
 	})
 }
 
-func (q *Queue) readCursorLocked() int {
+func (q *Queue) readCursorLocked() cursorFile {
 	raw, err := os.ReadFile(q.cursorPath())
 	if err != nil {
-		return 0
+		return cursorFile{}
 	}
 	var c cursorFile
-	if err := json.Unmarshal(raw, &c); err != nil || c.AckedLines < 0 {
-		return 0
+	if err := json.Unmarshal(raw, &c); err != nil || c.AckedLines < 0 || c.Compacted < 0 || c.Compacted > c.AckedLines {
+		return cursorFile{}
 	}
-	return c.AckedLines
+	return c
+}
+
+func writeSynced(path string, v any) error {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileSynced(path, append(raw, '\n'))
+}
+
+// writeFileSynced replaces path with data: written and synced to a temporary file, renamed over path, and the
+// directory synced, so after a crash path holds either all of the old data or all of the new.
+func writeFileSynced(path string, data []byte) error {
+	tmp := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func (q *Queue) readAllLocked() ([]Event, error) {
