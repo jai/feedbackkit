@@ -9,7 +9,7 @@ final class FeedbackSelectionSplitUITests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app = XCUIApplication()
+        app = XCUIApplication.demo()
     }
 
     func testRegularWidthShowsSidebarAutoSelectsMostRecentAndRestoresSavedSelection() throws {

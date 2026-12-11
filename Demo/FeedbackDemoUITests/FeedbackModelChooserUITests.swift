@@ -12,7 +12,7 @@ final class FeedbackModelChooserUITests: XCTestCase {
     }
 
     private func launch(appearance: String) {
-        app = XCUIApplication()
+        app = XCUIApplication.demo()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
         app.launchEnvironment["FEEDBACKKIT_DEMO_APPEARANCE"] = appearance
         app.launch()

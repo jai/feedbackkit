@@ -10,7 +10,7 @@ final class FeedbackDemoUITests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app = XCUIApplication()
+        app = XCUIApplication.demo()
     }
 
     /// With no Archive of the host's, a row's long press archives the chat on this device; "Show archived (1)" lists
@@ -264,7 +264,7 @@ private extension FeedbackDemoUITests {
             app.terminate()
             _ = app.wait(for: .notRunning, timeout: 10)
         }
-        let next = XCUIApplication()
+        let next = XCUIApplication.demo()
         // The mock, whatever the hidden setting says on this simulator, with no chat archived by an earlier run.
         next.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"] + extraArguments
         for (key, value) in extraEnvironment {

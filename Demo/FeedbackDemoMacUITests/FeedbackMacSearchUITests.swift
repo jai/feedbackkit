@@ -107,7 +107,7 @@ final class FeedbackMacSearchUITests: XCTestCase {
     }
 
     private func launch(extraArgs: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"] + extraArgs
         app.launch()
         return app

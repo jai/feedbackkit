@@ -3,7 +3,7 @@ import XCTest
 /// Archive on the Mac: a row's right-click archives the chat on this Mac, and Unarchive brings it back (#14).
 final class FeedbackMacArchiveUITests: XCTestCase {
     func testArchiveHidesAChatAndUnarchiveBringsItBack() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-FeedbackKit.archivedThreads", "()"]
         app.launch()
         let title = "Export my notes as CSV"

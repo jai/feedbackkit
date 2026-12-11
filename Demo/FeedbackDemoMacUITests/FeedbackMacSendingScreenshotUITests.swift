@@ -4,7 +4,7 @@ import XCTest
 /// A screenshot sent with feedback shows in the message while it is on its way, on the Mac.
 final class FeedbackMacSendingScreenshotUITests: XCTestCase {
     func testASendingMessageShowsItsScreenshot() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         // A send that takes seconds, so the message is seen while it is on its way.
         app.launchArguments += ["-liveWorkerEnabled", "NO", "-DemoSlowSend"]
         app.launch()

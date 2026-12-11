@@ -3,7 +3,7 @@ import XCTest
 /// What a feedback chat shipped, on the Mac: the row's accessories and the conversation's header.
 final class FeedbackMacShippedUITests: XCTestCase {
     func testRowAndHeaderSayWhatTheFeedbackShipped() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.demo()
         app.launchArguments += ["-liveWorkerEnabled", "NO"]
         app.launch()
         // A row is one button: its accessories are in its label.
