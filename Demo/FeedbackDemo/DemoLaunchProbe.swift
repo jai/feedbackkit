@@ -13,7 +13,14 @@ enum DemoLaunchProbe {
 
     static func mark(_ step: String) {
         guard let path else { return }
-        let line = String(format: "%@ %.3fs thread=%@\n", step, sinceExec(), Thread.isMainThread ? "main" : "other")
+        var line = String(format: "%@ %.3fs thread=%@", step, sinceExec(), Thread.isMainThread ? "main" : "other")
+        if let called = ProcessInfo.processInfo.environment["FEEDBACKDEMO_LAUNCH_CALLED"].flatMap(Double.init) {
+            line += String(
+                format: " sinceLaunchCall=%.3fs execAfterLaunchCall=%.3fs",
+                Date().timeIntervalSince1970 - called, execTime() - called
+            )
+        }
+        line += "\n"
         lock.lock()
         defer { lock.unlock() }
         if let handle = FileHandle(forWritingAtPath: path) {
@@ -61,12 +68,15 @@ enum DemoLaunchProbe {
     }
 
     private static func sinceExec() -> Double {
+        Date().timeIntervalSince1970 - execTime()
+    }
+
+    private static func execTime() -> Double {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return -1 }
         let start = info.kp_proc.p_un.__p_starttime
-        let exec = Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
-        return Date().timeIntervalSince1970 - exec
+        return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
     }
 }

@@ -283,6 +283,7 @@ private extension FeedbackDemoUITests {
         next.launchEnvironment["FEEDBACKDEMO_LAUNCH_PROBE"] = launchProbePath
         app = next
         let launchStart = Date()
+        app.launchEnvironment["FEEDBACKDEMO_LAUNCH_CALLED"] = String(launchStart.timeIntervalSince1970)
         app.launch()
         print(String(format: "LAUNCH PROBE runner: launch() took %.1fs", Date().timeIntervalSince(launchStart)))
     }

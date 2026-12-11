@@ -208,9 +208,19 @@ mkdir -p tmp
   echo "LAUNCHSAMPLE first launch seen at $(date -u +%T)"
   sudo -n spindump -notarget 10 -o tmp/first-launch.spindump >/dev/null 2>&1 &
   for i in $(seq 1 18); do
-    echo "LAUNCHSAMPLE t=$((i * 5))s $(date -u +%T) load=$(sysctl -n vm.loadavg)"
+    echo "LAUNCHSAMPLE t=$((i * 5))s $(date -u +%T) load=$(sysctl -n vm.loadavg) swap=$(sysctl -n vm.swapusage | tr -s ' ')"
+    echo "LAUNCHSAMPLE   pressure: $(memory_pressure -Q 2>/dev/null | tail -1) | vm: $(vm_stat | awk '/Pages free|Pages active|Pages occupied by compressor|Swapins|Swapouts|Pageins|Pageouts/{gsub(/\./,"");printf "%s=%s ", $(NF-1), $NF}')"
+    echo "LAUNCHSAMPLE   threads by state: $(ps -axM -o state= 2>/dev/null | cut -c1 | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
+    echo "LAUNCHSAMPLE   io: $(iostat -d -c 2 -w 1 2>/dev/null | tail -1 | tr -s ' ')"
     top -l 2 -n 12 -o cpu -s 2 -stats pid,command,cpu,state | awk '/^PID/{n++} n==2' | sed 's/^/LAUNCHSAMPLE   /'
     sleep 3
+  done
+  until [ "$(grep -c "' started (Iteration 1" tmp/xcodebuild-test.log 2>/dev/null)" -ge 10 ]; do sleep 2; done
+  for i in 1 2 3; do
+    echo "LAUNCHSAMPLE baseline(10th test) $(date -u +%T) load=$(sysctl -n vm.loadavg) swap=$(sysctl -n vm.swapusage | tr -s ' ')"
+    echo "LAUNCHSAMPLE   pressure: $(memory_pressure -Q 2>/dev/null | tail -1) | threads by state: $(ps -axM -o state= 2>/dev/null | cut -c1 | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
+    echo "LAUNCHSAMPLE   io: $(iostat -d -c 2 -w 1 2>/dev/null | tail -1 | tr -s ' ')"
+    sleep 5
   done
   wait
   if [ -f tmp/first-launch.spindump ]; then
