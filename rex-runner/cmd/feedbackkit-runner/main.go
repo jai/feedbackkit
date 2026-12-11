@@ -62,6 +62,8 @@ func main() {
 		err = cmdReply(ctx, cfg, os.Args[2:])
 	case "eval-record":
 		err = cmdEvalRecord(ctx, cfg, os.Args[2:])
+	case "issue":
+		err = cmdIssue(ctx, cfg, os.Args[2:])
 	case "sync-releases":
 		err = cmdSyncReleases(ctx, cfg, os.Args[2:])
 	case "drain":
@@ -99,6 +101,7 @@ Commands:
   report         Record builder progress/completion (or orchestrator handback via --to main), upload visual proof media, and enqueue inbox
   reply          Post a user-facing reply/status/area/after-media back to the FeedbackKit Worker (phone/app)
   eval-record    Record a strongly-typed BuilderRunEval to the FeedbackKit Worker (POST /evals)
+  issue          Issues for bug chats: show | triage | open | skip | unlink | audit | close-released (config.json issues.enabled)
   sync-releases  Promote on_main shipped commits to their GitHub Release tags across /board and /changelog
   drain          Deliver queued inbox events to coordinator/orchestrator Rex blocks and ack cursors
   reap           Deterministically close/prune clean, pushed runs idle past TTL
@@ -878,6 +881,10 @@ func cmdDelegate(ctx context.Context, cfg config.Config, args []string) error {
 	if text == "" {
 		return errors.New("--brief is required")
 	}
+	if err := requireTriaged(cfg, *chatID); err != nil {
+		return err
+	}
+	text += issueBriefLine(cfg, *chatID)
 	if !cfg.OrchestratorEnabled {
 		return errors.New("orchestrator mode is not enabled (set \"orchestrator_enabled\": true in config.json or FEEDBACK_ORCHESTRATOR_ENABLED=1)")
 	}
@@ -1008,6 +1015,9 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if *chatID == "" || *app == "" || *repo == "" {
 		return errors.New("--chat, --app, and --repo are required")
 	}
+	if err := requireTriaged(cfg, *chatID); err != nil {
+		return err
+	}
 	setFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
@@ -1044,7 +1054,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		sessionID = newUUIDv4()
 	}
 	if strings.TrimSpace(*prompt) != "" {
-		*prompt += builderRules
+		*prompt += issueBriefLine(cfg, *chatID) + builderRules
 	}
 	var launch claudeLaunch
 	if sel.ActualAgent == "claude" {
@@ -1177,10 +1187,16 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	platform := fs.String("platform", "", "optional verified platform (e.g. iOS, macOS, Worker)")
 	agentOverride := fs.String("agent", "", "optional builder agent override (defaults to run.json agent)")
 	modelOverride := fs.String("model", "", "optional builder model override (defaults to run.json model)")
+	noFixReason := fs.String("no-fix-reason", "", "with --status done on a bug chat: why there is no fix commit (else a commit that says `Refs owner/repo#N` and changes a test is required)")
 	_ = fs.Parse(args)
 
 	if *chatID == "" || strings.TrimSpace(*summary) == "" {
 		return errors.New("--chat and --summary are required")
+	}
+	if *statusStr == string(state.StatusDone) {
+		if err := requireFix(cfg, *chatID, *noFixReason); err != nil {
+			return fmt.Errorf("report --status done refused: %w", err)
+		}
 	}
 	dest := strings.ToLower(strings.TrimSpace(*to))
 	switch dest {
@@ -1595,6 +1611,14 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 			log.Printf("keep attachments of %s in chat record %s: %v", userMsg.ID, claimed.Chat, err)
 		}
 	}
+	issueNote := ""
+	if issuesOn(cfg) {
+		if kind == "new_chat" {
+			issueNote = triageAtClaim(ctx, cfg, wc, claimed)
+		} else if n, ok := notIssue(claimed.Text); ok {
+			issueNote = unlinkAtReply(ctx, cfg, wc, claimed.Chat, n)
+		}
+	}
 	excerpt, full := messageForEvent(media.Folder(cfg.RunsDir, claimed.Chat), item.Message, claimed.Text)
 	if _, _, err := appendRoutedEvent(cfg, inbox.Event{
 		Kind:           kind,
@@ -1604,8 +1628,8 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 		RequestedAgent: reqAgent,
 		RequestedModel: reqModel,
 		Summary: fmt.Sprintf(
-			"%s (%s): %s | Reply via: feedbackkit-runner reply --chat %s --title \"...\" --text \"...\" (the first --title names the chat once; add --ask when the reply asks them a question)",
-			claimed.Login, claimed.Role, excerpt, claimed.Chat,
+			"%s (%s): %s | Reply via: feedbackkit-runner reply --chat %s --title \"...\" --text \"...\" (the first --title names the chat once; add --ask when the reply asks them a question)%s",
+			claimed.Login, claimed.Role, excerpt, claimed.Chat, issueNote,
 		),
 		Attachments:  userMsg.Attachments,
 		Message:      full.Text,
@@ -1850,6 +1874,9 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	defer reapTicker.Stop()
 	syncReleasesTicker := time.NewTicker(10 * time.Minute)
 	defer syncReleasesTicker.Stop()
+	issueTicker := time.NewTicker(10 * time.Minute)
+	defer issueTicker.Stop()
+	var issueBusy sync.Mutex
 	var syncReleasesBusy sync.Mutex
 	var reapBusy sync.Mutex
 
@@ -1915,6 +1942,19 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 					} else if res.Promoted > 0 {
 						log.Printf("sync-releases promoted=%d checked=%d errors=%d", res.Promoted, res.Checked, res.Errors)
 					}
+				}(cur)
+			}
+		case <-issueTicker.C:
+			// Pending triage, issues to close at their release tag, and the daily audit (README "Issues for bug chats").
+			cur := getCfg()
+			if issuesOn(cur) && issueBusy.TryLock() {
+				go func(c config.Config) {
+					defer issueBusy.Unlock()
+					var wc *worker.Client
+					if c.WorkerURL != "" && c.RunnerToken != "" {
+						wc = worker.NewClient(c.WorkerURL, c.RunnerToken)
+					}
+					issueChores(ctx, c, wc)
 				}(cur)
 			}
 		case <-reapTicker.C:

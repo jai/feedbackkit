@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
 )
 
 // ChatReply is one agent-side message sent to FeedbackKit Worker (`POST /runner/agent`).
@@ -51,7 +53,10 @@ type ChatRecord struct {
 	Activity string `json:"activity,omitempty"`
 	// ActivityAt is when a live status update last changed Activity; it limits how often builders change it.
 	ActivityAt time.Time `json:"activity_at,omitzero"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	// Triage is the issue tracking decision for the chat (internal/issues). Absent: the chat came before issue
+	// tracking was on, and no gate holds it.
+	Triage    *issues.Triage `json:"triage,omitempty"`
+	UpdatedAt time.Time      `json:"updated_at"`
 }
 
 // PutUserMessage keeps one message of the sender's. A message already kept (the same ID) is replaced in place.
@@ -112,4 +117,24 @@ func SaveChat(stateDir string, rec ChatRecord) error {
 		rec.Messages = []ChatReply{}
 	}
 	return WriteAtomic(chatPath(stateDir, rec.ChatID), rec)
+}
+
+// ListChats reads every chat record in `<stateDir>/chats`. A record that does not parse is skipped.
+func ListChats(stateDir string) ([]ChatRecord, error) {
+	paths, err := filepath.Glob(filepath.Join(stateDir, "chats", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChatRecord, 0, len(paths))
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var rec ChatRecord
+		if json.Unmarshal(raw, &rec) == nil && rec.ChatID != "" {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
 }

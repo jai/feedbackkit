@@ -1,0 +1,275 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues/issuestest"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+)
+
+// All repos, names and texts here are made up.
+
+// withIssueTracking turns issue tracking on in cfg's config.json and stands in for GitHub, the judge and the clock.
+func withIssueTracking(t *testing.T, cfg config.Config, gh *issuestest.GitHub, j *issuestest.Judge, now time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.StateDir, "config.json"), []byte(`{"issues":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldGH, oldJudge, oldNow := issueGitHub, issueJudge, issueNow
+	issueGitHub = gh
+	issueJudge = func(config.IssueSettings) issues.Judge { return j }
+	issueNow = func() time.Time { return now }
+	t.Cleanup(func() { issueGitHub, issueJudge, issueNow = oldGH, oldJudge, oldNow })
+}
+
+func triageOf(t *testing.T, cfg config.Config, chat string) issues.Triage {
+	t.Helper()
+	rec, err := state.LoadChat(cfg.StateDir, chat)
+	if err != nil || rec.Triage == nil {
+		t.Fatalf("triage of %s: %+v %v", chat, rec.Triage, err)
+	}
+	return *rec.Triage
+}
+
+func TestANewBugChatGetsAnIssueAndTheChatAndCoordinatorAreTold(t *testing.T) {
+	s := &claimServer{text: "The Save button on Settings does nothing"}
+	cfg, wc := s.start(t)
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "Tapping Save leaves the form open.", "Settings"), issuestest.MatchAnswer(0, 0)}}, time.Now().UTC())
+
+	ev := deliver(t, cfg, wc, "m1", true)
+	tg := triageOf(t, cfg, "fb_1")
+	if tg.Status != issues.StatusDone || tg.Issue != 1 || tg.Action != issues.ActionOpened {
+		t.Fatalf("%+v", tg)
+	}
+	if !strings.Contains(ev.Summary, "Bug opened as owner/repo#1") || !strings.Contains(ev.Summary, "`Refs owner/repo#1`") {
+		t.Errorf("event: %s", ev.Summary)
+	}
+	if len(s.posted) == 0 || !strings.Contains(s.posted[len(s.posted)-1], "I'm tracking this bug as owner/repo#1: https://github.com/owner/repo/issues/1") {
+		t.Errorf("chat was told: %v", s.posted)
+	}
+	if strings.Contains(issueBriefLine(cfg, "fb_1"), "owner/repo#1") == false {
+		t.Error("a builder of the chat is not told its issue")
+	}
+}
+
+func TestTheSendersNotNUndoesAFalseMatch(t *testing.T) {
+	s := &claimServer{text: "Save is broken again"}
+	cfg, wc := s.start(t)
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 3, "Save does nothing", "closed", "completed", "bug")
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.9)}}, time.Now().UTC())
+
+	deliver(t, cfg, wc, "m1", true)
+	if tg := triageOf(t, cfg, "fb_1"); tg.Action != issues.ActionReopened || gh.Issue("owner/repo", 3).State != "open" {
+		t.Fatalf("%+v", tg)
+	}
+	if !strings.Contains(s.posted[len(s.posted)-1], `Reply "not #3"`) {
+		t.Errorf("the chat was not told how to undo: %v", s.posted)
+	}
+
+	s.text = "not #3"
+	ev := deliver(t, cfg, wc, "m2", false)
+	tg := triageOf(t, cfg, "fb_1")
+	if gh.Issue("owner/repo", 3).State != "closed" || tg.Issue != 4 || len(tg.Overrides) != 1 {
+		t.Fatalf("after not #3: %+v, #3 %+v", tg, gh.Issue("owner/repo", 3))
+	}
+	if !strings.Contains(ev.Summary, "not #3: unlinked, now tracked as owner/repo#4") || !strings.Contains(s.posted[len(s.posted)-1], "Unlinked from #3") {
+		t.Errorf("event %q posted %v", ev.Summary, s.posted)
+	}
+}
+
+func TestDelegateAndSpawnWaitForAChatsTriage(t *testing.T) {
+	s := &claimServer{text: "Save is broken"}
+	cfg, wc := s.start(t)
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{{When: "You sort", Err: errors.New("model unavailable")}}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+
+	ev := deliver(t, cfg, wc, "m1", true)
+	if !strings.Contains(ev.Summary, "Issue triage pending (model unavailable)") {
+		t.Errorf("event: %s", ev.Summary)
+	}
+	err := cmdSpawn(context.Background(), cfg, []string{"--chat", "fb_1", "--app", "demo", "--repo", "owner/repo", "--dry-run"})
+	if err == nil || !strings.Contains(err.Error(), "not triaged yet") {
+		t.Fatalf("spawn: %v", err)
+	}
+	cfg.OrchestratorEnabled = true
+	if err := cmdDelegate(context.Background(), cfg, []string{"--chat", "fb_1", "--brief", "fix it"}); err == nil || !strings.Contains(err.Error(), "not triaged yet") {
+		t.Fatalf("delegate: %v", err)
+	}
+	if err := cmdIssue(context.Background(), cfg, []string{"skip", "--chat", "fb_1", "--reason", "a question, not a bug"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireTriaged(cfg, "fb_1"); err != nil {
+		t.Fatalf("after skip: %v", err)
+	}
+	if tg := triageOf(t, cfg, "fb_1"); tg.Kind != issues.KindRequest || tg.SkipReason == "" {
+		t.Errorf("%+v", tg)
+	}
+}
+
+func TestAChatFromBeforeIssueTrackingIsNotHeld(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	withIssueTracking(t, cfg, issuestest.NewGitHub(nil), &issuestest.Judge{}, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_old", Repo: "owner/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := chatIDOf("fb_0123456789abcdef_model"); got != "fb_0123456789abcdef" {
+		t.Errorf("a builder's chat ID: %s", got)
+	}
+	if err := requireTriaged(cfg, "fb_old"); err != nil {
+		t.Error(err)
+	}
+	if err := requireFix(cfg, "fb_old", ""); err != nil {
+		t.Error(err)
+	}
+}
+
+// trackedBug saves chat fb_1 as a bug tracked as owner/repo#1.
+func trackedBug(t *testing.T, cfg config.Config, gh *issuestest.GitHub, decided time.Time) {
+	t.Helper()
+	gh.Add("owner/repo", 1, "Save does nothing", "open", "", "feedback", "bug")
+	tg := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "owner/repo", Issue: 1, URL: issues.IssueURL("owner/repo", 1), Action: issues.ActionOpened, Since: decided, DecidedAt: decided}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", App: "demo", Login: "octocat", Repo: "owner/repo", Triage: &tg}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReportDoneOnABugNeedsARefsCommitThatChangesATest(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+
+	err := cmdReport(context.Background(), cfg, []string{"--chat", "fb_1", "--status", "done", "--summary", "fixed"})
+	if err == nil || !strings.Contains(err.Error(), "no commit that says `Refs owner/repo#1` changes a test file") {
+		t.Fatalf("no commit: %v", err)
+	}
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: strings.Repeat("a", 40), Message: "fix(save): keep the form\n\nRefs #1", Files: []issues.File{{Name: "Sources/Save.swift"}}}, "owner/repo#1")
+	if err := requireFix(cfg, "fb_1", ""); err == nil || !strings.Contains(err.Error(), "owner/repo@aaaaaaaaaaaa") {
+		t.Fatalf("a commit with no test: %v", err)
+	}
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/kit", SHA: strings.Repeat("b", 40), Message: "test(save): cover it\n\nRefs owner/repo#1", Files: []issues.File{{Name: "Tests/KitTests/SaveTests.swift"}}}, "owner/repo#1")
+	if err := requireFix(cfg, "fb_1", ""); err != nil {
+		t.Fatalf("a commit with a test: %v", err)
+	}
+	if tg := triageOf(t, cfg, "fb_1"); len(tg.FixCommits) != 1 || tg.FixCommits[0] != "owner/kit@bbbbbbbbbbbb" {
+		t.Errorf("%+v", tg.FixCommits)
+	}
+}
+
+func TestReportDoneWithNoFixKeepsTheReason(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	if err := requireFix(cfg, "fb_1", "could not reproduce"); err != nil {
+		t.Fatal(err)
+	}
+	if lines := issueAudit(cfg, 7); len(lines) != 1 || !strings.Contains(lines[0], "reported done without a fix commit: could not reproduce") {
+		t.Errorf("audit: %v", lines)
+	}
+}
+
+func TestAnIssueClosesOnlyWhenItsFixIsInARelease(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	sha := strings.Repeat("c", 40)
+	gh.AddCommit(issues.CommitInfo{Repo: "owner/repo", SHA: sha, Date: "2026-03-09T00:00:00Z", Message: "fix(save): keep the form\n\nRefs #1"}, "owner/repo#1")
+
+	released := false
+	oldAPI := ghAPI
+	t.Cleanup(func() { ghAPI = oldAPI })
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch {
+		case path == "repos/owner/repo/releases?per_page=100" && released:
+			return []byte(`[{"tag_name":"v1.4.0","name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"2026-03-09T12:00:00Z"}]`), nil
+		case path == "repos/owner/repo/releases?per_page=100":
+			return []byte(`[]`), nil
+		case strings.HasPrefix(path, "repos/owner/repo/compare/"+sha+"..."):
+			return []byte(`{"status":"ahead"}`), nil
+		}
+		return []byte(`{}`), nil
+	}
+
+	if n, err := closeReleasedIssues(context.Background(), cfg); err != nil || n != 0 || gh.Issue("owner/repo", 1).State != "open" {
+		t.Fatalf("on main, no release yet: n=%d err=%v", n, err)
+	}
+	released = true
+	if n, err := closeReleasedIssues(context.Background(), cfg); err != nil || n != 1 {
+		t.Fatalf("released: n=%d err=%v", n, err)
+	}
+	i := gh.Issue("owner/repo", 1)
+	if i.State != "closed" || i.StateReason != "completed" || !strings.Contains(strings.Join(i.Comments, "\n"), "Fixed in v1.4.0: https://github.com/owner/repo/releases/tag/v1.4.0") {
+		t.Fatalf("%+v", i)
+	}
+	if tg := triageOf(t, cfg, "fb_1"); tg.ClosedTag != "v1.4.0" {
+		t.Errorf("%+v", tg)
+	}
+}
+
+func TestTheDailyAuditRunsOnceAfterItsHourAndGoesToTheOrchestrator(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir(), OrchestratorEnabled: true}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Date(2026, 3, 10, 1, 30, 0, 0, time.UTC) // before the default 02:00 UTC
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-time.Hour))
+	if err := gh.SetState("owner/repo", 1, "closed", "completed"); err != nil {
+		t.Fatal(err)
+	}
+	pending := issues.Triage{Status: issues.StatusPending, Error: "model unavailable", Attempts: 3, Since: now.Add(-time.Hour)}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_2", Repo: "owner/repo", Triage: &pending}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, due := auditDue(cfg, now); due {
+		t.Fatal("due before its hour")
+	}
+	day, due := auditDue(cfg, now.Add(time.Hour))
+	if !due || day != "2026-03-10" {
+		t.Fatalf("not due after its hour: %s", day)
+	}
+	path, lines, err := runIssueAudit(cfg, day, 7)
+	if err != nil || len(lines) != 2 {
+		t.Fatalf("%v %v", lines, err)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "owner/repo#1 is closed with no release tag") || !strings.Contains(strings.Join(lines, "\n"), "fb_2: triage pending after 3 tries") {
+		t.Errorf("%v", lines)
+	}
+	events, err := inbox.ForTarget(cfg.StateDir, inbox.TargetOrchestrator).Recent(1)
+	if err != nil || len(events) != 1 || events[0].Kind != "issue_audit" || !strings.Contains(events[0].Summary, path) {
+		t.Fatalf("%+v %v", events, err)
+	}
+	if _, due := auditDue(cfg, now.Add(2*time.Hour)); due {
+		t.Error("ran twice in a day")
+	}
+}
+
+func TestIssueTrackingOffChangesNothing(t *testing.T) {
+	s := &claimServer{text: "Save is broken"}
+	cfg, wc := s.start(t)
+	ev := deliver(t, cfg, wc, "m1", true)
+	rec, err := state.LoadChat(cfg.StateDir, "fb_1")
+	if err != nil || rec.Triage != nil || strings.Contains(ev.Summary, "Issue") || strings.Contains(ev.Summary, "Triage") {
+		t.Fatalf("%+v %v %s", rec.Triage, err, ev.Summary)
+	}
+	if issueBriefLine(cfg, "fb_1") != "" || requireTriaged(cfg, "fb_1") != nil {
+		t.Error("a gate holds with tracking off")
+	}
+}

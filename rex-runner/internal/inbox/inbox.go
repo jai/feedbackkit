@@ -32,7 +32,7 @@ func Route(threeLayer bool, kind string) Target {
 		return TargetMain
 	}
 	switch kind {
-	case "main_brief", "spawned", "builder_update", "builder_blocked", "reap_notice":
+	case "main_brief", "spawned", "builder_update", "builder_blocked", "reap_notice", "issue_audit":
 		return TargetOrchestrator
 	default:
 		return TargetMain
@@ -44,7 +44,7 @@ func Route(threeLayer bool, kind string) Target {
 // JSONL file instead of writing directly to a TTY, preventing concurrent collisions.
 type Event struct {
 	ID                string    `json:"id"`
-	Kind              string    `json:"kind"` // new_chat | user_reply | main_brief | orchestrator_report | spawned | builder_update | builder_blocked | reap_notice
+	Kind              string    `json:"kind"` // new_chat | user_reply | main_brief | orchestrator_report | spawned | builder_update | builder_blocked | reap_notice | issue_audit
 	ChatID            string    `json:"chat_id,omitempty"`
 	App               string    `json:"app,omitempty"`
 	Repo              string    `json:"repo,omitempty"`

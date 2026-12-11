@@ -1,0 +1,283 @@
+package issues
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// GitHub is what issue tracking needs from GitHub.
+type GitHub interface {
+	// Private says whether repo is private. Triage treats an error as public.
+	Private(repo string) (bool, error)
+	DefaultBranch(repo string) (string, error)
+	// Candidates are the repo's issues labeled feedback or bug, open and closed, updated since then, newest first.
+	Candidates(repo string, since time.Time) ([]Candidate, error)
+	Create(repo, title, body string, labels []string) (Issue, error)
+	Get(repo string, number int) (Issue, error)
+	// SetState opens or closes an issue; reason is GitHub's state_reason (completed, not_planned, reopened) or empty.
+	SetState(repo string, number int, state, reason string) error
+	AddLabels(repo string, number int, labels []string) error
+	RemoveLabel(repo string, number int, label string) error
+	Comment(repo string, number int, body string) error
+	// Referencing lists the commits GitHub saw referencing the issue, in any repo.
+	Referencing(repo string, number int) ([]CommitRef, error)
+	Commit(repo, sha string) (CommitInfo, error)
+}
+
+// Issue is one GitHub issue.
+type Issue struct {
+	Number      int
+	URL         string
+	State       string
+	StateReason string
+}
+
+// CommitRef names a commit.
+type CommitRef struct {
+	Repo string
+	SHA  string
+}
+
+// CommitInfo is a commit with its message and files.
+type CommitInfo struct {
+	Repo    string
+	SHA     string
+	Message string
+	Date    string
+	Files   []File
+}
+
+// File is one file a commit changed, with its diff.
+type File struct {
+	Name  string
+	Patch string
+}
+
+// GH is GitHub through `gh api`. Do runs one call; GHDo is the real one.
+type GH struct {
+	Do func(repo, method, path string, body []byte) ([]byte, error)
+}
+
+// GHDo runs `gh api` as the jai-agents GitHub App for repo (`jai-agents-token`), else as gh's own sign-in.
+func GHDo(repo, method, path string, body []byte) ([]byte, error) {
+	gh := "/opt/homebrew/bin/gh"
+	if _, err := os.Stat(gh); err != nil {
+		gh = "gh"
+	}
+	args := []string{"api", "-X", method, path, "-H", "Accept: application/vnd.github+json"}
+	if body != nil {
+		args = append(args, "--input", "-")
+	}
+	cmd := exec.Command(gh, args...)
+	cmd.Env = os.Environ()
+	if tok, err := exec.Command("jai-agents-token", repo).Output(); err == nil && len(bytes.TrimSpace(tok)) > 0 {
+		cmd.Env = append(cmd.Env, "GH_TOKEN="+strings.TrimSpace(string(tok)))
+	}
+	if body != nil {
+		cmd.Stdin = bytes.NewReader(body)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("gh api %s %s: %w: %s", method, path, err, clip(stderr.String(), 200))
+	}
+	return out, nil
+}
+
+func (g GH) call(repo, method, path string, body any, out any) error {
+	var raw []byte
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		raw = b
+	}
+	res, err := g.Do(repo, method, path, raw)
+	if err != nil {
+		return err
+	}
+	if out == nil || len(bytes.TrimSpace(res)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(res, out)
+}
+
+func (g GH) Private(repo string) (bool, error) {
+	var r struct {
+		Private bool `json:"private"`
+	}
+	err := g.call(repo, "GET", "repos/"+repo, nil, &r)
+	return r.Private, err
+}
+
+func (g GH) DefaultBranch(repo string) (string, error) {
+	var r struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := g.call(repo, "GET", "repos/"+repo, nil, &r); err != nil {
+		return "", err
+	}
+	if r.DefaultBranch == "" {
+		return "", fmt.Errorf("%s has no default branch", repo)
+	}
+	return r.DefaultBranch, nil
+}
+
+type ghIssue struct {
+	Number      int     `json:"number"`
+	HTMLURL     string  `json:"html_url"`
+	Title       string  `json:"title"`
+	Body        *string `json:"body"`
+	State       string  `json:"state"`
+	StateReason *string `json:"state_reason"`
+	PullRequest any     `json:"pull_request"`
+}
+
+func (i ghIssue) issue() Issue {
+	reason := ""
+	if i.StateReason != nil {
+		reason = *i.StateReason
+	}
+	return Issue{Number: i.Number, URL: i.HTMLURL, State: i.State, StateReason: reason}
+}
+
+// maxCandidatePages bounds Candidates: 100 issues a page, per label.
+const maxCandidatePages = 3
+
+func (g GH) Candidates(repo string, since time.Time) ([]Candidate, error) {
+	seen := map[int]bool{}
+	var out []Candidate
+	for _, label := range []string{"feedback", "bug"} {
+		for page := 1; page <= maxCandidatePages; page++ {
+			q := url.Values{}
+			q.Set("state", "all")
+			q.Set("labels", label)
+			q.Set("since", since.UTC().Format(time.RFC3339))
+			q.Set("sort", "updated")
+			q.Set("direction", "desc")
+			q.Set("per_page", "100")
+			q.Set("page", strconv.Itoa(page))
+			var list []ghIssue
+			if err := g.call(repo, "GET", "repos/"+repo+"/issues?"+q.Encode(), nil, &list); err != nil {
+				return nil, err
+			}
+			for _, i := range list {
+				if i.PullRequest != nil || seen[i.Number] {
+					continue
+				}
+				seen[i.Number] = true
+				body := ""
+				if i.Body != nil {
+					body = *i.Body
+				}
+				it := i.issue()
+				out = append(out, Candidate{Number: i.Number, Title: i.Title, Body: body, State: it.State, StateReason: it.StateReason})
+			}
+			if len(list) < 100 {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (g GH) Create(repo, title, body string, labels []string) (Issue, error) {
+	var i ghIssue
+	err := g.call(repo, "POST", "repos/"+repo+"/issues", map[string]any{"title": title, "body": body, "labels": labels}, &i)
+	return i.issue(), err
+}
+
+func (g GH) Get(repo string, number int) (Issue, error) {
+	var i ghIssue
+	err := g.call(repo, "GET", fmt.Sprintf("repos/%s/issues/%d", repo, number), nil, &i)
+	return i.issue(), err
+}
+
+func (g GH) SetState(repo string, number int, state, reason string) error {
+	body := map[string]any{"state": state}
+	if reason != "" {
+		body["state_reason"] = reason
+	}
+	return g.call(repo, "PATCH", fmt.Sprintf("repos/%s/issues/%d", repo, number), body, nil)
+}
+
+func (g GH) AddLabels(repo string, number int, labels []string) error {
+	return g.call(repo, "POST", fmt.Sprintf("repos/%s/issues/%d/labels", repo, number), map[string]any{"labels": labels}, nil)
+}
+
+func (g GH) RemoveLabel(repo string, number int, label string) error {
+	return g.call(repo, "DELETE", fmt.Sprintf("repos/%s/issues/%d/labels/%s", repo, number, url.PathEscape(label)), nil, nil)
+}
+
+func (g GH) Comment(repo string, number int, body string) error {
+	return g.call(repo, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", repo, number), map[string]any{"body": body}, nil)
+}
+
+var apiCommitURL = regexp.MustCompile(`/repos/([\w.-]+/[\w.-]+)/commits/([0-9a-f]{40})`)
+
+func (g GH) Referencing(repo string, number int) ([]CommitRef, error) {
+	var out []CommitRef
+	seen := map[string]bool{}
+	for page := 1; page <= maxCandidatePages; page++ {
+		var events []struct {
+			Event     string `json:"event"`
+			CommitID  string `json:"commit_id"`
+			CommitURL string `json:"commit_url"`
+		}
+		path := fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100&page=%d", repo, number, page)
+		if err := g.call(repo, "GET", path, nil, &events); err != nil {
+			return nil, err
+		}
+		for _, e := range events {
+			if e.Event != "referenced" || e.CommitID == "" {
+				continue
+			}
+			ref := CommitRef{Repo: repo, SHA: e.CommitID}
+			if m := apiCommitURL.FindStringSubmatch(e.CommitURL); m != nil {
+				ref.Repo = m[1]
+			}
+			if key := ref.Repo + "@" + ref.SHA; !seen[key] {
+				seen[key] = true
+				out = append(out, ref)
+			}
+		}
+		if len(events) < 100 {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (g GH) Commit(repo, sha string) (CommitInfo, error) {
+	var c struct {
+		SHA    string `json:"sha"`
+		Commit struct {
+			Message   string `json:"message"`
+			Committer struct {
+				Date string `json:"date"`
+			} `json:"committer"`
+		} `json:"commit"`
+		Files []struct {
+			Filename string `json:"filename"`
+			Patch    string `json:"patch"`
+		} `json:"files"`
+	}
+	if err := g.call(repo, "GET", "repos/"+repo+"/commits/"+sha, nil, &c); err != nil {
+		return CommitInfo{}, err
+	}
+	info := CommitInfo{Repo: repo, SHA: c.SHA, Message: c.Commit.Message, Date: c.Commit.Committer.Date}
+	for _, f := range c.Files {
+		info.Files = append(info.Files, File{Name: f.Filename, Patch: f.Patch})
+	}
+	return info, nil
+}
