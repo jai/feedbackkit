@@ -127,6 +127,30 @@ func screenTail(screen string, lines int) string {
 	return strings.Join(tail, " | ")
 }
 
+// followMovedBuilder finds a builder whose agent session runs on in another pane of its Rex session, and records that
+// pane in the run. An automated account switch does this: it resumes the same session in a new pane next to the old one
+// and closes the old one, so the old block is gone or its process exited while the builder works on. The run is
+// followed by its session ID; a run without one, or a session no live pane names, is not moved.
+func followMovedBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest) (state.RunManifest, bool) {
+	if m.SessionID == "" {
+		return m, false
+	}
+	block, err := rc.FindBlockRunning(ctx, m.RexSessionID, m.SessionID)
+	if err != nil || block == "" || block == m.RexBlockID {
+		return m, false
+	}
+	fresh, err := state.Load(m.Dir)
+	if err != nil || fresh.Status != state.StatusActive || fresh.RexBlockID != m.RexBlockID {
+		return m, false
+	}
+	fresh.RexBlockID = block
+	if err := state.Save(fresh); err != nil {
+		return m, false
+	}
+	log.Printf("builder %s: session %s moved to Rex block %s; following it", m.ChatID, m.SessionID, block)
+	return fresh, true
+}
+
 // checkBuilder inspects one active builder's pane, process, and OSC 7501 status.
 // It syncs live builder stage changes to the Worker (no-op when unchanged) and files
 // a builder_blocked event the first time a builder is stuck, idle without reporting,
@@ -148,6 +172,9 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 		if !rex.IsBlockNotFound(err) {
 			return "", nil // transient Rex error; retry next tick
 		}
+		if moved, ok := followMovedBuilder(ctx, rc, m); ok {
+			return checkBuilder(ctx, cfg, rc, moved, now)
+		}
 		reason = "the builder tab closed without reporting"
 		inboxStatus = "stale"
 		stuckAct = ActivityBuilderStalled
@@ -155,6 +182,9 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 		screen = captured
 		var ps *rex.ProgramStatusRecord
 		if proc, procErr := rc.BlockProcess(ctx, m.RexSessionID, m.RexBlockID); procErr == nil && proc != nil && proc.LastExit != nil {
+			if moved, ok := followMovedBuilder(ctx, rc, m); ok {
+				return checkBuilder(ctx, cfg, rc, moved, now)
+			}
 			reason = fmt.Sprintf("the builder process exited (code %d) without reporting", proc.LastExit.ExitCode)
 			inboxStatus = "stale"
 			stuckAct = ActivityBuilderStalled

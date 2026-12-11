@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -344,6 +345,37 @@ func (c *Client) BlockProcess(ctx context.Context, sessionID, blockID string) (*
 		return nil, fmt.Errorf("parse rex process: %w", err)
 	}
 	return &resp, nil
+}
+
+// FindBlockRunning returns a block of a Rex session whose live foreground process names token on its command line (a
+// session ID), or "" when none does. A block whose program exited is passed over.
+func (c *Client) FindBlockRunning(ctx context.Context, sessionID, token string) (string, error) {
+	if token == "" {
+		return "", nil
+	}
+	out, err := c.Exec(ctx, nil, c.Bin, "block", "ls", "-s", sessionID, "--json")
+	if err != nil {
+		return "", err
+	}
+	var listed struct {
+		Blocks []struct {
+			BlockID string `json:"block_id"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(out, &listed); err != nil {
+		return "", fmt.Errorf("parse rex block ls: %w", err)
+	}
+	for _, b := range listed.Blocks {
+		proc, err := c.BlockProcess(ctx, sessionID, b.BlockID)
+		if err != nil || proc == nil || proc.Foreground == nil || proc.Foreground.PID <= 0 || proc.LastExit != nil {
+			continue
+		}
+		cmd, err := c.Exec(ctx, nil, "/bin/ps", "-o", "command=", "-p", strconv.Itoa(proc.Foreground.PID))
+		if err == nil && strings.Contains(string(cmd), token) {
+			return b.BlockID, nil
+		}
+	}
+	return "", nil
 }
 
 // IsBlockNotFound reports whether a Rex CLI error indicates the target block or window no longer exists.
