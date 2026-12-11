@@ -30,7 +30,7 @@ export const VIDEO_TYPES = ["video/mp4", "video/quicktime"] as const;
 const MAX_ATTACHMENTS = 4;
 /** A day's videos at most: one longer is refused. */
 const MAX_VIDEO_MS = 86_400_000;
-/** Uploads a sender may hold that no message took yet; ones a day old are dropped as a new one is asked for. */
+/** Uploads a sender may hold that no message took yet; ones a day old do not count, and `sweepUploads` drops them. */
 const MAX_OPEN_UPLOADS = 10;
 const UPLOAD_STALE_MS = 86_400_000;
 const UPLOAD_ID = /^up_[0-9a-f]{16}$/;
@@ -873,7 +873,7 @@ interface UploadRow {
 /**
  * Room for one of the sender's videos (`POST /v2/feedback/uploads {name, mimeType, size}`): a ticket, or the status
  * that refuses it: `413` larger than 50 MB, `415` not MP4 or QuickTime, `429` too many not yet sent, `400` no size.
- * Uploads a day old that no message took go first, bytes and all.
+ * It deletes nothing: day-old uploads no message took go in the scheduled `sweepUploads`.
  */
 export async function newUpload(
   store: FeedbackStore,
@@ -891,17 +891,9 @@ export async function newUpload(
   if (!(VIDEO_TYPES as readonly string[]).includes(type)) {
     return { status: 415, error: "Only MP4 and QuickTime videos can be sent." };
   }
-  const { results: stale } = await store.db
-    .prepare("SELECT id, r2_key FROM uploads WHERE app = ? AND login = ? AND message IS NULL AND created_at < ?")
-    .bind(store.app, store.login, now - UPLOAD_STALE_MS)
-    .all<{ id: string; r2_key: string }>();
-  if (stale.length) {
-    await store.bucket.delete(stale.map((row) => row.r2_key));
-    await store.db.batch(stale.map((row) => store.db.prepare("DELETE FROM uploads WHERE id = ?").bind(row.id)));
-  }
   const open = await store.db
-    .prepare("SELECT count(*) AS n FROM uploads WHERE app = ? AND login = ? AND message IS NULL")
-    .bind(store.app, store.login)
+    .prepare("SELECT count(*) AS n FROM uploads WHERE app = ? AND login = ? AND message IS NULL AND created_at >= ?")
+    .bind(store.app, store.login, now - UPLOAD_STALE_MS)
     .first<number>("n");
   if ((open ?? 0) >= MAX_OPEN_UPLOADS) {
     return { status: 429, error: "Too many videos waiting to be sent. Send or remove some first." };
@@ -912,6 +904,32 @@ export async function newUpload(
     .bind(id, store.app, store.login, type, size, now, uploadKey(store.prefix, id))
     .run();
   return { uploadUrl: uploadPath(id), uri: uploadPath(id), headers: { "Content-Type": type } };
+}
+
+/** How many stale uploads one sweep deletes: R2 deletes up to 1,000 keys in one call. */
+const SWEEP_BATCH = 1000;
+
+/**
+ * Every sender's uploads a day old that no message took, bytes and all: the Worker's cron trigger runs it
+ * (deploy/wrangler.template.jsonc). Answers how many went; what is left goes at the next run.
+ */
+export async function sweepUploads(db: D1Database, bucket: R2Bucket, now: number): Promise<number> {
+  const { results: stale } = await db
+    .prepare("SELECT id, r2_key FROM uploads WHERE message IS NULL AND created_at < ? LIMIT ?")
+    .bind(now - UPLOAD_STALE_MS, SWEEP_BATCH)
+    .all<{ id: string; r2_key: string }>();
+  if (!stale.length) {
+    return 0;
+  }
+  // The rows first, each only while no message has it: a send that took one since keeps its bytes.
+  const deleted = await db.batch(
+    stale.map((row) => db.prepare("DELETE FROM uploads WHERE id = ? AND message IS NULL").bind(row.id)),
+  );
+  const gone = stale.filter((_, index) => (deleted[index]?.meta.changes ?? 0) > 0).map((row) => row.r2_key);
+  if (gone.length) {
+    await bucket.delete(gone);
+  }
+  return gone.length;
 }
 
 /**

@@ -9,6 +9,8 @@
   "compatibility_date": "2026-09-01",
   "workers_dev": true,
   "observability": { "enabled": true },
+  // Hourly: day-old video uploads no message took are deleted, bytes and all (sweepUploads in worker/src/feedback.ts).
+  "triggers": { "crons": ["17 * * * *"] },
   "vars": {
     // Where screenshots are served (issue links): this Worker's own workers.dev URL.
     "PUBLIC_URL": "__PUBLIC_URL__",

@@ -105,7 +105,8 @@ an issue takes none (`403`, and `400` on the message).
 1. `POST /v2/feedback/uploads {name, mimeType, size}` asks for room. The answer is the live protocol's upload ticket:
    `uploadUrl` (where to `PUT` the bytes, with the same token and `headers`) and `uri` (what the message names). It is
    refused `413` over 50 MB, `415` unless `video/mp4` or `video/quicktime`, and `429` while the sender holds ten
-   uploads that no message took; those are dropped, bytes and all, a day after they were asked for.
+   uploads from the last day that no message took. An hourly sweep drops older ones, bytes and all; asking for room
+   never deletes one.
 2. `PUT {uploadUrl}` sends the bytes, raw. `413`: more than `size`; `404`: not the sender's upload; `409`: a message
    has it. Again is fine until then.
 3. `POST /v2/feedback[/{id}]` with `videos: [{uri, mimeType, size, duration_ms?}]` (at most two, at most four

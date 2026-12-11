@@ -30,6 +30,7 @@ import {
   renameChat,
   messageImage,
   newUpload,
+  sweepUploads,
   putUpload,
   uploadRoom,
   videosReady,
@@ -936,4 +937,12 @@ async function devicesRoute(
 
 export default {
   fetch: (request: Request, env: FeatureKitEnv, ctx: ExecutionContext) => serveFeatureKit(request, env, ctx),
+  /** The cron trigger (deploy/wrangler.template.jsonc): day-old uploads no message took go, off any request's path. */
+  scheduled(controller: ScheduledController, env: FeatureKitEnv, ctx: ExecutionContext): void {
+    ctx.waitUntil(
+      sweepUploads(env.DB, env.FEEDBACK, controller.scheduledTime).then((swept) =>
+        console.log(JSON.stringify({ event: "uploads_swept", swept })),
+      ),
+    );
+  },
 };

@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import type { ContentBlock, UserMessageUpdate } from "@jai/agentchat-live";
 
-import { type FeatureKitEnv, serveFeatureKit } from "../../src/featurekit.ts";
+import worker, { type FeatureKitEnv, serveFeatureKit } from "../../src/featurekit.ts";
 
 import { liveAdapter } from "../../src/live.ts";
 
@@ -118,7 +118,7 @@ test("a PUT is refused larger than it asked room for, for another sender's uploa
   assert.equal((await call(e, room.uploadUrl, bearer, "PUT", MOVIE.slice(0, 100))).status, 200);
 });
 
-test("a sender holds at most ten uploads no message took; a day later they are gone, bytes and all", async () => {
+test("a sender holds at most ten uploads no message took; the ticket path deletes none, the scheduled sweep a day's", async () => {
   const e = env();
   const bearer = await token();
   for (let index = 0; index < 10; index += 1) {
@@ -126,9 +126,19 @@ test("a sender holds at most ten uploads no message took; a day later they are g
   }
   assert.equal((await ticket(e, bearer)).status, 429);
   e.DB.sqlite.prepare("UPDATE uploads SET created_at = created_at - 86400001").run();
-  assert.equal((await ticket(e, bearer)).status, 200);
-  assert.equal(count(e, "SELECT count(*) AS n FROM uploads"), 1);
-  assert.equal([...e.FEEDBACK.objects.keys()].filter((key) => key.includes("/uploads/")).length, 0);
+  const bytes = () => [...e.FEEDBACK.objects.keys()].filter((key) => key.includes("/uploads/")).length;
+  assert.equal((await ticket(e, bearer)).status, 200, "a day-old upload no longer counts against the ten");
+  assert.equal(count(e, "SELECT count(*) AS n FROM uploads"), 11, "the ticket path deletes no upload");
+  assert.equal(bytes(), 10, "nor any upload's bytes");
+  let swept: Promise<unknown> = Promise.resolve();
+  await worker.scheduled({ scheduledTime: Date.now(), cron: "17 * * * *", noRetry() {} }, e, {
+    waitUntil: (work: Promise<unknown>) => (swept = work),
+    passThroughOnException() {},
+    props: {},
+  });
+  await swept;
+  assert.equal(count(e, "SELECT count(*) AS n FROM uploads"), 1, "the sweep keeps the new upload");
+  assert.equal(bytes(), 0, "and deletes the day-old ones' bytes");
 });
 
 test("a message may be only a video: kept after its pictures, with its size and length, the upload taken once", async () => {
