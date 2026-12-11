@@ -148,11 +148,15 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 			out = tr.Triage(tctx, r, rec.Repo, rec.Triage, opt)
 			cancel()
 		}
-		if strings.TrimSpace(text) != "" {
-			out.Triage.ReportText = text
-		}
-		if !opt.FirstSeen.IsZero() {
-			out.Triage.ReportAt = opt.FirstSeen
+		// Once an issue is out, its words and date are what it says: a later --text or --first-seen does not change
+		// the record behind it.
+		if rec.Triage == nil || rec.Triage.Issue == 0 {
+			if strings.TrimSpace(text) != "" {
+				out.Triage.ReportText = text
+			}
+			if !opt.FirstSeen.IsZero() {
+				out.Triage.ReportAt = opt.FirstSeen
+			}
 		}
 		if opt.DryRun {
 			return nil

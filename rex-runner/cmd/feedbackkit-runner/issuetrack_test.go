@@ -764,3 +764,22 @@ func TestACorrectedFirstSeenWinsAndAMoveKeepsIt(t *testing.T) {
 		t.Fatalf("%+v %v", moved.Triage, err)
 	}
 }
+
+func TestAResumedIssueKeepsThePublishedFirstSeen(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(0, 0)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", Repo: "owner/repo", Title: "Save does nothing"}); err != nil {
+		t.Fatal(err)
+	}
+	gh.FailClose = errors.New("server error")
+	first := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if out, _ := triageChat(context.Background(), cfg, "fb_1", "", "save broke", issues.Options{ForceBug: true, Closed: true, FirstSeen: first}); out.Triage.Issue == 0 {
+		t.Fatalf("%+v", out.Triage)
+	}
+	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{FirstSeen: time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)})
+	if err != nil || !out.Triage.ReportAt.Equal(first) || !strings.Contains(gh.Issue("owner/repo", out.Triage.Issue).Body, "2026-01-02") {
+		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}
