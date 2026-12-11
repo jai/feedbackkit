@@ -270,7 +270,7 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	next.Issue, next.URL, next.Action, next.PriorState, next.PriorReason, next.Related = 0, "", "", "", "", from
 	// The new issue starts its own life: nothing of the old one's fix, release or audit carries over.
 	next.ClosedTag, next.FixCommits, next.NoFixReason, next.Gated, next.Finished = "", nil, "", false, false
-	next.MatchConfidence, next.MatchReason, next.DecidedAt, next.CycleStart = 0, "", tr.now(), time.Time{}
+	next.MatchConfidence, next.MatchReason, next.DecidedAt, next.CycleStart, next.Notified = 0, "", tr.now(), time.Time{}, false
 	next.Overrides = append(next.Overrides, Override{At: tr.now(), From: from, Why: why})
 	if err := tr.open(&next, &out, r, repo, *t.Fields, private, opt); err != nil {
 		// #from is already put back: keep the chat pending, a bug, never to join #from again, so a retry opens its issue.

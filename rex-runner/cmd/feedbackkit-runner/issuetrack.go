@@ -149,6 +149,9 @@ func saveTriage(cfg config.Config, chatID string, t issues.Triage) error {
 
 // triageReply is what the chat is told about its issue; nothing for a chat that has none.
 func triageReply(t issues.Triage) string {
+	if t.Finished {
+		return "" // a chat that already ended is not written to: a post would make it writable again
+	}
 	switch t.Action {
 	case issues.ActionOpened:
 		return fmt.Sprintf("I'm tracking this bug as %s: %s", t.IssueRef(), t.URL)
@@ -209,6 +212,20 @@ func postChatNote(ctx context.Context, cfg config.Config, wc *worker.Client, cha
 	})
 }
 
+// notifyTriage tells the chat of its issue once, and marks it told; a failure is tried again by the serve loop.
+func notifyTriage(ctx context.Context, cfg config.Config, wc *worker.Client, chatID string, t issues.Triage, text string) {
+	if t.Issue == 0 || t.Notified || text == "" {
+		return
+	}
+	if err := postChatNote(ctx, cfg, wc, chatID, text); err != nil {
+		log.Printf("issues: tell %s of %s: %v", chatID, t.IssueRef(), err)
+		return
+	}
+	if err := updateTriage(cfg, chatID, t.Issue, func(cur *issues.Triage) { cur.Notified = true }); err != nil {
+		log.Printf("issues: mark %s told: %v", chatID, err)
+	}
+}
+
 // triageAtClaim triages a new chat as it is claimed and tells the chat; it returns the coordinator's line.
 func triageAtClaim(ctx context.Context, cfg config.Config, wc *worker.Client, claimed *worker.ClaimResponse) string {
 	out, err := triageChat(ctx, cfg, claimed.Chat, claimed.Build, "", issues.Options{})
@@ -216,9 +233,7 @@ func triageAtClaim(ctx context.Context, cfg config.Config, wc *worker.Client, cl
 		log.Printf("triage %s: %v", claimed.Chat, err)
 		return fmt.Sprintf(" | Issue triage failed (%v): run `feedbackkit-runner issue triage --chat %s`.", err, claimed.Chat)
 	}
-	if err := postChatNote(ctx, cfg, wc, claimed.Chat, triageReply(out.Triage)); err != nil {
-		log.Printf("tell %s of its issue: %v", claimed.Chat, err)
-	}
+	notifyTriage(ctx, cfg, wc, claimed.Chat, out.Triage, triageReply(out.Triage))
 	return triageNote(claimed.Chat, out.Triage)
 }
 
@@ -239,6 +254,12 @@ func notIssue(text string) (int, bool) {
 func unlinkChat(ctx context.Context, cfg config.Config, chatID string, number int, why string, opt issues.Options) (issues.Outcome, error) {
 	chatID = chatIDOf(chatID)
 	var out issues.Outcome
+	var handOff issues.Triage
+	defer func() {
+		if handOff.Issue != 0 {
+			handOffReopen(cfg, chatID, handOff)
+		}
+	}()
 	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
 		rec, err := state.LoadChat(cfg.StateDir, chatID)
 		if err != nil {
@@ -256,6 +277,9 @@ func unlinkChat(ctx context.Context, cfg config.Config, chatID string, number in
 			return err
 		}
 		opt.KeepOpen = sharedIssue(cfg, chatID, t.Repo, t.Issue)
+		if opt.KeepOpen && !opt.DryRun && t.Action == issues.ActionReopened && t.PriorState != "" {
+			handOff = *t
+		}
 		out, err = tr.Unlink(ctx, reportOf(rec), *t, why, opt)
 		if opt.DryRun {
 			return err
@@ -271,6 +295,26 @@ func unlinkChat(ctx context.Context, cfg config.Config, chatID string, number in
 	return out, err
 }
 
+// handOffReopen gives the reopen this chat made, and the issue's state before it, to the other chats still on the
+// issue, so the last of them to unlink can put the issue back.
+func handOffReopen(cfg config.Config, chatID string, from issues.Triage) {
+	recs, err := state.ListChats(cfg.StateDir)
+	if err != nil {
+		return
+	}
+	for _, rec := range recs {
+		o := rec.Triage
+		if rec.ChatID == chatID || o == nil || o.Repo != from.Repo || o.Issue != from.Issue || o.PriorState != "" {
+			continue
+		}
+		if err := updateTriage(cfg, rec.ChatID, from.Issue, func(cur *issues.Triage) {
+			cur.Action, cur.PriorState, cur.PriorReason = issues.ActionReopened, from.PriorState, from.PriorReason
+		}); err != nil {
+			log.Printf("issues: hand %s's reopen to %s: %v", from.IssueRef(), rec.ChatID, err)
+		}
+	}
+}
+
 // sharedIssue says whether another chat still tracks repo#number, so an unlink must leave it open.
 func sharedIssue(cfg config.Config, chatID, repo string, number int) bool {
 	recs, err := state.ListChats(cfg.StateDir)
@@ -278,7 +322,8 @@ func sharedIssue(cfg config.Config, chatID, repo string, number int) bool {
 		return true // unknown: keep it open
 	}
 	for _, rec := range recs {
-		if rec.ChatID != chatID && rec.Triage != nil && rec.Triage.Repo == repo && rec.Triage.Issue == number {
+		o := rec.Triage
+		if rec.ChatID != chatID && o != nil && o.Repo == repo && o.Issue == number && o.Status == issues.StatusDone && o.ClosedTag == "" && !o.Finished {
 			return true
 		}
 	}
@@ -291,10 +336,7 @@ func unlinkAtReply(ctx context.Context, cfg config.Config, wc *worker.Client, ch
 	if err != nil {
 		return fmt.Sprintf(" | \"not #%d\" was not applied (%v); `feedbackkit-runner issue unlink --chat %s` does it by hand.", number, err, chatID)
 	}
-	note := fmt.Sprintf("Unlinked from #%d. I'm tracking this bug on its own as %s: %s", number, out.Triage.IssueRef(), out.Triage.URL)
-	if err := postChatNote(ctx, cfg, wc, chatID, note); err != nil {
-		log.Printf("tell %s of its unlink: %v", chatID, err)
-	}
+	notifyTriage(ctx, cfg, wc, chatID, out.Triage, fmt.Sprintf("Unlinked from #%d. I'm tracking this bug on its own as %s: %s", number, out.Triage.IssueRef(), out.Triage.URL))
 	return fmt.Sprintf(" | The sender said this is not #%d: unlinked, now tracked as %s.", number, out.Triage.IssueRef())
 }
 
@@ -507,7 +549,7 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 		if latest == nil || waiting {
 			continue
 		}
-		if done, err := closeAtRelease(cfg, rec.ChatID, *t, latest); err != nil {
+		if done, err := closeAtRelease(cfg, rec.ChatID, *t, t.CycleStart, latest); err != nil {
 			log.Printf("issues: close %s at %s: %v", t.IssueRef(), latest.TagName, err)
 		} else if done {
 			closed++
@@ -536,7 +578,7 @@ func onBranch(repo, sha, branch string) (bool, error) {
 
 // closeAtRelease closes the issue with the tag, under the chat's triage lock and only if the chat still names that
 // issue: an unlink that ran meanwhile wins.
-func closeAtRelease(cfg config.Config, chatID string, seen issues.Triage, rel *ghRelease) (bool, error) {
+func closeAtRelease(cfg config.Config, chatID string, seen issues.Triage, cycle time.Time, rel *ghRelease) (bool, error) {
 	done := false
 	err := state.WithChatLock(cfg.StateDir, chatID+".triage", func() error {
 		rec, err := state.LoadChat(cfg.StateDir, chatID)
@@ -546,6 +588,10 @@ func closeAtRelease(cfg config.Config, chatID string, seen issues.Triage, rel *g
 		t := rec.Triage
 		if t == nil || t.Repo != seen.Repo || t.Issue != seen.Issue || t.ClosedTag != "" {
 			return nil
+		}
+		// Reopened while the scan read its evidence: that evidence is for an earlier open spell.
+		if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil || opened.After(cycle) {
+			return err
 		}
 		issue, err := issueGitHub.Get(t.Repo, t.Issue)
 		if err != nil {
@@ -577,6 +623,10 @@ func retryPendingTriage(ctx context.Context, cfg config.Config, wc *worker.Clien
 			return
 		}
 		t := rec.Triage
+		if t != nil && t.Status == issues.StatusDone && t.Issue != 0 && !t.Notified && issueNow().Sub(t.DecidedAt) < 7*24*time.Hour {
+			notifyTriage(ctx, cfg, wc, rec.ChatID, *t, triageReply(*t))
+			continue
+		}
 		if t == nil || t.Status == issues.StatusDone || t.Attempts >= maxTriageAttempts {
 			continue
 		}
@@ -586,9 +636,7 @@ func retryPendingTriage(ctx context.Context, cfg config.Config, wc *worker.Clien
 			continue
 		}
 		if out.Triage.Status == issues.StatusDone {
-			if err := postChatNote(ctx, cfg, wc, rec.ChatID, triageReply(out.Triage)); err != nil {
-				log.Printf("issues: tell %s of its issue: %v", rec.ChatID, err)
-			}
+			notifyTriage(ctx, cfg, wc, rec.ChatID, out.Triage, triageReply(out.Triage))
 			// The coordinator was told this chat waits: tell it the wait is over.
 			if _, _, err := appendRoutedEvent(cfg, inbox.Event{
 				Kind:    "triage_done",
@@ -766,12 +814,10 @@ func cmdIssue(ctx context.Context, cfg config.Config, args []string) error {
 		return nil
 	}
 	tell := func(out issues.Outcome, text string) {
-		if *dryRun || *quiet {
+		if *dryRun || *quiet || *closed {
 			return
 		}
-		if err := postChatNote(ctx, cfg, nil, chatIDOf(*chatID), text); err != nil {
-			fmt.Fprintf(os.Stderr, "issue: could not post in the chat: %v\n", err)
-		}
+		notifyTriage(ctx, cfg, nil, chatIDOf(*chatID), out.Triage, text)
 	}
 	switch sub {
 	case "show":

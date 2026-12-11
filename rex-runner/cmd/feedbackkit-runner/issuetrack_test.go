@@ -358,7 +358,7 @@ func TestAReleaseNeverClosesAnIssueTheChatWasUnlinkedFrom(t *testing.T) {
 	if err := saveTriage(cfg, "fb_1", moved); err != nil {
 		t.Fatal(err)
 	}
-	done, err := closeAtRelease(cfg, "fb_1", seen, &ghRelease{TagName: "v1.0.0"})
+	done, err := closeAtRelease(cfg, "fb_1", seen, seen.CycleStart, &ghRelease{TagName: "v1.0.0"})
 	if err != nil || done || gh.Issue("owner/repo", 1).State != "open" || triageOf(t, cfg, "fb_1").Issue != 2 {
 		t.Fatalf("done=%v err=%v", done, err)
 	}
@@ -574,5 +574,88 @@ func TestTextGivenByHandSurvivesARetry(t *testing.T) {
 	out, err := triageChat(context.Background(), cfg, "fb_1", "", "", issues.Options{})
 	if err != nil || out.Triage.Status != issues.StatusDone || out.Triage.Issue == 0 || !strings.Contains(j.Prompts[len(j.Prompts)-2], "The list is blank") {
 		t.Fatalf("%+v %v", out.Triage, err)
+	}
+}
+
+func TestTheLastChatToUndoAMatchPutsTheIssueBack(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 3, "Save does nothing", "closed", "completed", "bug")
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.95)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	for _, id := range []string{"fb_a", "fb_b"} {
+		if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: id, Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := triageChat(context.Background(), cfg, id, "", "", issues.Options{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := unlinkChat(context.Background(), cfg, "fb_a", 3, "not #3", issues.Options{}); err != nil || gh.Issue("owner/repo", 3).State != "open" {
+		t.Fatalf("after the first unlink: %v %+v", err, gh.Issue("owner/repo", 3))
+	}
+	if _, err := unlinkChat(context.Background(), cfg, "fb_b", 3, "not #3", issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if i := gh.Issue("owner/repo", 3); i.State != "closed" || i.StateReason != "completed" {
+		t.Fatalf("the last unlink left the false regression open: %+v", i)
+	}
+}
+
+func TestAChatWhoseIssueAlreadyShippedDoesNotHoldAFalseReopenOpen(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	gh.Add("owner/repo", 3, "Save does nothing", "closed", "completed", "bug")
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Save does nothing", "s", "Settings"), issuestest.MatchAnswer(3, 0.95)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+	old := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "owner/repo", Issue: 3, Action: issues.ActionOpened, ClosedTag: "v1.0.0"}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_old", Repo: "owner/repo", Triage: &old}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_new", Repo: "owner/repo", UserMessages: []state.UserMessage{{ID: "m1", Text: "save broke"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := triageChat(context.Background(), cfg, "fb_new", "", "", issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unlinkChat(context.Background(), cfg, "fb_new", 3, "not #3", issues.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if gh.Issue("owner/repo", 3).State != "closed" {
+		t.Fatal("a shipped chat's record held the false reopen open")
+	}
+}
+
+func TestATellingThatFailedIsTriedAgainAndAFinishedChatIsNeverWrittenTo(t *testing.T) {
+	s := &claimServer{text: "x"}
+	cfg, wc := s.start(t)
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Now().UTC())
+	trackedBug(t, cfg, gh, time.Now().UTC())
+	noWorker := cfg
+	noWorker.WorkerURL = ""
+	notifyTriage(context.Background(), noWorker, nil, "fb_1", triageOf(t, cfg, "fb_1"), "I'm tracking this bug")
+	if triageOf(t, cfg, "fb_1").Notified {
+		t.Fatal("marked told when the post failed")
+	}
+	retryPendingTriage(context.Background(), cfg, wc)
+	if !triageOf(t, cfg, "fb_1").Notified || len(s.posted) == 0 {
+		t.Fatalf("not told on retry: %v", s.posted)
+	}
+	if triageReply(issues.Triage{Action: issues.ActionOpened, Issue: 1, Finished: true}) != "" {
+		t.Error("a finished chat would be written to")
+	}
+}
+
+func TestAReopenDuringTheReleaseScanStopsTheClose(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	now := time.Now().UTC()
+	withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+	trackedBug(t, cfg, gh, now.Add(-48*time.Hour))
+	gh.Issue("owner/repo", 1).OpenedAt = now // reopened after the scan read its evidence
+	done, err := closeAtRelease(cfg, "fb_1", triageOf(t, cfg, "fb_1"), now.Add(-48*time.Hour), &ghRelease{TagName: "v1.0.0"})
+	if err != nil || done || gh.Issue("owner/repo", 1).State != "open" {
+		t.Fatalf("done=%v err=%v", done, err)
 	}
 }
