@@ -20,6 +20,18 @@ Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-r
 - **Attachments reach the builders:** a claim is the one time the Worker hands over a message's screenshots (inline) and names its videos. `serve` saves both under `<runs dir>/_shots/<chat>/` and lists the saved paths on the inbox event's `attached:` line.
 - **Deterministic reaper:** every 10 minutes `feedbackkit-runner serve` (or `feedbackkit-runner reap`) sweeps a bounded batch of runs (default `--reap-max-per-tick 8`, one sweep at a time in its own goroutine) idle past the TTL (24 h). Active runs (not marked stuck) and `kept` runs are never touched. For eligible finished/reaped runs, it checks every git checkout inside the run folder for uncommitted changes, stashes, and unpushed commits, and refuses deletion whenever a process holds the folder or any symlink resolves outside `RunsDir`. Clean runs get their Rex tab closed and their checkouts/worktrees/build directories removed while preserving `run.json` and proof media; dirty runs record the skip reason in `run.json`. Use `feedbackkit-runner reap --dry-run` to preview removable paths and bytes freed.
 
+## Filing builder threads at spawn
+
+Set `workspace_filing` in the private config with `host` (thread service host ID), `apps` (app slug to workspace name)
+and `command` (an argument array for the local adapter). Unmapped apps skip filing. Feature builders keep the Codex
+`gpt-6.3-astra` default and existing account fallback.
+
+The runner invokes the command with `list <host>` to get a JSON array of threads with `host`, `id` (runtime:session),
+`cwd` and `started_at` (RFC 3339). It matches the new builder by host, agent, run folder and start time. Ambiguous
+matches stay pending. With `add`, the adapter receives `{"method":"add","workspace":"…","item":"thread:host/runtime:session"}`
+on stdin and must exit successfully only after membership is applied. Make adding an existing member idempotent.
+Late registrations and failed adds retry on the builder watch without starting another builder. Handoff cancels filing.
+
 ## Handing off a builder
 
 Run `feedbackkit-runner relinquish --run <directory>` to hand that run to its owner. Its tab and files stay in place.

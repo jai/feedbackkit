@@ -1262,6 +1262,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if err := state.Save(m); err != nil {
 		return err
 	}
+	filingPath := queueFiling(cfg, m, "", m.Dir)
 	if err := updateSpawnActivity(ctx, cfg, m.ChatID, *activity); err != nil {
 		log.Printf("spawn activity %s: %v", m.ChatID, err)
 	}
@@ -1288,6 +1289,9 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	case <-ctx.Done():
 		return nil
 	case <-time.After(8 * time.Second):
+	}
+	if err := fileBuilder(ctx, cfg, filingPath); err != nil {
+		log.Printf("workspace filing pending for %s: %v", m.ChatID, err)
 	}
 	if saved, err := state.Load(m.Dir); err == nil {
 		if reason, _ := checkBuilder(ctx, cfg, rc, saved, time.Now()); reason != "" {
@@ -2013,7 +2017,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	defer issueTicker.Stop()
 	var issueBusy sync.Mutex
 	var syncReleasesBusy sync.Mutex
-	var reapBusy sync.Mutex
+	var reapBusy, filingBusy sync.Mutex
 
 	if liveCfg.WorkerURL != "" && liveCfg.RunnerToken != "" {
 		_ = pushLiveStatus(ctx, liveCfg, rc, "idle", "idle", true)
@@ -2072,6 +2076,9 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 						}
 					}()
 				}
+			}
+			if filingBusy.TryLock() {
+				go func() { defer filingBusy.Unlock(); retryFilings(ctx, cur) }()
 			}
 			checkBuilders(ctx, cur, rc)
 		case <-syncReleasesTicker.C:
