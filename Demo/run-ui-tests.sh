@@ -215,6 +215,17 @@ mkdir -p tmp
     top -l 2 -n 12 -o cpu -s 2 -stats pid,command,cpu,state | awk '/^PID/{n++} n==2' | sed 's/^/LAUNCHSAMPLE   /'
     sleep 3
   done
+  # The system logs around the first launch: who held it before the app process existed.
+  udid=$(printf '%s' "$destination" | sed -n 's/.*id=\([A-F0-9-]*\).*/\1/p')
+  sleep 60
+  echo "LAUNCHSIM simulator $udid log, first launch window:"
+  xcrun simctl spawn "$udid" log show --last 4m --style compact \
+    --predicate 'eventMessage CONTAINS[c] "feedbackkit.demo" OR process IN {"splashboardd", "managedappdistributiond", "installd"}' \
+    2>/dev/null | grep -vE "XCTAutomationSupport|FeedbackDemo\[" | head -250 | sed 's/^/LAUNCHSIM   /'
+  echo "LAUNCHSIM host log (testmanagerd, CoreSimulator, xcodebuild), first launch window:"
+  log show --last 4m --style compact \
+    --predicate '(process IN {"testmanagerd", "xcodebuild", "CoreSimulatorService", "simdiskimaged"}) AND (eventMessage CONTAINS[c] "launch" OR eventMessage CONTAINS[c] "feedbackkit.demo")' \
+    2>/dev/null | head -150 | sed 's/^/LAUNCHHOST   /'
   until [ "$(grep -c "' started (Iteration 1" tmp/xcodebuild-test.log 2>/dev/null)" -ge 10 ]; do sleep 2; done
   for i in 1 2 3; do
     echo "LAUNCHSAMPLE baseline(10th test) $(date -u +%T) load=$(sysctl -n vm.loadavg) swap=$(sysctl -n vm.swapusage | tr -s ' ')"
