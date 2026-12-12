@@ -26,6 +26,11 @@ type Window struct {
 	WindowID       string `json:"window_id"`
 	Label          string `json:"label"`
 	FocusedBlockID string `json:"focused_block_id"`
+	Layers         []struct {
+		Blocks []struct {
+			BlockID string `json:"block_id"`
+		} `json:"blocks"`
+	} `json:"layers"`
 }
 
 // CreatedWindow holds IDs returned by `rex window new --json` or `rex new --json`.

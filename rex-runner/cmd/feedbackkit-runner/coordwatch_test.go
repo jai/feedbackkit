@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
 func TestCoordinatorCommandUsesClaudeSwitchResumeWhenTranscriptExists(t *testing.T) {
@@ -146,7 +148,7 @@ func TestCoordinatorDownReason(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := coordinatorDownReason(tc.screen); got != tc.want {
+			if got := coordinatorDownReason(tc.screen, nil); got != tc.want {
 				t.Fatalf("coordinatorDownReason() = %q, want %q", got, tc.want)
 			}
 		})
@@ -179,10 +181,10 @@ func TestCoordinatorDownReasonShellPrompts(t *testing.T) {
 		"zsh: killed     claude",
 	}
 	for _, line := range shells {
-		if got := coordinatorDownReason("some earlier output\n" + line + " \n"); got != "exited" {
+		if got := coordinatorDownReason("some earlier output\n"+line+" \n", nil); got != "exited" {
 			t.Errorf("shell line %q = %q, want exited", line, got)
 		}
-		if got := coordinatorDownReason(line + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"); got != "" {
+		if got := coordinatorDownReason(line+"\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n", nil); got != "" {
 			t.Errorf("shell line %q above live chrome = %q, want alive", line, got)
 		}
 	}
@@ -201,7 +203,7 @@ func TestCoordinatorDownReasonShellPrompts(t *testing.T) {
 		"✻ Baked for 8s",
 	}
 	for _, line := range live {
-		if got := coordinatorDownReason("some earlier output\n" + line + "\n"); got != "" {
+		if got := coordinatorDownReason("some earlier output\n"+line+"\n", nil); got != "" {
 			t.Errorf("live line %q = %q, want alive", line, got)
 		}
 	}
@@ -333,5 +335,133 @@ func TestCoordWatchdogDismissesEscNotNowNagModal(t *testing.T) {
 	}
 	if changed || next != cur || sentKey != "escape" {
 		t.Fatalf("expected escape dismiss without restart: next=%+v changed=%v sentKey=%q", next, changed, sentKey)
+	}
+}
+
+func TestPersistentTabWatchdogScansOnlyANewLimitBanner(t *testing.T) {
+	for _, role := range []string{"coordinator", "orchestrator"} {
+		t.Run(role, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := config.Config{StateDir: dir, SessionName: "feedback-loop", ClaudeSwitchBin: "claude-switch"}
+			spec := persistentTabSpec{Role: role, WindowLabel: role, Dir: dir}
+			ctx := context.Background()
+
+			origScan := scanSessionLimit
+			var scans []string
+			scanSessionLimit = func(_ context.Context, _ config.Config, sid string) { scans = append(scans, sid) }
+			t.Cleanup(func() { scanSessionLimit = origScan })
+
+			const old = "You've hit your weekly limit · resets Dec 16 at 2am"
+			const chrome = "\n❯\n⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+			win, block := "old-window", "old-block"
+			screen := "Resume this session with:\nclaude --resume session\n"
+			var closes, launches int
+			rc := &rex.Client{Bin: "rex", Exec: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+				switch strings.Join(args[:2], " ") {
+				case "ls --json":
+					return []byte(`{"sessions":[{"session_id":"session","label":"feedback-loop"}]}`), nil
+				case "window ls":
+					if win == "" {
+						return []byte(`{"windows":[]}`), nil
+					}
+					return []byte(fmt.Sprintf(`{"windows":[{"window_id":%q,"label":%q,"focused_block_id":%q}]}`, win, role, block)), nil
+				case "window close":
+					win = ""
+					closes++
+					return nil, nil
+				case "window new":
+					launches++
+					win, block = fmt.Sprintf("window-%d", launches), fmt.Sprintf("block-%d", launches)
+					screen = old + chrome
+					return []byte(fmt.Sprintf(`{"window_id":%q,"block_id":%q}`, win, block)), nil
+				case "block call":
+					return []byte(`{"foreground":{"name":"claude"}}`), nil
+				}
+				if args[0] == "capture" {
+					return []byte(screen), nil
+				}
+				t.Fatalf("unexpected Rex command: %v", args)
+				return nil, nil
+			}}
+			now := time.Now()
+			wd := newCoordWatchdog()
+			wd.now = func() time.Time { return now }
+			cur := rex.CreatedWindow{SessionID: "session", WindowID: win, BlockID: block}
+			check := func(wantChanged bool) {
+				t.Helper()
+				var changed bool
+				var err error
+				cur, changed, err = wd.checkTab(ctx, cfg, rc, spec, cur)
+				if err != nil || changed != wantChanged {
+					t.Fatalf("changed=%v, err=%v, want changed=%v", changed, err, wantChanged)
+				}
+				now = now.Add(coordRestartCooldown)
+			}
+
+			check(true) // an exit still relaunches
+			screen = "\n"
+			check(false) // no agent UI yet
+			screen = old + chrome
+			check(false) // seed the new block's startup baseline
+			screen = old + "\nA reply after resuming." + chrome
+			check(false)
+			if closes != 1 || launches != 1 || len(scans) != 0 {
+				t.Fatalf("resumed history triggered failover: closes=%d launches=%d scans=%v", closes, launches, scans)
+			}
+			screen = old + "\nA reply after resuming.\n" + old + chrome
+			check(true)
+			if closes != 2 || launches != 2 || len(scans) != 1 || scans[0] == "" {
+				t.Fatalf("fresh banner did not trigger one failover: closes=%d launches=%d scans=%v", closes, launches, scans)
+			}
+			check(false) // the new block can resume with the same banner and get its own baseline
+		})
+	}
+}
+
+func TestUnregisteredPersistentPaneReportsItsFirstLimitImmediately(t *testing.T) {
+	cfg, _, now := deliveryTestSetup(t)
+	ctx := context.Background()
+	spec := mainTabSpec(cfg)
+	tab := rex.CreatedWindow{SessionID: "sess-1", WindowID: "win-main", BlockID: "blk-main"}
+	rc := (&deliveryRex{screen: "You've hit your weekly limit · resets at 3pm\n❯\n"}).client()
+	check := func() {
+		t.Helper()
+		if _, got, err := capturePersistentTab(ctx, rc, cfg.StateDir, spec, tab); err != nil || got != "rate_limit" {
+			t.Fatalf("unregistered pane returned %q, %v", got, err)
+		}
+	}
+	check() // first deployment, no baseline file
+	if err := withTabLimitBaseline(cfg.StateDir, spec, func(path string) error {
+		return state.WriteAtomic(path, tabLimitBaseline{BlockID: "different-block", LaunchedAt: *now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check() // rebind or external replacement, with another block in the file
+}
+
+func TestPersistentTabForgetsRateBannerThatLeavesScrollback(t *testing.T) {
+	cfg, _, now := deliveryTestSetup(t)
+	ctx := context.Background()
+	spec := mainTabSpec(cfg)
+	tab := rex.CreatedWindow{SessionID: "sess-1", WindowID: "win-main", BlockID: "blk-main"}
+	if err := withTabLimitBaseline(cfg.StateDir, spec, func(path string) error {
+		return state.WriteAtomic(path, tabLimitBaseline{BlockID: tab.BlockID, LaunchedAt: *now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &deliveryRex{}
+	rc := fake.client()
+	const banner = "You've hit your weekly limit · resets at 3pm"
+	for _, tc := range []struct{ screen, want string }{
+		{banner + "\n❯\n", ""},
+		{"\n", ""}, // an incomplete capture does not reset the observed baseline
+		{banner + "\n❯\n", ""},
+		{"Later output after resumed history fell out of scrollback.\n❯\n", ""},
+		{"Later output after resumed history fell out of scrollback.\n" + banner + "\n❯\n", "rate_limit"},
+	} {
+		fake.screen = tc.screen
+		if _, got, err := capturePersistentTab(ctx, rc, cfg.StateDir, spec, tab); err != nil || got != tc.want {
+			t.Fatalf("capture %q returned %q, %v, want %q", tc.screen, got, err, tc.want)
+		}
 	}
 }

@@ -573,7 +573,15 @@ func ensureOrchestrator(ctx context.Context, cfg config.Config, rc *rex.Client) 
 	return ensurePersistentTab(ctx, cfg, rc, orchestratorTabSpec(cfg))
 }
 
-func ensurePersistentTab(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec) (rex.CreatedWindow, error) {
+func ensurePersistentTab(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec) (tab rex.CreatedWindow, err error) {
+	err = withTabLimitBaseline(cfg.StateDir, spec, func(path string) error {
+		tab, err = findOrLaunchPersistentTab(ctx, cfg, rc, spec, path)
+		return err
+	})
+	return tab, err
+}
+
+func findOrLaunchPersistentTab(ctx context.Context, cfg config.Config, rc *rex.Client, spec persistentTabSpec, baselinePath string) (rex.CreatedWindow, error) {
 	var (
 		sessionID     string
 		hasTranscript bool
@@ -595,6 +603,19 @@ func ensurePersistentTab(ctx context.Context, cfg config.Config, rc *rex.Client,
 		hasTranscript = coordTranscriptExists(spec.Dir, sessionID)
 	}
 	cmdArgs := tabCommand(cfg, spec, sessionID, hasTranscript)
+	recordLaunch := func(created rex.CreatedWindow, err error) (rex.CreatedWindow, error) {
+		if err != nil {
+			return created, err
+		}
+		now := time.Now().UTC()
+		if err := state.WriteAtomic(baselinePath, tabLimitBaseline{BlockID: created.BlockID, LaunchedAt: now}); err != nil {
+			return created, fmt.Errorf("record %s launch: %w", spec.Role, err)
+		}
+		if strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
+			_ = os.WriteFile(filepath.Join(spec.Dir, ".agy-started"), []byte(now.Format(time.RFC3339)+"\n"), 0o600)
+		}
+		return created, nil
+	}
 
 	sess, err := findCoordSession(ctx, cfg, rc)
 	if err != nil {
@@ -609,11 +630,7 @@ func ensurePersistentTab(ctx context.Context, cfg config.Config, rc *rex.Client,
 			}
 			sess = &rex.Session{SessionID: coord.SessionID, Label: cfg.SessionName}
 		} else {
-			created, err := rc.NewSession(ctx, cfg.SessionName, spec.WindowLabel, spec.Dir, cmdArgs)
-			if err == nil && strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
-				_ = os.WriteFile(filepath.Join(spec.Dir, ".agy-started"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
-			}
-			return created, err
+			return recordLaunch(rc.NewSession(ctx, cfg.SessionName, spec.WindowLabel, spec.Dir, cmdArgs))
 		}
 	}
 	wins, err := rc.ListWindows(ctx, sess.SessionID)
@@ -629,11 +646,7 @@ func ensurePersistentTab(ctx context.Context, cfg config.Config, rc *rex.Client,
 			}, nil
 		}
 	}
-	created, err := rc.NewWindow(ctx, sess.SessionID, spec.WindowLabel, spec.Dir, false, cmdArgs)
-	if err == nil && strings.EqualFold(strings.TrimSpace(spec.Agent), "agy") {
-		_ = os.WriteFile(filepath.Join(spec.Dir, ".agy-started"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
-	}
-	return created, err
+	return recordLaunch(rc.NewWindow(ctx, sess.SessionID, spec.WindowLabel, spec.Dir, false, cmdArgs))
 }
 
 // findCoordSession finds the coordinator's Rex session by label and remembers its ID. Agents in the session
@@ -1222,7 +1235,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	} else if err != nil {
 		return err
 	}
-	created, err := rc.NewWindow(ctx, coord.SessionID, *chatID, runDir, false, cmdArgs)
+	created, err := openBuilderWindow(ctx, cfg, rc, coord.SessionID, *chatID, runDir, cmdArgs)
 	if err != nil {
 		if createdManifest {
 			m.Status = state.StatusFailed
@@ -1528,7 +1541,7 @@ func drainInboxForTarget(ctx context.Context, cfg config.Config, rc *rex.Client,
 		return 0, fmt.Errorf("%s Rex block ID is empty", spec.Role)
 	}
 	// A dialog or menu in the pane would swallow the text, so nothing is sent or acked while one is open.
-	screen, err := rc.Capture(ctx, tab.SessionID, tab.BlockID)
+	screen, downReason, err := capturePersistentTab(ctx, rc, cfg.StateDir, spec, tab)
 	if err != nil {
 		return 0, fmt.Errorf("read %s pane before drain: %w", spec.Role, err)
 	}
@@ -1537,7 +1550,7 @@ func drainInboxForTarget(ctx context.Context, cfg config.Config, rc *rex.Client,
 		return 0, fmt.Errorf("%w (%s: %q on screen); %d event(s) kept", errCoordinatorDialog, spec.Role, marker, len(events))
 	}
 	// Only a live agent gets the batch, and it is acked only once the agent took it (delivery.go).
-	n, err := deliverBatch(ctx, rc, spec, tab, q, events, nextLine, screen)
+	n, err := deliverBatch(ctx, rc, spec, tab, q, events, nextLine, downReason)
 	if n > 0 {
 		updateDrainedChatActivitiesForTarget(ctx, cfg, spec.Target, events[:min(n, len(events))])
 	}

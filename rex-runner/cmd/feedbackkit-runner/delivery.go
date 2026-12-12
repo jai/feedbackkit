@@ -53,7 +53,7 @@ var (
 var agentProgramNames = []string{"claude", "claude-switch", "antigravity", "agy", "codex"}
 
 // agentLiveReason returns "" when the agent runs in the tab and can take input, otherwise why not.
-func agentLiveReason(proc *rex.BlockProcessInfo, screen string) string {
+func agentLiveReason(proc *rex.BlockProcessInfo, downReason string) string {
 	if proc == nil || proc.Foreground == nil || (proc.Foreground.Name == "" && proc.Foreground.Argv0 == "") {
 		return "no program in the tab (exited)"
 	}
@@ -64,8 +64,8 @@ func agentLiveReason(proc *rex.BlockProcessInfo, screen string) string {
 	if !fg.Is(agentProgramNames...) {
 		return fmt.Sprintf("%q is in the foreground, not a coding agent", fg.Name)
 	}
-	if reason := coordinatorDownReason(screen); reason != "" {
-		return "the agent's screen shows " + reason
+	if downReason != "" {
+		return "the agent's screen shows " + downReason
 	}
 	return ""
 }
@@ -237,12 +237,12 @@ func waitTaken(ctx context.Context, rc *rex.Client, sessionID, blockID string, s
 }
 
 // liveReason reads the tab's foreground program and returns "" when the agent runs there.
-func liveReason(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, screen string) (string, error) {
+func liveReason(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, downReason string) (string, error) {
 	proc, err := rc.BlockProcess(ctx, tab.SessionID, tab.BlockID)
 	if err != nil {
 		return "", fmt.Errorf("read %s process before drain: %w", spec.Role, err)
 	}
-	return agentLiveReason(proc, screen), nil
+	return agentLiveReason(proc, downReason), nil
 }
 
 // clearLine is Ctrl-U: it erases a typed line in a shell prompt and in the agents' input boxes.
@@ -252,7 +252,7 @@ var alertDelivery = func(msg string) { alertCoordinatorDown(msg) }
 
 // deliverBatch types the pending events into a live agent at rest and acks them once the agent has
 // taken them. It returns how many events were acked. The caller holds the target's delivery lock.
-func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, q *inbox.Queue, events []inbox.Event, nextLine int, screen string) (int, error) {
+func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, q *inbox.Queue, events []inbox.Event, nextLine int, downReason string) (int, error) {
 	// A batch typed earlier: ack it if the agent has taken it since; otherwise wait or re-send.
 	p := getPending(q)
 	if p != nil && p.BlockID == tab.BlockID && p.Entered {
@@ -278,7 +278,7 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	}
 	// Otherwise (re-)send: nothing pending, the tab changed (a relaunched agent), or no take was seen.
 
-	reason, err := liveReason(ctx, rc, spec, tab, screen)
+	reason, err := liveReason(ctx, rc, spec, tab, downReason)
 	if err != nil {
 		return 0, err
 	}

@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
 // persistentTabSpec describes one long-lived Rex tab supervised by feedbackkit-runner
@@ -337,10 +340,17 @@ var claudeAliveMarkers = []string{
 	"esc to cancel",
 }
 
-// coordinatorDownReason inspects the bottom of the coordinator's Rex pane and returns
-// "rate_limit", "exited", or "" when Claude looks alive. Conservative by design so a busy
-// or idle live coordinator is never killed.
-func coordinatorDownReason(screen string) string {
+func containsMarker(line string, markers []string) bool {
+	return slices.ContainsFunc(markers, func(marker string) bool { return strings.Contains(line, marker) })
+}
+
+type tabLimitBaseline struct {
+	BlockID    string         `json:"block_id"`
+	LaunchedAt time.Time      `json:"launched_at"`
+	Counts     map[string]int `json:"counts"`
+}
+
+func normalizedScreenTail(screen string) []string {
 	var tail []string
 	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0 && len(tail) < 12; i-- {
@@ -348,14 +358,104 @@ func coordinatorDownReason(screen string) string {
 			tail = append(tail, strings.ToLower(line))
 		}
 	}
+	return tail
+}
+
+func limitLineCounts(screen string) map[string]int {
+	counts := map[string]int{}
+	for rawLine := range strings.SplitSeq(screen, "\n") {
+		line := strings.ToLower(strings.TrimSpace(rawLine))
+		if containsMarker(line, rateLimitMarkers) {
+			counts[line]++
+		}
+	}
+	return counts
+}
+
+func withTabLimitBaseline(stateDir string, spec persistentTabSpec, fn func(path string) error) error {
+	key := spec.Role + "-limit-baseline"
+	return state.WithChatLock(stateDir, key, func() error {
+		return fn(filepath.Join(stateDir, key+".json"))
+	})
+}
+
+// capturePersistentTab shares the launch's baseline between serve and independent drains.
+// An existing pane has no baseline unless ensurePersistentTab launched that exact block.
+func capturePersistentTab(ctx context.Context, rc *rex.Client, stateDir string, spec persistentTabSpec, tab rex.CreatedWindow) (screen, reason string, err error) {
+	err = withTabLimitBaseline(stateDir, spec, func(path string) error {
+		var captureErr error
+		screen, captureErr = rc.Capture(ctx, tab.SessionID, tab.BlockID)
+		if captureErr != nil {
+			return captureErr
+		}
+
+		var baseline tabLimitBaseline
+		raw, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil {
+			if err := json.Unmarshal(raw, &baseline); err != nil {
+				return err
+			}
+		}
+		if baseline.BlockID != tab.BlockID || baseline.LaunchedAt.IsZero() {
+			reason = coordinatorDownReason(screen, nil)
+			return nil
+		}
+		if (baseline.Counts == nil || len(baseline.Counts) != 0) && slices.ContainsFunc(normalizedScreenTail(screen), func(line string) bool {
+			return line == "❯" || line == ">" || containsMarker(line, claudeAliveMarkers) || containsMarker(line, rateLimitMarkers)
+		}) {
+			// Include scrollback: scrolling a resumed banner into the tail is not new output.
+			counts := limitLineCounts(screen)
+			changed := baseline.Counts == nil
+			if changed {
+				baseline.Counts = counts
+			} else {
+				// As old occurrences leave scrollback, release their allowance. If the
+				// same banner appears again later, it is new even at its original count.
+				for line, previous := range baseline.Counts {
+					if count := counts[line]; count < previous {
+						if count == 0 {
+							delete(baseline.Counts, line)
+						} else {
+							baseline.Counts[line] = count
+						}
+						changed = true
+					}
+				}
+			}
+			if changed {
+				if err := state.WriteAtomic(path, baseline); err != nil {
+					return err
+				}
+			}
+		}
+		reason = coordinatorDownReason(screen, baseline.Counts)
+		return nil
+	})
+	return screen, reason, err
+}
+
+// coordinatorDownReason inspects the bottom of the pane for a fresh limit or an exit.
+func coordinatorDownReason(screen string, baseline map[string]int) string {
+	tail := normalizedScreenTail(screen)
 	if len(tail) == 0 {
 		return ""
 	}
+	var counts map[string]int
 	for _, line := range tail {
-		for _, m := range rateLimitMarkers {
-			if strings.Contains(line, m) {
-				return "rate_limit"
-			}
+		if !containsMarker(line, rateLimitMarkers) {
+			continue
+		}
+		if baseline[line] == 0 {
+			return "rate_limit"
+		}
+		if counts == nil {
+			counts = limitLineCounts(screen)
+		}
+		if counts[line] > baseline[line] {
+			return "rate_limit"
 		}
 	}
 	// Check exited markers on the last 5 non-empty lines only (older scrollback could quote them).
@@ -570,7 +670,7 @@ func (w *coordWatchdog) checkTab(ctx context.Context, cfg config.Config, rc *rex
 	}
 	rebound := updated.SessionID != current.SessionID || updated.BlockID != current.BlockID
 
-	screen, err := rc.Capture(ctx, updated.SessionID, updated.BlockID)
+	screen, reason, err := capturePersistentTab(ctx, rc, cfg.StateDir, spec, updated)
 	if err != nil {
 		return updated, rebound, err
 	}
@@ -583,7 +683,6 @@ func (w *coordWatchdog) checkTab(ctx context.Context, cfg config.Config, rc *rex
 		}
 		return updated, rebound, nil
 	}
-	reason := coordinatorDownReason(screen)
 	if reason == "" {
 		reason = w.processDownReason(ctx, rc, updated)
 	}

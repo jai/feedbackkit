@@ -13,6 +13,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
 // deliveryRex is a fake Rex pane: its foreground program, screen and OSC 7501 status are set by the test.
@@ -123,9 +124,9 @@ func TestAgentLiveReason(t *testing.T) {
 		{"rate limited screen", fg("2.1.337", "claude"), "You've hit your limit\n", "claude", false},
 	}
 	for _, c := range cases {
-		got := agentLiveReason(c.proc, c.screen) == ""
+		got := agentLiveReason(c.proc, coordinatorDownReason(c.screen, nil)) == ""
 		if got != c.live {
-			t.Errorf("%s: live=%v, want %v (%q)", c.name, got, c.live, agentLiveReason(c.proc, c.screen))
+			t.Errorf("%s: live=%v, want %v (%q)", c.name, got, c.live, agentLiveReason(c.proc, coordinatorDownReason(c.screen, nil)))
 		}
 	}
 }
@@ -401,5 +402,31 @@ func TestAShellEndingDoesNotAckABatch(t *testing.T) {
 	}
 	if pendingCount(t, q) != 1 || getPending(q) == nil {
 		t.Fatal("the batch was dropped without a turn")
+	}
+}
+
+func TestDrainDeliversPastAResumedLimitBanner(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	fake := &deliveryRex{
+		foreground: claudeFG, lastExit: "null",
+		screen: "You've hit your weekly limit · resets Dec 16 at 2am\n❯\n",
+		status: []rex.ProgramStatusRecord{{State: "idle"}},
+	}
+	if err := withTabLimitBaseline(cfg.StateDir, mainTabSpec(cfg), func(path string) error {
+		return state.WriteAtomic(path, tabLimitBaseline{BlockID: "blk-main", LaunchedAt: *now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+	if n, err := drainInbox(context.Background(), cfg, fake.client()); err != nil || n != 1 || pendingCount(t, q) != 0 {
+		t.Fatalf("resumed banner blocked delivery: acked=%d err=%v", n, err)
+	}
+	if _, err := q.Append(inbox.Event{Kind: "user_reply", ChatID: "fb_1", Summary: "second message"}); err != nil {
+		t.Fatal(err)
+	}
+	fake.status = []rex.ProgramStatusRecord{{State: "idle"}}
+	fake.screen = "You've hit your weekly limit · resets Dec 17 at 2am\n❯\n"
+	if n, err := drainInbox(context.Background(), cfg, fake.client()); !errors.Is(err, errAgentNotLive) || n != 0 || pendingCount(t, q) != 1 {
+		t.Fatalf("fresh banner failed to hold delivery: acked=%d err=%v", n, err)
 	}
 }

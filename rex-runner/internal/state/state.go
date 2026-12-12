@@ -19,6 +19,7 @@ const (
 	StatusActive  RunStatus = "active"
 	StatusBlocked RunStatus = "blocked"
 	StatusDone    RunStatus = "done"
+	StatusStopped RunStatus = "stopped"
 	StatusFailed  RunStatus = "failed"
 	StatusKept    RunStatus = "kept"
 	StatusReaped  RunStatus = "reaped"
@@ -68,7 +69,7 @@ type RunManifest struct {
 
 // IsTerminal reports whether the run no longer needs resuming on reboot.
 func (m RunManifest) IsTerminal() bool {
-	return m.Status == StatusDone || m.Status == StatusReaped || m.Status == StatusFailed
+	return m.Status == StatusDone || m.Status == StatusStopped || m.Status == StatusReaped || m.Status == StatusFailed
 }
 
 // ManifestPath returns `<dir>/run.json`.
