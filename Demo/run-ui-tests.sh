@@ -199,14 +199,29 @@ report_permanent_failures() {
 
 rm -rf -- "$primary_result" "$retry_result"
 
+project_args=(-project Demo/FeedbackDemo.xcodeproj -scheme "$scheme" -testPlan "$plan"
+  -derivedDataPath "$derived_data" -clonedSourcePackagesDirPath "$packages_dir")
+primary_action="test"
+test_args=("${project_args[@]}")
+if [[ "$platform" == ios || "$platform" == ipad ]]; then
+  # Build first so we can warm LLDB after compilation and reuse the exact plan on retry.
+  products="$derived_data/Build/Products"
+  rm -f "$products/${scheme}_${plan}_"*.xctestrun
+  xcodebuild build-for-testing "${project_args[@]}" -destination "$destination" -jobs "$jobs"
+  manifests=("$products/${scheme}_${plan}_"*.xctestrun)
+  if [[ ${#manifests[@]} != 1 || ! -f "${manifests[0]}" ]]; then
+    echo "Expected one freshly built .xctestrun for $plan in $products" >&2
+    exit 1
+  fi
+  # Xcode loads LLDB for its debugger version lookup before acknowledging the first
+  # launch. Bring the framework into the file cache outside XCTest’s 60-second wait.
+  time xcrun lldb --version
+  primary_action=test-without-building
+  test_args=(-xctestrun "${manifests[0]}")
+fi
+
 set +e
-xcodebuild test \
-  -project Demo/FeedbackDemo.xcodeproj \
-  -scheme "$scheme" \
-  -testPlan "$plan" \
-  -destination "$destination" \
-  -derivedDataPath "$derived_data" \
-  -clonedSourcePackagesDirPath "$packages_dir" \
+xcodebuild "$primary_action" "${test_args[@]}" -destination "$destination" \
   -resultBundlePath "$primary_result" \
   -parallel-testing-enabled NO \
   -retry-tests-on-failure \
@@ -256,13 +271,7 @@ else
   echo "Retrying ${candidate_count} failed UI test(s) once (max 2 attempts per test)..."
 fi
 set +e
-xcodebuild test-without-building \
-  -project Demo/FeedbackDemo.xcodeproj \
-  -scheme "$scheme" \
-  -testPlan "$plan" \
-  -destination "$destination" \
-  -derivedDataPath "$derived_data" \
-  -clonedSourcePackagesDirPath "$packages_dir" \
+xcodebuild test-without-building "${test_args[@]}" -destination "$destination" \
   -resultBundlePath "$retry_result" \
   -parallel-testing-enabled NO \
   ${only_testing_args[@]+"${only_testing_args[@]}"} \
