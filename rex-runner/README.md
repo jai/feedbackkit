@@ -23,16 +23,25 @@ Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-r
 ## Safe cleanup
 
 Every 10 minutes, `serve` checks up to eight eligible runs by default, resuming after the last one checked.
-It considers `done`, `failed` and `stopped` runs idle for 24 hours and leftovers from earlier reaps.
-It preserves `run.json` and proof media. Uncommitted, stashed or unpushed work prevents cleanup.
+It considers reported terminal runs idle for 24 hours and leftovers from earlier reaps. An active progress update,
+an incomplete handback or a failed launch without a report cannot qualify by age.
+A shipped evaluation for that exact finished run can release its checkout on the next sweep.
+The evaluation must be at least as recent as the last builder report. The runner keeps `run.json` and proof media.
+A blocked or abandoned evaluation protects the checkout from routine sweeps.
+Uncommitted, stashed or unpushed work, shared worktrees and unverifiable Git origins prevent cleanup.
 
-Use `feedbackkit-runner reap --dry-run` to preview the paths and bytes. Both modes skip folders held by
-processes or where the process check failed. Two independent options are available for manual sweeps.
+The Worker protects deleted chats throughout Undo. After the 30-day purge, each tick can also process one
+owned cleanup request, including suffixed follow-ups. The controller acknowledges it only after all matching
+builders confirm removal. Pending dispatches, missing manifests and failed checks leave the request outstanding.
+Remote builders recheck through the controller before removal. Preview with `reap --dry-run` after deploying
+the Worker and updating both runner binaries. The preview lists every pending page and shows the relative paths and estimated bytes for each
+`would-remove` decision. Review protected and skipped runs too. A preview never removes files, changes a manifest
+or acknowledges requests. A scheduled sweep still processes at most one owned purge request per tick.
 
-- `--include-active` also considers active runs past the TTL. A stuck marker alone never qualifies a run.
-- `--stop-held` permits closing the window and stopping processes in an eligible folder, including leftovers.
-
-Preview with the same options you plan to use. Neither option reclaims blocked, kept or relinquished runs.
+The checkout host checks the working directory, live PIDs, agent session and Rex block before cleanup.
+A live process, a moved block or an inconclusive lookup keeps the checkout. Older Orca sessions are checked
+by agent session and path. Manual `--include-active` and `--stop-held` flags cannot override these protections.
+The runner leaves blocked, kept and relinquished runs with their owners.
 Upgrade both controller and worker for remote cleanup. Mixed versions refuse remote reaps.
 
 ## Remote builders

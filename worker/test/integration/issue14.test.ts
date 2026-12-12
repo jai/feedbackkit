@@ -343,3 +343,87 @@ test("issue14 purge preserves a video still referenced by another chat", async (
     assert.equal(FEEDBACK.objects.has("shared"), chat === a);
   }
 });
+
+test("issue14 cleanup migration starts empty and leaves existing chats alone", () => {
+  const migration = "0014_runner_cleanup.sql";
+  const { sqlite } = memoryD1(migration);
+  sqlite.exec(
+    "INSERT INTO chats (id,app,login,kind,title,created_at) VALUES ('existing','demo','sender','agent','A',1)",
+  );
+  sqlite.exec(readFileSync(new URL("../../migrations/" + migration, import.meta.url), "utf8"));
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM runner_cleanup").get()?.n, 0);
+  assert.equal(sqlite.prepare("SELECT id FROM active_chats").get()?.id, "existing");
+});
+
+test("issue14 runner holds through undo and requests cleanup only after purge, with an exact retryable ack", async () => {
+  const { DB, FEEDBACK, app, call, create } = setup();
+  const { id } = await create();
+  const payload = { app: "demo", chat: id };
+  const request = (body: unknown) => call("/runner/cleanup", "runner", "POST", body);
+  const state = async () => (await request(payload)).json();
+  const pending = async () => (await request({ pending: true })).json();
+  assert.equal((await call("/runner/cleanup", "caller", "POST", payload)).status, 401);
+  assert.deepEqual(await state(), { state: "active" });
+  await app("sender", "/" + id, "DELETE");
+  assert.deepEqual(await state(), { state: "hold" });
+  await app("sender", "/" + id + "/restore", "POST");
+  assert.deepEqual(await state(), { state: "active" });
+  await app("sender", "/" + id, "DELETE");
+  const deleted = Number(DB.sqlite.prepare("SELECT deleted_at FROM chats WHERE id=?").get(id)?.deleted_at);
+  assert.equal(await purgeDeletedChats(DB, FEEDBACK, deleted + 30 * day), 0);
+  assert.deepEqual(await pending(), { requests: [] });
+  assert.equal(await purgeDeletedChats(DB, FEEDBACK, deleted + 30 * day + 1), 1);
+  const work = { ...payload, deleted };
+  assert.deepEqual(await pending(), { requests: [work] });
+  assert.deepEqual(await state(), { state: "purged", deleted });
+  assert.equal((await request({ ...payload, ack: deleted - 1 })).status, 409);
+  assert.equal((await request({ ...payload, app: "second", ack: deleted })).status, 409);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await (await request({ ...payload, ack: deleted })).json(), { state: "acknowledged" });
+  }
+  assert.deepEqual(await pending(), { requests: [] });
+  assert.deepEqual(await state(), { state: "acknowledged" });
+});
+
+test("issue14 purge and runner request commit together, and a reused id blocks stale cleanup", async () => {
+  const { DB, FEEDBACK, app, call, create } = setup();
+  const { id } = await create();
+  await app("sender", "/" + id, "DELETE");
+  const now = Date.now() + 31 * day;
+  DB.sqlite.exec("CREATE TRIGGER refuse BEFORE DELETE ON chats BEGIN SELECT RAISE(ABORT,'retry'); END");
+  await assert.rejects(purgeDeletedChats(DB, FEEDBACK, now), /retry/);
+  assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM runner_cleanup").get()?.n, 0);
+  DB.sqlite.exec("DROP TRIGGER refuse");
+  assert.equal(await purgeDeletedChats(DB, FEEDBACK, now), 1);
+  const ack = DB.sqlite.prepare("SELECT deleted_at FROM runner_cleanup").get()?.deleted_at;
+  DB.sqlite
+    .prepare("INSERT INTO chats (id,app,login,kind,title,created_at) VALUES (?,'demo','sender','agent','New',?)")
+    .run(id, now);
+  const request = (body: unknown) => call("/runner/cleanup", "runner", "POST", body);
+  assert.deepEqual(await (await request({ pending: true })).json(), { requests: [] });
+  assert.equal((await request({ app: "demo", chat: id, ack })).status, 409);
+});
+
+test("issue14 only a shipped evaluation for the same run and active chat permits earlier cleanup", async () => {
+  const { DB, app, call, create } = setup();
+  const { id } = await create();
+  const run = id + "_build";
+  const lookup = async (target: string) =>
+    (await call("/runner/cleanup", "runner", "POST", { app: "demo", chat: id, run: target })).json();
+  DB.sqlite
+    .prepare(
+      "INSERT INTO builder_run_evals (run_id,chat_id,app,repo,actual_agent,actual_model,outcome,code_quality,spec_fit,proof_quality,created_at,updated_at) VALUES (?,?,'demo','example/demo','test','test','blocked',4,4,4,1,2)",
+    )
+    .run(run, id);
+  assert.deepEqual(await lookup(run), { state: "hold" });
+  const legacy = id + "-older";
+  DB.sqlite.prepare("UPDATE builder_run_evals SET run_id=?, chat_id=?").run(legacy, legacy);
+  assert.deepEqual(await lookup(legacy), { state: "hold" });
+  DB.sqlite.prepare("UPDATE builder_run_evals SET run_id=?, chat_id=?,outcome='abandoned'").run(run, id);
+  assert.deepEqual(await lookup(run), { state: "hold" });
+  DB.sqlite.exec("UPDATE builder_run_evals SET outcome='shipped'");
+  assert.deepEqual(await lookup(run), { state: "active", shipped: 2 });
+  assert.deepEqual(await lookup(id), { state: "active" });
+  await app("sender", "/" + id, "DELETE");
+  assert.deepEqual(await lookup(run), { state: "hold" });
+});

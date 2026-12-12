@@ -605,3 +605,39 @@ func (c *Client) ListUnreleasedChangelog(ctx context.Context, backfill bool) ([]
 	}
 	return out.Items, nil
 }
+
+// CleanupRequest identifies a deletion, never a local path.
+type CleanupRequest struct {
+	App     string `json:"app"`
+	Chat    string `json:"chat"`
+	Deleted int64  `json:"deleted"`
+}
+
+type CleanupState struct {
+	State   string `json:"state"`
+	Deleted int64  `json:"deleted"`
+	Shipped int64  `json:"shipped"`
+}
+
+func (c *Client) PendingCleanup(ctx context.Context, after string) ([]CleanupRequest, error) {
+	var out struct {
+		Requests []CleanupRequest `json:"requests"`
+	}
+	_, err := c.postJSON(ctx, "cleanup", map[string]any{"pending": true, "after": after}, &out)
+	return out.Requests, err
+}
+
+func (c *Client) Cleanup(ctx context.Context, app, chat, run string) (CleanupState, error) {
+	var out CleanupState
+	_, err := c.postJSON(ctx, "cleanup", map[string]string{"app": app, "chat": chat, "run": run}, &out)
+	return out, err
+}
+
+func (c *Client) AckCleanup(ctx context.Context, req CleanupRequest) error {
+	var out CleanupState
+	_, err := c.postJSON(ctx, "cleanup", map[string]any{"app": req.App, "chat": req.Chat, "ack": req.Deleted}, &out)
+	if err == nil && out.State != "acknowledged" {
+		return fmt.Errorf("cleanup acknowledgement missing")
+	}
+	return err
+}

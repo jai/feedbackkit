@@ -18,7 +18,7 @@ import (
 
 var (
 	feedbackChatIDRe     = regexp.MustCompile(`^fb_[0-9a-f]{16}$`)
-	baseFeedbackChatIDRe = regexp.MustCompile(`^(fb_[0-9a-f]{16})(?:$|_)`)
+	baseFeedbackChatIDRe = regexp.MustCompile(`^(fb_[0-9a-f]{16})(?:$|[_-])`)
 	commitURLSHARe       = regexp.MustCompile(`/commit/([0-9a-f]{7,40})\b`)
 	bareSHARe            = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 )

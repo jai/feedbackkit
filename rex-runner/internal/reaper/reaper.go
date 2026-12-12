@@ -20,6 +20,7 @@ import (
 
 // Decision records what the reaper did (or would do under dry-run) for one run.
 type Decision struct {
+	Complete     bool // only after verifying that no cleanup targets remain
 	ChatID       string
 	Action       string // skipped | kept | reaped | wiped
 	Reason       string
@@ -44,8 +45,18 @@ type ProcessChecker func(ctx context.Context, dir string) ([]int, error)
 // RemoteSweep evaluates one remote run on the machine that owns its files.
 type RemoteSweep func(context.Context, state.RunManifest, Options) (Decision, error)
 
+// BuilderCheck checks session and process identity on the checkout host.
+type BuilderCheck func(context.Context, state.RunManifest) error
+
 // Options controls a reaper sweep.
 type Options struct {
+	CheckBuilder BuilderCheck
+	verified     verifiedOrigins
+	Match        func(state.RunManifest) bool
+	// Check returns a verified shipment time, or an error when a run is protected.
+	Check                   func(context.Context, state.RunManifest) (int64, error)
+	Shipped                 int64
+	PurgeAt                 int64
 	Remote                  RemoteSweep
 	WorkerChat, WorkerBlock string
 	IncludeActive           bool
@@ -76,9 +87,19 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 	if opts.TTL <= 0 {
 		opts.TTL = 24 * time.Hour
 	}
+	if opts.Check != nil {
+		// The managed runner never takes over a live or unreported builder.
+		opts.IncludeActive = false
+		opts.StopHeld = false
+		opts.CloseWindow = nil
+	}
 	checkGit := opts.CheckGit
 	if checkGit == nil {
 		checkGit = DefaultGitCheck
+		if opts.Check != nil {
+			opts.verified = make(verifiedOrigins)
+			checkGit = func(ctx context.Context, dir string) (bool, string) { return opts.verified.inspect(ctx, dir, false) }
+		}
 	}
 	if opts.StopProcesses == nil {
 		opts.StopProcesses = DefaultStopProcesses
@@ -112,6 +133,12 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		return true
 	}
 	for _, m := range runs {
+		if opts.Match != nil && !opts.Match(m) {
+			continue
+		}
+		if opts.Check != nil && (filepath.Join(opts.RunsDir, m.ChatID) != m.Dir || filepath.Base(m.Dir) != m.ChatID) {
+			continue
+		}
 		if m.Status == state.StatusRelinquished {
 			continue
 		}
@@ -124,55 +151,73 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "status is " + string(m.Status)})
 			continue
 		}
-		if m.Host != "" {
-			// The local directory only indexes this run. Never check, kill or remove anything here.
-			if opts.Remote == nil || m.Status == state.StatusReaped || opts.Now.Sub(m.UpdatedAt) < opts.TTL {
+		if opts.Check != nil && (strings.TrimSpace(m.Summary) == "" || m.ReportPending) {
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "no completed builder report"})
+			continue
+		}
+		var leftover cleanupPlan
+		if m.Status == state.StatusReaped && m.Host == "" {
+			var err error
+			leftover, err = planRunCleanup(opts.RunsDir, m.Dir)
+			if err != nil {
+				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder refused: " + err.Error()})
 				continue
 			}
-			if !take(m.Dir) {
-				break
+			if len(leftover.targets) == 0 {
+				if opts.PurgeAt != 0 || opts.WorkerChat != "" {
+					if reason := opts.inUse(ctx, m); reason != "" {
+						decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
+						continue
+					}
+					decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "empty", Complete: true})
+				}
+				continue
 			}
-			d, err := opts.Remote(ctx, m, opts)
+		}
+		if m.Host != "" && (opts.Remote == nil || (m.Status == state.StatusReaped && opts.PurgeAt == 0)) {
+			continue
+		}
+		age := opts.Now.Sub(m.UpdatedAt)
+		young := m.Status != state.StatusReaped && age < opts.TTL
+		if young && (m.Status != state.StatusDone || (opts.Check == nil && opts.Shipped == 0)) {
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: fmt.Sprintf("idle %s < ttl %s", age.Truncate(time.Second), opts.TTL)})
+			continue
+		}
+		if !take(m.Dir) {
+			break
+		}
+		current := opts
+		if opts.Check != nil {
+			shipped, err := opts.Check(ctx, m)
+			if err != nil {
+				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
+				continue
+			}
+			current.Shipped = shipped
+		}
+		if young && (current.Shipped <= 0 || current.Shipped < m.UpdatedAt.UnixMilli()) {
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "awaiting shipment or idle TTL"})
+			continue
+		}
+		if m.Host != "" {
+			// Only the remote worker can inspect the actual checkout.
+			d, err := opts.Remote(ctx, m, current)
 			if err != nil {
 				d = Decision{ChatID: m.ChatID, Action: "skipped", Reason: "remote reap failed: " + err.Error()}
 			}
 			decisions = append(decisions, d)
 			continue
 		}
+		if reason := opts.inUse(ctx, m); reason != "" {
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
+			continue
+		}
 		if m.Status == state.StatusReaped {
-			plan, planErr := planRunCleanup(opts.RunsDir, m.Dir)
-			if planErr != nil {
-				decisions = append(decisions, Decision{
-					ChatID: m.ChatID,
-					Action: "skipped",
-					Reason: "reaped, folder refused: " + planErr.Error(),
-				})
-				continue
-			}
-			if len(plan.targets) == 0 {
-				continue
-			}
-			if !take(m.Dir) {
-				break
-			}
-			if d, ok := wipeReaped(ctx, opts, checkGit, m, plan); ok {
+			if d, ok := wipeReaped(ctx, current, checkGit, m, leftover); ok {
 				decisions = append(decisions, d)
 			}
 			continue
 		}
-		age := opts.Now.Sub(m.UpdatedAt)
-		if age < opts.TTL {
-			decisions = append(decisions, Decision{
-				ChatID: m.ChatID,
-				Action: "skipped",
-				Reason: fmt.Sprintf("idle %s < ttl %s", age.Truncate(time.Second), opts.TTL),
-			})
-			continue
-		}
-		if !take(m.Dir) {
-			break
-		}
-
 		if reason := opts.processSkipReason(ctx, m.Dir); reason != "" {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
 			continue
@@ -200,7 +245,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			}
 		}
 		if !clean {
-			if !opts.DryRun {
+			if !opts.DryRun && opts.Check == nil {
 				m.Status, m.KeptReason = state.StatusKept, reason
 				if err := state.SaveIfUnchanged(before, m); err != nil {
 					decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
@@ -211,7 +256,14 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			continue
 		}
 
+		if reason := current.recheck(ctx, m); reason != "" {
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
+			continue
+		}
 		why := fmt.Sprintf("%s, idle past TTL, git clean/pushed", m.Status)
+		if young {
+			why = "shipped, git clean/pushed"
+		}
 		if opts.DryRun {
 			if len(plan.relPaths) > 0 {
 				why += fmt.Sprintf("; would remove %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes))
@@ -242,14 +294,14 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		if err := opts.releaseFolder(ctx, m.Dir); err != nil {
 			decisions = append(decisions, Decision{
 				ChatID: m.ChatID,
-				Action: "reaped",
+				Action: "skipped",
 				Reason: why + "; folder kept: " + err.Error(),
 			})
 			continue
 		}
-		if err := applyCleanupPlan(opts, plan); err != nil {
+		if err := applyAndVerify(ctx, opts, m, plan); err != nil {
 			why += "; folder not emptied: " + err.Error()
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "reaped", Reason: why})
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: why})
 			continue
 		}
 		if len(plan.relPaths) > 0 {
@@ -260,6 +312,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		decisions = append(decisions, Decision{
 			ChatID:       m.ChatID,
 			Action:       "reaped",
+			Complete:     true,
 			Reason:       why,
 			RemovedPaths: plan.relPaths,
 			BytesFreed:   plan.bytes,
@@ -305,7 +358,7 @@ func wipeReaped(ctx context.Context, opts Options, checkGit GitCheck, m state.Ru
 		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, " + reason}, true
 	}
 	if !clean {
-		if !opts.DryRun && m.KeptReason != reason {
+		if !opts.DryRun && opts.Check == nil && m.KeptReason != reason {
 			m.KeptReason = reason
 			_ = state.WriteAtomic(state.ManifestPath(m.Dir), m)
 		}
@@ -320,10 +373,13 @@ func wipeReaped(ctx context.Context, opts Options, checkGit GitCheck, m state.Ru
 			BytesFreed:   plan.bytes,
 		}, true
 	}
+	if reason := opts.recheck(ctx, m); reason != "" {
+		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason}, true
+	}
 	if err := opts.releaseFolder(ctx, m.Dir); err != nil {
 		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder kept: " + err.Error()}, true
 	}
-	if err := applyCleanupPlan(opts, plan); err != nil {
+	if err := applyAndVerify(ctx, opts, m, plan); err != nil {
 		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder not emptied: " + err.Error()}, true
 	}
 	if m.KeptReason != "" {
@@ -333,6 +389,7 @@ func wipeReaped(ctx context.Context, opts Options, checkGit GitCheck, m state.Ru
 	return Decision{
 		ChatID:       m.ChatID,
 		Action:       "wiped",
+		Complete:     true,
 		Reason:       fmt.Sprintf("reaped earlier, git clean/pushed; removed %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes)),
 		RemovedPaths: plan.relPaths,
 		BytesFreed:   plan.bytes,
@@ -818,6 +875,7 @@ func unpushedCommits(ctx context.Context, repo string, refs []string) (int, erro
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -825,4 +883,54 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("%w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
+}
+
+func (opts Options) inUse(ctx context.Context, m state.RunManifest) string {
+	if opts.CheckBuilder != nil {
+		if err := opts.CheckBuilder(ctx, m); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+func (opts Options) recheck(ctx context.Context, m state.RunManifest) string {
+	if opts.Check != nil {
+		shipped, err := opts.Check(ctx, m)
+		if err != nil || shipped != opts.Shipped {
+			return "cleanup permission changed during inspection"
+		}
+	}
+	if reason := opts.inUse(ctx, m); reason != "" {
+		return reason
+	}
+	if latest, err := state.Load(m.Dir); err != nil || latest != m {
+		return "run changed during inspection"
+	}
+	return ""
+}
+
+func applyAndVerify(ctx context.Context, opts Options, m state.RunManifest, plan cleanupPlan) error {
+	if opts.verified != nil {
+		if ok, reason := opts.verified.inspect(ctx, plan.resolvedRunDir, true); !ok {
+			return errors.New(reason)
+		}
+		if reason := opts.processSkipReason(ctx, plan.resolvedRunDir); reason != "" {
+			return errors.New(reason)
+		}
+	}
+	if reason := opts.inUse(ctx, m); reason != "" {
+		return errors.New(reason)
+	}
+	if err := applyCleanupPlan(opts, plan); err != nil {
+		return err
+	}
+	left, err := planRunCleanup(opts.RunsDir, plan.resolvedRunDir)
+	if err != nil {
+		return err
+	}
+	if len(left.targets) > 0 {
+		return errors.New("cleanup incomplete")
+	}
+	return nil
 }

@@ -16,6 +16,7 @@ import {
   runnerUnreleasedChangelog,
   runnerUpsertChangelogEntry,
 } from "./changelog.ts";
+import { runnerCleanup } from "./runner-cleanup.ts";
 import { changeDeletion, deletedThreads, deleteTestChat, purgeDeletedChats } from "./deletion.ts";
 import { getEvalsResponse, postEvalResponse } from "./eval-store.ts";
 import { metricsHtmlResponse, metricsJsonResponse } from "./metrics.ts";
@@ -212,7 +213,7 @@ const APNS_TOKEN = /^[0-9a-f]{64,200}$/;
 const BOARD_CHAT_PATH = /^\/board\/chats\/([^/]+)\.json$/;
 const CHANGELOG_CHAT_MEDIA_PATH = /^\/changelog\/media\/chat\/([^/]+)\/([^/]+)\/(\d{1,2})$/;
 const CHANGELOG_AFTER_MEDIA_PATH = /^\/changelog\/media\/after\/([^/]+)$/;
-const RUNNER_PATH = /^\/runner\/(poll|claim|result|agent|wait|media)$/;
+const RUNNER_PATH = /^\/runner\/(poll|claim|result|agent|wait|media|cleanup)$/;
 
 function hasBearer(request: Request, token: string | undefined): boolean {
   return !!token && request.headers.get("Authorization") === `Bearer ${token}`;
@@ -478,6 +479,9 @@ async function runnerRoute(
   }
   const body = (await bodyOf(request)) as Record<string, unknown> | null;
   const now = Date.now();
+  if (kind === "cleanup") {
+    return runnerCleanup(env.DB, body, now);
+  }
   if (kind === "poll") {
     const detail = typeof body?.detail === "string" ? body.detail : null;
     const senders = Object.entries(apps).flatMap(([app, config]) =>

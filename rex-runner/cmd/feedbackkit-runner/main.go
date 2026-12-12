@@ -49,6 +49,8 @@ func main() {
 	switch os.Args[1] {
 	case "capture":
 		err = cmdCapture(ctx, cfg, os.Args[2:])
+	case "_check-reap":
+		err = confirmReap(ctx, cfg)
 	case "_builder":
 		err = cmdWorker(ctx, cfg)
 	case "_report":
@@ -1499,6 +1501,7 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 	}
 
 	// Builder reports update their own run.json; orchestrator handbacks (--to main) leave builder manifests intact.
+	var pendingReport *state.RunManifest
 	if err == nil && !isOrchToMain {
 		m.Status = state.RunStatus(*statusStr)
 		m.Summary = *summary
@@ -1522,8 +1525,20 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 				m.Stage = norm
 			}
 		}
+		m.ReportPending = m.IsTerminal()
 		if saveErr := state.Save(m); saveErr != nil {
 			return saveErr
+		}
+		if m.ReportPending {
+			saved, loadErr := state.Load(m.Dir)
+			if loadErr != nil {
+				return loadErr
+			}
+			m.UpdatedAt = saved.UpdatedAt
+			if m != saved {
+				return errors.New("run changed before sending report")
+			}
+			pendingReport = &saved
 		}
 	}
 
@@ -1616,6 +1631,12 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 	})
 	if err != nil {
 		return err
+	}
+	if pendingReport != nil {
+		m.ReportPending = false
+		if err := state.SaveIfUnchanged(*pendingReport, m); err != nil {
+			return err
+		}
 	}
 	if isOrchToMain {
 		switch state.RunStatus(*statusStr) {
@@ -1791,7 +1812,7 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 		reconcilePending(ctx, cfg)
 	}
 	rc := rex.NewClient(cfg.RexBinary)
-	decisions, err := reaper.Sweep(ctx, reaper.Options{
+	decisions, err := sweepRuns(ctx, cfg, reaper.Options{
 		Remote:        remoteReaper(cfg),
 		RunsDir:       cfg.RunsDir,
 		TTL:           *ttl,
@@ -1800,15 +1821,22 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 		StopHeld:      *stopHeld,
 		MaxRuns:       *limit,
 		CloseWindow:   rc.CloseWindow,
-	})
+	}, new(string))
 	if err != nil {
 		return err
 	}
 	var totalBytes int64
 	reapedRuns := 0
 	for _, d := range decisions {
-		fmt.Printf("%-14s %-8s %s\n", d.ChatID, d.Action, d.Reason)
-		if d.Action == "reaped" || d.Action == "wiped" {
+		action := d.Action
+		if *dryRun && (action == "reaped" || action == "wiped") {
+			action = "would-remove"
+			if len(d.RemovedPaths) == 0 {
+				action = "empty"
+			}
+		}
+		fmt.Printf("%-14s %-8s %s\n", d.ChatID, action, d.Reason)
+		if (d.Action == "reaped" || d.Action == "wiped") && action != "empty" {
 			totalBytes += d.BytesFreed
 			reapedRuns++
 		}
@@ -2201,7 +2229,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	var issueBusy sync.Mutex
 	var syncReleasesBusy sync.Mutex
 	var reapBusy, filingBusy sync.Mutex
-	var reapCursor string
+	var reapCursor, cleanupCursor string
 
 	if liveCfg.WorkerURL != "" && liveCfg.RunnerToken != "" {
 		_ = pushLiveStatus(ctx, liveCfg, rc, "idle", "idle", true)
@@ -2298,14 +2326,14 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			go func(c config.Config) {
 				defer reapBusy.Unlock()
 				reconcilePending(ctx, c)
-				decisions, err := reaper.Sweep(ctx, reaper.Options{
+				decisions, err := sweepRuns(ctx, c, reaper.Options{
 					Remote:      remoteReaper(c),
 					RunsDir:     c.RunsDir,
 					TTL:         *reapTTL,
 					MaxRuns:     *reapMaxPerTick,
 					Cursor:      &reapCursor,
 					CloseWindow: rc.CloseWindow,
-				})
+				}, &cleanupCursor)
 				if err != nil {
 					log.Printf("reap error: %v", err)
 					return

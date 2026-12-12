@@ -219,7 +219,7 @@ type workerRequest struct {
 	Load15     bool
 	// A legacy worker would ignore the new flags and stop held processes.
 	// Use a distinct operation so it refuses the request instead.
-	ReapV2 *reapRequest
+	ReapV3 *reapRequest
 }
 
 func gateDigest(cfg config.Config) (string, error) {
@@ -418,8 +418,8 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 		}
 		return relinquishHere(m, dir)
 	}
-	if req.ReapV2 != nil {
-		return reapHere(ctx, cfg, w, *req.ReapV2)
+	if req.ReapV3 != nil {
+		return reapHere(ctx, cfg, w, *req.ReapV3)
 	}
 	if req.Load15 {
 		load, err := workerLoad15(ctx, w.LoadCommand, localLoad15)
@@ -577,6 +577,9 @@ func forwardReport(ctx context.Context, cfg config.Config, m state.RunManifest, 
 
 type runIdentity struct{ ChatID, Block string }
 type reapRequest struct {
+	ControllerUpdated time.Time
+	App               string
+	Shipped, PurgeAt  int64
 	runIdentity
 	DryRun        bool
 	StopHeld      bool
@@ -585,19 +588,37 @@ type reapRequest struct {
 }
 
 func remoteReapRequest(m state.RunManifest, opts reaper.Options) workerRequest {
-	return workerRequest{ReapV2: &reapRequest{
-		runIdentity:   runIdentity{m.ChatID, m.RexBlockID},
-		TTL:           opts.TTL,
-		DryRun:        opts.DryRun,
-		StopHeld:      opts.StopHeld,
-		IncludeActive: opts.IncludeActive,
+	return workerRequest{ReapV3: &reapRequest{
+		runIdentity:       runIdentity{m.ChatID, m.RexBlockID},
+		App:               m.App,
+		ControllerUpdated: m.UpdatedAt,
+		Shipped:           opts.Shipped,
+		PurgeAt:           opts.PurgeAt,
+		TTL:               opts.TTL,
+		DryRun:            opts.DryRun,
+		StopHeld:          opts.StopHeld,
+		IncludeActive:     opts.IncludeActive,
 	}}
 }
 
 func (r reapRequest) options(cfg config.Config, w *workerConfig) reaper.Options {
 	return reaper.Options{
-		RunsDir:       cfg.RunsDir,
-		WorkerChat:    r.ChatID,
+		RunsDir:      cfg.RunsDir,
+		WorkerChat:   r.ChatID,
+		CheckBuilder: builderGuard(rex.NewClient(cfg.RexBinary).OnServer(w.Rex)),
+		Match: func(m state.RunManifest) bool {
+			return m.App == r.App && (r.PurgeAt == 0 || (!m.CreatedAt.IsZero() && m.CreatedAt.UnixMilli() <= r.PurgeAt))
+		},
+		Shipped: r.Shipped,
+		PurgeAt: r.PurgeAt,
+		Check: func(ctx context.Context, m state.RunManifest) (int64, error) {
+			raw, err := viaSSH(ctx, w.Controller, w.ControllerRunner, "_check-reap", r)
+			var confirmed bool
+			if err != nil || json.Unmarshal(raw, &confirmed) != nil || !confirmed {
+				return 0, errors.New("controller refused cleanup")
+			}
+			return r.Shipped, nil
+		},
 		WorkerBlock:   r.Block,
 		TTL:           r.TTL,
 		DryRun:        r.DryRun,
@@ -623,16 +644,9 @@ func remoteReaper(cfg config.Config) reaper.RemoteSweep {
 		if d.ChatID != m.ChatID {
 			return d, errors.New("worker returned the wrong run")
 		}
-		if !opts.DryRun {
+		if !opts.DryRun && d.Complete && m.Status != state.StatusReaped {
 			before := m
-			switch d.Action {
-			case "kept":
-				m.Status, m.KeptReason = state.StatusKept, d.Reason
-			case "reaped", "wiped":
-				m.Status = state.StatusReaped
-			default:
-				return d, nil
-			}
+			m.Status = state.StatusReaped
 			err = state.SaveIfUnchanged(before, m)
 		}
 		return d, err

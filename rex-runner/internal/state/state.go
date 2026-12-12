@@ -32,6 +32,8 @@ const (
 // RunManifest is persisted as `<run_dir>/run.json` so a reboot or crash can
 // resume the exact builder session in its own folder.
 type RunManifest struct {
+	// Set until the terminal report is durably queued.
+	ReportPending bool `json:"report_pending,omitempty"`
 	// Host and RemoteDir belong to a controller index. Worker marks the actual remote checkout.
 	DispatchID        string `json:"dispatch_id,omitempty"`
 	Host              string `json:"host,omitempty"`

@@ -180,15 +180,15 @@ func TestRemoteReapPreservesExplicitFlags(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var legacy struct{ Reap *reapRequest }
-		if err := json.Unmarshal(raw, &legacy); err != nil || legacy.Reap != nil {
+		var legacy struct{ Reap, ReapV2 *reapRequest }
+		if err := json.Unmarshal(raw, &legacy); err != nil || legacy.Reap != nil || legacy.ReapV2 != nil {
 			t.Fatalf("unsafe request for a legacy worker: %s (%v)", raw, err)
 		}
 		var req workerRequest
-		if err := json.Unmarshal(raw, &req); err != nil || req.ReapV2 == nil {
+		if err := json.Unmarshal(raw, &req); err != nil || req.ReapV3 == nil {
 			t.Fatalf("missing worker request: %s (%v)", raw, err)
 		}
-		got := req.ReapV2.options(config.Config{}, &workerConfig{})
+		got := req.ReapV3.options(config.Config{}, &workerConfig{})
 		if got.WorkerChat != m.ChatID || got.WorkerBlock != m.RexBlockID || got.TTL != opts.TTL ||
 			got.DryRun != opts.DryRun || got.IncludeActive != opts.IncludeActive || got.StopHeld != opts.StopHeld {
 			t.Fatalf("worker options %+v for %+v", got, opts)

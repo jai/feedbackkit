@@ -87,6 +87,12 @@ async function removeRows(db: D1Database, chat: string, deletedAt: number | null
   const target = "(SELECT id FROM chats WHERE id = ? AND deleted_at IS ?)";
   const remove = (sql: string) => db.prepare(sql).bind(chat, deletedAt);
   const results = await db.batch([
+    // Echo deletes have no undo window and never enqueue a checkout removal.
+    remove(
+      "INSERT OR REPLACE INTO runner_cleanup (chat, app, deleted_at)" +
+        " SELECT id, app, deleted_at FROM chats WHERE id = ? AND deleted_at IS ?" +
+        " AND kind = 'agent' AND deleted_at IS NOT NULL AND purge_started_at IS NOT NULL",
+    ),
     remove("DELETE FROM builder_run_evals WHERE chat_id = " + target),
     remove("DELETE FROM uploads WHERE message IN (SELECT id FROM messages WHERE chat = " + target + ")"),
     remove("DELETE FROM images WHERE message IN (SELECT id FROM messages WHERE chat = " + target + ")"),
