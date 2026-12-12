@@ -260,7 +260,7 @@ test("changelog auto-materializes on shipped commits, supports media uploads wit
   assert.equal(rangeRes.status, 206);
   assert.equal(rangeRes.headers.get("Accept-Ranges"), "bytes");
   assert.equal(rangeRes.headers.get("Content-Range"), "bytes 10-29/120");
-  assert.equal(rangeRes.headers.get("Cache-Control"), "private, max-age=3600");
+  assert.equal(rangeRes.headers.get("Cache-Control"), "private, no-store");
   const rangeBytes = new Uint8Array(await rangeRes.arrayBuffer());
   assert.equal(rangeBytes.byteLength, 20);
   assert.equal(rangeBytes[0], 10);

@@ -669,7 +669,7 @@ export async function runnerPutChangelogMedia(request: Request, env: FeatureKitE
     return Response.json({ error: "Changelog media exceeds maximum allowed size." }, { status: 413 });
   }
 
-  const chat = await env.DB.prepare("SELECT id FROM chats WHERE id = ?").bind(chatId).first<{ id: string }>();
+  const chat = await env.DB.prepare("SELECT id FROM active_chats WHERE id = ?").bind(chatId).first<{ id: string }>();
   if (!chat) {
     return Response.json({ error: "No such chat." }, { status: 404 });
   }
@@ -735,7 +735,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     return Response.json({ error: "Invalid or missing chat_id." }, { status: 400 });
   }
 
-  const chat = await env.DB.prepare("SELECT id, app, title, created_at, area, agent FROM chats WHERE id = ?")
+  const chat = await env.DB.prepare("SELECT id, app, title, created_at, area, agent FROM active_chats WHERE id = ?")
     .bind(chatId)
     .first<{
       id: string;
@@ -1079,7 +1079,7 @@ export async function runnerUnreleasedChangelog(
       " ce.builder_agent AS entry_builder_agent, ce.builder_model AS entry_builder_model," +
       " ce.source_repo AS entry_source_repo, ce.downstream_repo AS entry_downstream_repo," +
       " ce.downstream_merged_at AS entry_downstream_merged_at, ce.downstream_released_at AS entry_downstream_released_at" +
-      " FROM chats c LEFT JOIN changelog_entries ce ON ce.chat_id = c.id" +
+      " FROM active_chats c LEFT JOIN changelog_entries ce ON ce.chat_id = c.id" +
       " WHERE c.kind = 'agent' AND c.agent IS NOT NULL" +
       " ORDER BY c.created_at DESC",
   ).all<{
@@ -1198,7 +1198,7 @@ function mediaHeaders(mediaType: string, contentLength: number, range?: { start:
     "Content-Type": mediaType,
     "Content-Length": String(contentLength),
     "Accept-Ranges": "bytes",
-    "Cache-Control": "private, max-age=3600",
+    "Cache-Control": "private, no-store",
   };
   if (range) {
     headers["Content-Range"] = `bytes ${range.start}-${range.end}/${range.total}`;
@@ -1313,14 +1313,14 @@ export async function changelogChatMediaResponse(
   }
   const row = await env.DB.prepare(
     "SELECT i.r2_key, i.media_type, i.size FROM images i JOIN messages m ON m.id = i.message" +
-      " WHERE m.chat = ? AND i.message = ? AND i.idx = ? AND (m.status IS NULL OR m.status != 'removed')",
+      " JOIN active_chats c ON c.id = m.chat WHERE m.chat = ? AND i.message = ? AND i.idx = ? AND (m.status IS NULL OR m.status != 'removed')",
   )
     .bind(chatId, msgId, idx)
     .first<{ r2_key: string; media_type: string; size: number | null }>();
   if (!row) {
     return new Response("not found\n", { status: 404 });
   }
-  if (isVideo(row.media_type)) {
+  if (isVideo(row.media_type) || row.r2_key.startsWith("images/")) {
     return serveR2RawWithRange(request, env.FEEDBACK, row.r2_key, row.media_type, row.size);
   }
   const object = await env.FEEDBACK.get(row.r2_key);
@@ -1347,7 +1347,9 @@ export async function changelogAfterMediaResponse(
   if (!ok) {
     return new Response("unauthorized\n", { status: 401 });
   }
-  const row = await env.DB.prepare("SELECT r2_key, media_type, size FROM changelog_media WHERE id = ?")
+  const row = await env.DB.prepare(
+    "SELECT r2_key, media_type, size FROM changelog_media WHERE id = ? AND chat_id IN (SELECT id FROM active_chats)",
+  )
     .bind(mediaId)
     .first<{ r2_key: string; media_type: string; size: number }>();
   if (!row) {
@@ -1529,7 +1531,7 @@ export async function changelogJsonResponse(
     env.DB.prepare(
       "SELECT ce.*, c.created_at AS chat_created_at, c.area AS chat_area," +
         " CASE WHEN json_valid(c.agent) THEN json_extract(c.agent, '$.shipped') END AS shipped_json" +
-        ` FROM changelog_entries ce JOIN chats c ON c.id = ce.chat_id ${whereSql}` +
+        ` FROM changelog_entries ce JOIN active_chats c ON c.id = ce.chat_id ${whereSql}` +
         ` ORDER BY COALESCE(ce.release_published_at, ${UNRELEASED_SORT_KEY}) DESC, ce.shipped_at DESC, ce.chat_id DESC`,
     )
       .bind(...binds)

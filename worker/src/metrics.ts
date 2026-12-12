@@ -1077,7 +1077,7 @@ export async function loadMetricsSourceItems(
       " ce.source_repo, ce.downstream_repo, ce.downstream_commit_sha, ce.downstream_commit_url," +
       " ce.downstream_merged_at, ce.downstream_release_tag, ce.downstream_release_url, ce.downstream_released_at," +
       " c.created_at AS chat_created_at, c.area AS chat_area, c.agent AS agent" +
-      " FROM changelog_entries ce JOIN chats c ON c.id = ce.chat_id" +
+      " FROM changelog_entries ce JOIN active_chats c ON c.id = ce.chat_id" +
       " ORDER BY COALESCE(ce.released_at, ce.release_published_at, ce.merged_at, ce.shipped_at) DESC",
   ).all<MetricsEntryRow>();
 

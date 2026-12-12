@@ -94,20 +94,10 @@ test("a test app's chat is deleted with its messages, the agent's words and its 
   assert.equal((await call(e, "/v2/feedback", bearer, "DELETE")).status, 404, "no chat named");
 });
 
-test("another app's chat is never deleted, by its sender or through the app Workers' route", async () => {
+test("a test app cannot erase another app’s chat", async () => {
   const e = env();
   const bearer = await issueToken(KEYS.pager, "pager", "octocat", null, Date.now());
   const chat = (await (await call(e, "/v2/feedback", bearer, "POST", { text: "real" })).json()) as { id: string };
-  assert.equal((await call(e, `/v2/feedback/${chat.id}`, bearer, "DELETE")).status, 403);
-  const forwarded = await serveFeatureKit(
-    new Request(`https://kit.example/feedback/${chat.id}`, {
-      method: "DELETE",
-      headers: { Authorization: "Bearer caller", "X-FeedbackKit-App": "pager", "X-FeedbackKit-Login": "octocat" },
-    }),
-    e,
-  );
-  assert.equal(forwarded.status, 403);
-  assert.equal((await call(e, `/v2/feedback/${chat.id}`, bearer)).status, 200, "still there");
   const testers = await tester();
   assert.equal((await call(e, `/v2/feedback/${chat.id}`, testers, "DELETE")).status, 404, "not the tester's chat");
   assert.equal((await call(e, `/v2/feedback/${chat.id}`, bearer)).status, 200, "still there");

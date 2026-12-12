@@ -16,6 +16,7 @@ import {
   runnerUnreleasedChangelog,
   runnerUpsertChangelogEntry,
 } from "./changelog.ts";
+import { changeDeletion, deletedThreads, deleteTestChat, purgeDeletedChats } from "./deletion.ts";
 import { getEvalsResponse, postEvalResponse } from "./eval-store.ts";
 import { metricsHtmlResponse, metricsJsonResponse } from "./metrics.ts";
 import { modelsHtmlResponse } from "./models-dashboard.ts";
@@ -26,7 +27,6 @@ import {
   addFeedback,
   chatOfRef,
   chatSide,
-  deleteChat,
   renameChat,
   messageImage,
   newUpload,
@@ -126,7 +126,7 @@ export interface AppConfig {
   topic: string | null;
   /**
    * A test app (docs/api.md#the-test-app): the runner answers each message itself with an echo, never a coding agent,
-   * an issue or a brief, and its chats may be deleted. Never true for an app people use.
+   * an issue or a brief, and its chats may be erased immediately. Never true for an app people use.
    */
   echo: boolean;
 }
@@ -200,9 +200,9 @@ export async function takeIssue(store: FeedbackStore, now: number): Promise<bool
 
 const IMAGES = "images/";
 const IMAGE_PATH = /^\/images\/([^/]+)$/;
-const FEEDBACK_PATH = /^\/feedback(?:\/([^/]+))?$/;
+const FEEDBACK_PATH = /^\/feedback(?:\/([^/]+)(\/restore)?)?$/;
 /** The app's own routes on FeedbackKit's Worker, with a FeedbackKit token (docs/api.md#direct). */
-const DIRECT_FEEDBACK_PATH = /^\/v2\/feedback(?:\/([^/]+))?$/;
+const DIRECT_FEEDBACK_PATH = /^\/v2\/feedback(?:\/([^/]+)(\/restore)?)?$/;
 /** A screenshot of the sender's own, for the live protocol's `resource_link` (agentchatkit docs/live-protocol.md). */
 const IMAGE_OF_CHAT_PATH = /^\/v2\/feedback\/([^/]+)\/images\/([^/]+)\/(\d{1,2})$/;
 /** A video's room (`POST`), and its bytes (`PUT .../{id}`), before the message that names it (docs/api.md#videos). */
@@ -237,6 +237,7 @@ async function feedbackRoute(
   config: AppConfig,
   login: string,
   name: string | null,
+  restore: boolean,
 ): Promise<Response> {
   if (id !== undefined && !isFeedbackId(id)) {
     return notFound();
@@ -246,15 +247,36 @@ async function feedbackRoute(
     return Response.json({ error: "Feedback is not open to you in this app." }, { status: 403 });
   }
   const store = senderStore(env.DB, env.FEEDBACK, app, login, name);
-  if (request.method === "DELETE") {
-    return config.echo
-      ? deleteRoute(id, store, env)
-      : Response.json({ error: "Only the test app's chats can be deleted." }, { status: 403 });
+  const now = Date.now();
+  if (restore || request.method === "DELETE") {
+    if (!id || (restore && (request.method !== "POST" || config.echo))) {
+      return notFound();
+    }
+    if (config.echo) {
+      return deleteRoute(id, store, env);
+    }
+    const status = await changeDeletion(store, id, role === "owner", restore, now);
+    if (status === 404) {
+      return notFound();
+    }
+    if (status !== 200) {
+      return Response.json(
+        { error: status === 410 ? "The undo period has ended." : "Only the sender or an app owner can do that." },
+        { status },
+      );
+    }
+    await chatChanged(env, id);
+    return Response.json({ ok: true });
+  }
+  if (!id && request.method === "GET" && new URL(request.url).searchParams.get("deleted") === "true") {
+    return Response.json(
+      { threads: await deletedThreads(store, role === "owner", now) },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
   if (request.method === "PATCH") {
     return renameRoute(id, role, store, env, await bodyOf(request));
   }
-  const now = Date.now();
   let refusedVideo = false;
   if (role !== "issue") {
     if (request.method !== "POST") {
@@ -377,9 +399,9 @@ async function renameRoute(
 }
 
 /** A test app's chat, gone with its messages and screenshots (`DELETE /feedback/{id}`, docs/api.md#the-test-app). */
-async function deleteRoute(id: string | undefined, store: FeedbackStore, env: FeatureKitEnv): Promise<Response> {
-  const screenshots = id ? await deleteChat(store, id) : null;
-  if (!id || !screenshots) {
+async function deleteRoute(id: string, store: FeedbackStore, env: FeatureKitEnv): Promise<Response> {
+  const screenshots = await deleteTestChat(store, id);
+  if (!screenshots) {
     return notFound();
   }
   if (screenshots.length) {
@@ -402,15 +424,15 @@ async function once(
 ): Promise<string | null> {
   const ref = clientRefOf(body);
   const seen = ref ? await chatOfRef(store, id ?? null, ref) : null;
-  if (seen) {
-    return seen;
+  if (seen !== null) {
+    return seen.chat;
   }
   try {
     return await send(ref);
   } catch (error) {
     const twin = ref ? await chatOfRef(store, id ?? null, ref) : null;
-    if (twin) {
-      return twin;
+    if (twin !== null) {
+      return twin.chat;
     }
     throw error;
   }
@@ -510,7 +532,7 @@ async function runnerRoute(
     }
     const detail = typeof body?.detail === "string" ? body.detail.slice(0, 300) : null;
     const status = await runnerResult(sender.store, chat, message, delivered, detail);
-    if (status === 200) {
+    if (status === 200 && (await chatSide(sender.store, chat))) {
       await chatChanged(env, chat);
       const state = delivered ? "delivered" : "failed";
       await later(pushTo(env, sender, { alert: null, data: { chat, app: sender.app, kind: "status", status: state } }));
@@ -544,12 +566,23 @@ async function runnerRoute(
 }
 
 async function imageRoute(name: string, env: FeatureKitEnv): Promise<Response> {
-  const object = isImageName(name) ? await env.FEEDBACK.get(`${IMAGES}${name}`) : null;
+  if (!isImageName(name)) {
+    return notFound();
+  }
+  const key = IMAGES + name;
+  // Older public issue links predate storage of their image keys in D1.
+  const hidden = await env.DB.prepare(
+    "SELECT 1 FROM images i JOIN messages m ON m.id = i.message JOIN chats c ON c.id = m.chat" +
+      " WHERE i.r2_key = ? AND c.deleted_at IS NOT NULL",
+  )
+    .bind(key)
+    .first();
+  const object = hidden ? null : await env.FEEDBACK.get(key);
   return object
     ? new Response(object.body, {
         headers: {
           "Content-Type": object.httpMetadata?.contentType ?? "image/jpeg",
-          "Cache-Control": "public, max-age=31536000, immutable",
+          "Cache-Control": "no-store",
         },
       })
     : new Response("not found\n", { status: 404 });
@@ -722,6 +755,7 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
         config,
         login,
         senderName(request.headers.get("X-FeedbackKit-Name")),
+        !!feedback[2],
       ),
     );
   }
@@ -745,7 +779,7 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
       picture[2],
       Number(picture[3]),
     );
-    return found ? attachmentResponse(found, "private, max-age=86400, immutable") : notFound();
+    return found ? attachmentResponse(found, "private, no-store") : notFound();
   }
   if (pathname === "/v2/acp") {
     return env.LIVE_ROOMS && env.ACP_SECRET
@@ -766,7 +800,9 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
     if (devices) {
       return guarded(() => devicesRoute(devices[1], request, env, sender.app, sender.login));
     }
-    return guarded(() => feedbackRoute(direct![1], request, env, sender.app, sender.config, sender.login, sender.name));
+    return guarded(() =>
+      feedbackRoute(direct![1], request, env, sender.app, sender.config, sender.login, sender.name, !!direct![2]),
+    );
   }
   return new Response("not found\n", { status: 404 });
 }
@@ -937,8 +973,13 @@ async function devicesRoute(
 
 export default {
   fetch: (request: Request, env: FeatureKitEnv, ctx: ExecutionContext) => serveFeatureKit(request, env, ctx),
-  /** The cron trigger (deploy/wrangler.template.jsonc): day-old uploads no message took go, off any request's path. */
+  /** The cron trigger (deploy/wrangler.template.jsonc): expire unused uploads and chats past undo. */
   scheduled(controller: ScheduledController, env: FeatureKitEnv, ctx: ExecutionContext): void {
+    ctx.waitUntil(
+      purgeDeletedChats(env.DB, env.FEEDBACK, controller.scheduledTime).then((purged) =>
+        console.log(JSON.stringify({ event: "chats_purged", purged })),
+      ),
+    );
     ctx.waitUntil(
       sweepUploads(env.DB, env.FEEDBACK, controller.scheduledTime).then((swept) =>
         console.log(JSON.stringify({ event: "uploads_swept", swept })),

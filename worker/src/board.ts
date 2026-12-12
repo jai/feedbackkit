@@ -333,11 +333,11 @@ export async function boardJsonResponse(
   const chatsStatement = appFilter
     ? env.DB.prepare(
         "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator, area" +
-          " FROM chats WHERE app = ? ORDER BY created_at DESC LIMIT ?",
+          " FROM active_chats WHERE app = ? ORDER BY created_at DESC LIMIT ?",
       ).bind(appFilter, MAX_BOARD_CHATS)
     : env.DB.prepare(
         "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator, area" +
-          " FROM chats ORDER BY created_at DESC LIMIT ?",
+          " FROM active_chats ORDER BY created_at DESC LIMIT ?",
       ).bind(MAX_BOARD_CHATS);
 
   const [chatRows, msgRows, agentMsgRows, changelogRows, changelogMediaRows] = await Promise.all([
@@ -595,7 +595,7 @@ export async function boardChatJsonResponse(
   }
   const row = await env.DB.prepare(
     "SELECT id, app, login, kind, title, created_at, sender_name, issue_number, issue_url, agent, is_coordinator, area" +
-      " FROM chats WHERE id = ?",
+      " FROM active_chats WHERE id = ?",
   )
     .bind(chatId)
     .first<BoardChatRow>();

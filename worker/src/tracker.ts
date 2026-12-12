@@ -126,7 +126,7 @@ export async function aboutThreadsJsonResponse(
   const [chatRows, msgRows, beatRow, rexObj] = await Promise.all([
     env.DB.prepare(
       "SELECT id, app, login, title, created_at, sender_name, agent, thread_host, thread_id " +
-        "FROM chats WHERE kind = 'agent' ORDER BY created_at DESC LIMIT ?",
+        "FROM active_chats WHERE kind = 'agent' ORDER BY created_at DESC LIMIT ?",
     )
       .bind(MAX_THREADS)
       .all<ChatRow>(),

@@ -57,7 +57,7 @@ function empty(): SenderCounts {
   return { chats: 0, issueChats: 0, messages: 0, statuses: {}, images: 0, refs: 0, withThread: 0 };
 }
 
-async function allKeys(bucket: R2Bucket, prefix: string): Promise<string[]> {
+export async function allKeys(bucket: R2Bucket, prefix: string): Promise<string[]> {
   const keys: string[] = [];
   let cursor: string | undefined;
   do {

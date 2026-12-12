@@ -17,14 +17,14 @@ for every route, and forwards the request here with the app's name and the sende
 - **Builders**: the same chat, but the agent opens a pull request for an owner to merge. It never pushes to main.
 - **Everyone else**: with `issues`, a public issue on the repo ([Issues](#issues)); without it, `403`.
 - **`"echo": true`**: a test app ([api.md](api.md#the-test-app)). The runner answers its owners' messages with an echo,
-  never an agent; it never opens issues, whatever `issues` says; and its chats may be deleted.
+  never an agent; it never opens issues, whatever `issues` says; and deletion is immediate.
 
 Each sender's chats are their own (`apps/<app>/users/<login>/` in R2). Logins compare without case.
 
 ## Routes
 
 App Workers (bearer `CALLER_TOKEN`, headers `X-FeedbackKit-App` and `X-FeedbackKit-Login`): `GET/POST /feedback` and
-`GET/POST /feedback/{id}` (and `DELETE /feedback/{id}` for a test app), with the bodies and answers of [api.md](api.md). A repeat `client_ref`
+`GET/POST /feedback/{id}`, `DELETE /feedback/{id}`, `GET /feedback?deleted=true` and `POST /feedback/{id}/restore`, with the bodies and answers of [api.md](api.md). A repeat `client_ref`
 answers the chat its first send made.
 
 Runner (`POST`, bearer `RUNNER_TOKEN`): [below](#the-runners-messages).
@@ -98,6 +98,11 @@ and each write goes through it:
 
 ## Storage
 
+Migration 0013 adds `deleted_at` (epoch milliseconds), `deleted_by` (login), `purge_started_at` and the `active_chats` view.
+The hourly cron removes up to 50 chats older than the 30-day undo window and logs the count in `chats_purged`.
+The cron marks expired chats before deleting R2 objects, blocking late restores. It removes rows last so retries retain the keys. Issue screenshots uploaded before key
+tracking have no stored chat association and cannot be identified by this sweep.
+
 FeedbackKit's Worker is the one durable store. D1 (`feedbackkit`, binding `DB`, schema in
 [worker/migrations](../worker/migrations)) holds every chat, message, delivery state, agent side and coding thread;
 R2 (`featurekit`, binding `FEEDBACK`) holds the screenshots, each message's under
@@ -115,7 +120,8 @@ A video's bytes are raw under `apps/<app>/users/<login>/feedback/uploads/<upload
 - Before 2026-11-15 the chats lived in R2 as JSON under each sender's prefix. `POST /admin/migrate` (bearer
   `ADMIN_TOKEN`, [migrate.ts](../worker/src/migrate.ts)) copies them into D1 and answers counts per sender, R2 against
   D1. It can run again: a message's status only moves forward and an agent side only replaces an older one. R2 is
-  only read and stays as the backup; `feedback/threads.json` (the Managed Agents sessions before FeedbackKit) is not
+  only read by the importer. The purge removes legacy per-chat messages and agent data to prevent re-import.
+  `feedback/threads.json` (the Managed Agents sessions before FeedbackKit) is not
   moved.
 
 ## An app's backend

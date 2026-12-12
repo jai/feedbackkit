@@ -88,7 +88,7 @@ export function liveAdapter(deps: LiveDeps): LiveAdapter<LiveWho> {
   const chatOf = (who: LiveWho, chat: string) =>
     deps.db
       .prepare(
-        "SELECT seq, state, state_seq, sender_name FROM chats WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
+        "SELECT seq, state, state_seq, sender_name FROM active_chats WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
       )
       .bind(chat, who.app, who.login.toLowerCase())
       .first<ChatRow>();
@@ -258,6 +258,7 @@ export function liveAdapter(deps: LiveDeps): LiveAdapter<LiveWho> {
     async prompt(who, chat, body) {
       const mine = store(who);
       if (body.clientRef) {
+        if (!(await chatOf(who, chat))) return refuse(404, "No such chat.");
         const known = await deps.db
           .prepare("SELECT id FROM messages WHERE chat = ? AND client_ref = ?")
           .bind(chat, body.clientRef)
@@ -288,6 +289,7 @@ export function liveAdapter(deps: LiveDeps): LiveAdapter<LiveWho> {
 
     async edit(who, chat, messageId, body) {
       if (body.prompt === undefined) {
+        if (!(await chatOf(who, chat))) return refuse(404, "No such chat.");
         // Only `force`: FeedbackKit never queues, so a message still pending goes as soon as the runner takes it.
         const pending = await deps.db
           .prepare("SELECT 1 FROM messages WHERE id = ? AND chat = ? AND status = 'pending'")

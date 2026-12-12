@@ -8,6 +8,7 @@
  * and `/about/inspect` behind Cloudflare Access.
  */
 
+import { isFeedbackId } from "./feedback.ts";
 import type { AppConfig, FeatureKitEnv } from "./featurekit.ts";
 
 const REX_STATUS_KEY = "rex/status.json";
@@ -290,6 +291,20 @@ export async function putRexInspect(request: Request, env: FeatureKitEnv, now: n
   return Response.json({ ok: true, panes: panes.length, reported_at_ms: now });
 }
 
+/** Snapshots can outlive deletion and purge. Keep non-chat runs and check actual chat ids against D1. */
+async function visibleRuns(db: D1Database, ids: (string | undefined)[]) {
+  const chats = [...new Set(ids.filter((id): id is string => !!id && isFeedbackId(id)))];
+  if (!chats.length) {
+    return () => true;
+  }
+  const { results } = await db
+    .prepare(`SELECT id FROM active_chats WHERE id IN (${chats.map(() => "?").join(",")})`)
+    .bind(...chats)
+    .all<{ id: string }>();
+  const visible = new Set(results.map((row) => row.id));
+  return (id?: string) => !id || !isFeedbackId(id) || visible.has(id);
+}
+
 /** Serves authenticated live terminal captures & inbox events for `/about` drill-down. */
 export async function aboutInspectResponse(env: FeatureKitEnv): Promise<Response> {
   const obj = await env.FEEDBACK.get(REX_INSPECT_KEY);
@@ -300,7 +315,13 @@ export async function aboutInspectResponse(env: FeatureKitEnv): Promise<Response
     );
   }
   try {
-    const data = await obj.json();
+    const data = await obj.json<StoredRexInspect>();
+    const visible = await visibleRuns(env.DB, [
+      ...data.panes.map((pane) => pane.id),
+      ...data.recent_inbox.map((event) => event.chat_id),
+    ]);
+    data.panes = data.panes.filter((pane) => visible(pane.id));
+    data.recent_inbox = data.recent_inbox.filter((event) => visible(event.chat_id));
     return Response.json(data, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return Response.json({ error: "Corrupt inspect snapshot." }, { status: 500 });
@@ -330,9 +351,11 @@ export async function aboutStatusResponse(
   now: number,
 ): Promise<Response> {
   const [appRows, msgRows, beatRow, rexObj] = await Promise.all([
-    env.DB.prepare("SELECT app, COUNT(*) AS chats FROM chats WHERE kind = 'agent' GROUP BY app").all<AppCountRow>(),
     env.DB.prepare(
-      "SELECT status, COUNT(*) AS cnt FROM messages WHERE status IN ('pending', 'delivering', 'failed') GROUP BY status",
+      "SELECT app, COUNT(*) AS chats FROM active_chats WHERE kind = 'agent' GROUP BY app",
+    ).all<AppCountRow>(),
+    env.DB.prepare(
+      "SELECT status, COUNT(*) AS cnt FROM messages WHERE chat IN (SELECT id FROM active_chats) AND status IN ('pending', 'delivering', 'failed') GROUP BY status",
     ).all<StatusCountRow>(),
     env.DB.prepare("SELECT at, orca, detail FROM runner_beat WHERE id = 1").first<BeatRow>(),
     env.FEEDBACK.get(REX_STATUS_KEY),
@@ -373,7 +396,12 @@ export async function aboutStatusResponse(
       rex = null;
     }
   }
-  const sortedRuns = rex ? sortRuns(rex.runs ?? []) : [];
+  const runs = rex?.runs ?? [];
+  const visible = await visibleRuns(
+    env.DB,
+    runs.map((run) => run.chat_id),
+  );
+  const sortedRuns = sortRuns(runs.filter((run) => visible(run.chat_id)));
   const rexAgeSec = rex ? Math.max(0, Math.floor((now - rex.reported_at_ms) / 1000)) : null;
   const rexFresh = rex !== null && now - rex.reported_at_ms <= REX_FRESH_MS;
   const activeRexRuns = sortedRuns.filter((r) => isRunActive(r.status));

@@ -126,12 +126,12 @@ export function gitHubIssues(repo: string, token: string, fetcher: typeof fetch 
   };
 }
 
-async function pictures(context: IssueFeedback, images: FeedbackImage[]): Promise<string[]> {
+async function pictures(context: IssueFeedback, images: FeedbackImage[]) {
   return Promise.all(
     images.map(async (image, index) => {
       const name = `${crypto.randomUUID().replaceAll("-", "")}.${image.media_type === "image/png" ? "png" : "jpg"}`;
       await context.images.put(name, image);
-      return `![Screenshot ${index + 1}](${context.origin}${context.imagePath}${name})`;
+      return { name, link: `![Screenshot ${index + 1}](${context.origin}${context.imagePath}${name})` };
     }),
   );
 }
@@ -148,7 +148,7 @@ export async function issueThreads(store: FeedbackStore): Promise<FeedbackThread
 async function issueChatOf(store: FeedbackStore, chat: string): Promise<StoredIssueChat | null> {
   const row = await store.db
     .prepare(
-      "SELECT id, title, created_at, issue_number, issue_url FROM chats WHERE id = ? AND app = ? AND login = ? AND kind = 'issue'",
+      "SELECT id, title, created_at, issue_number, issue_url FROM active_chats WHERE id = ? AND app = ? AND login = ? AND kind = 'issue'",
     )
     .bind(chat, store.app, store.login)
     .first<{ id: string; title: string; created_at: number; issue_number: number; issue_url: string }>();
@@ -195,19 +195,25 @@ export async function addIssueFeedback(
   if (chat && !stored) {
     return null;
   }
-  const images = await pictures(context, input.images);
+  const uploaded = await pictures(context, input.images);
+  const images = uploaded.map((image) => image.link);
   const now = context.now();
   const message = { id: newId("m"), text: input.text, images: input.images.length, at: now };
+  const { store } = context;
+  const attachments = uploaded.map(({ name }, index) =>
+    store.db
+      .prepare("INSERT INTO images (message, idx, r2_key, media_type) VALUES (?, ?, ?, ?)")
+      .bind(message.id, index, "images/" + name, input.images[index].media_type),
+  );
   if (stored) {
     const body = [OURS, `**@${context.login}:** ${input.text}`, ...images].join("\n\n");
     await context.issues.comment(stored.issue.number, body);
-    await insertMessage(context.store, stored.id, message, clientRef).run();
+    await store.db.batch([insertMessage(store, stored.id, message, clientRef), ...attachments]);
     return stored.id;
   }
   const id = clientRef ? await chatIdOfRef(context.store, clientRef) : newId("fb");
   const title = titleOf(input.text);
   const issue = await context.issues.open(title, issueBody(input.text, images, context.login, input.build));
-  const { store } = context;
   await store.db.batch([
     store.db
       .prepare(
@@ -216,6 +222,7 @@ export async function addIssueFeedback(
       )
       .bind(id, store.app, store.login, title, now, store.name ?? null, issue.number, issue.url),
     insertMessage(store, id, message, clientRef),
+    ...attachments,
   ]);
   return id;
 }

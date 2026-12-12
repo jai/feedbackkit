@@ -172,7 +172,9 @@ export async function queryBuilderRunEvals(
   nowMs: number,
 ): Promise<EvalQueryResponse> {
   const { results } = await db
-    .prepare("SELECT * FROM builder_run_evals ORDER BY created_at DESC, run_id DESC")
+    .prepare(
+      "SELECT * FROM builder_run_evals WHERE NOT EXISTS (SELECT 1 FROM chats WHERE id = chat_id AND deleted_at IS NOT NULL) ORDER BY created_at DESC, run_id DESC",
+    )
     .all<BuilderRunEvalRow>();
   const all = (results ?? []).map(rowToEval);
   const matched = all.filter((item) => {

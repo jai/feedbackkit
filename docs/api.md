@@ -15,7 +15,14 @@ App routes, on the app's backend with the app's own auth:
 | `GET /feedback/{id}` | | the chat; `404` none |
 | `POST /feedback/{id}` | as above | the chat, with the message added |
 | `PATCH /feedback/{id}` | `{title}`: 1–140 characters | the chat, renamed; the sender's name always wins over an agent's ([worker.md](worker.md#titles)). `400` a bad title, `403` an issue chat, `404` none |
-| `DELETE /feedback/{id}` | | `{ok}`: the chat is gone; only a [test app](#the-test-app)'s chats, `403` for any other app |
+| `DELETE /feedback/{id}` | | `{ok}` hides the chat for 30 days before permanent removal. A [test app](#the-test-app) erases it immediately. |
+| `GET /feedback?deleted=true` | | `{threads: [{id, title, sender, createdAt, deletedAt}]}` lists chats available to restore, most recently deleted first |
+| `POST /feedback/{id}/restore` | | `{ok}` returns the chat to its sender. Expired or missing undo targets return `410`, including after purge. |
+
+The sender can delete and restore their own chats. Owners can do both for any chat in their app.
+The deleted list follows the same scope. Other users get `403` on delete and restore. Repeating a delete keeps
+the original deadline. Ordinary reads of a deleted chat return `404`. Deleting an issue chat leaves the public
+GitHub issue and comments in place.
 
 - A chat: `{id, messages: [{id, role: "you" \| "agent", text, anchor: null, images, status?}], isWorking, activity, problem,
   costCents: null, model: null, effort: null, builderOnline, thread, shipped, ended}`. `shipped`, also on each list row, is
@@ -85,6 +92,8 @@ and bodies are the ones above, under `/v2`:
 | `GET /v2/feedback/{id}` | | as `GET /feedback/{id}` |
 | `POST /v2/feedback/{id}` | as above | as `POST /feedback/{id}` |
 | `DELETE /v2/feedback/{id}` | | as `DELETE /feedback/{id}` |
+| `GET /v2/feedback?deleted=true` | | as `GET /feedback?deleted=true` |
+| `POST /v2/feedback/{id}/restore` | | as `POST /feedback/{id}/restore` |
 | `POST /v2/devices` | `{token, environment: "production" \| "sandbox"}`: the device's APNs token, in hex | `{ok}`; `400` |
 | `DELETE /v2/devices/{token}` | | `{ok}` |
 | `GET /v2/feedback/{id}/images/{message}/{n}` | | the message's `n`th screenshot or video (from 0), its bytes with their `Content-Type`; `404` |
@@ -188,7 +197,7 @@ backend that names that app and login.
   `echo: <the message's text>`. No coding agent starts, no worktree is made, no brief or issue is sent. The runner does
   this while every builder is down too.
 - **Delete.** `DELETE /feedback/{id}` (or `/v2/feedback/{id}`) removes the chat, its messages, the agent's words and its
-  screenshots: `{ok}`, or `404` when the sender has no such chat. For any other app it is `403` and changes nothing.
+  screenshots: `{ok}`, or `404` when the sender has no such chat.
 - A test sends a message, waits for `delivered` and for the agent message `echo: <its text>`, then deletes its chat.
 - The key is a secret of the repos whose tests use it (GitHub Actions secret `FEEDBACKKIT_E2E_APP_KEY`), never in a
   repo. In `APPS` the test app is `"echo": true` ([worker.md](worker.md#who-gets-what)).

@@ -307,7 +307,7 @@ async function chatRow(store: FeedbackStore, chat: string, kind: "agent" | "issu
   return store.db
     .prepare(
       "SELECT id, title, created_at, agent, thread_host, thread_id, sender_name, is_coordinator, area," +
-        " preferred_agent, preferred_model, title_set_by FROM chats" +
+        " preferred_agent, preferred_model, title_set_by FROM active_chats" +
         " WHERE id = ? AND app = ? AND login = ? AND kind = ?",
     )
     .bind(chat, store.app, store.login, kind)
@@ -316,18 +316,23 @@ async function chatRow(store: FeedbackStore, chat: string, kind: "agent" | "issu
 
 /**
  * The chat a send with this `client_ref` went to, if one did: in `chat`, or with no chat named in any of the sender's
- * chats. The message keeps the ref, and `messages_by_client_ref` (UNIQUE on chat and ref) refuses a second one.
+ * chats. A null chat reserves a deleted chat's receipt without exposing the chat or resending.
+ * The message keeps the ref, and `messages_by_client_ref` (UNIQUE on chat and ref) refuses a second one.
  */
-export async function chatOfRef(store: FeedbackStore, chat: string | null, ref: string): Promise<string | null> {
+export async function chatOfRef(
+  store: FeedbackStore,
+  chat: string | null,
+  ref: string,
+): Promise<{ chat: string | null } | null> {
   return store.db
     .prepare(
-      "SELECT m.chat AS chat FROM messages m JOIN chats c ON c.id = m.chat" +
+      "SELECT CASE WHEN c.deleted_at IS NULL THEN m.chat END AS chat FROM messages m JOIN chats c ON c.id = m.chat" +
         " WHERE c.app = ? AND c.login = ? AND m.client_ref = ?" +
         (chat ? " AND m.chat = ?" : "") +
         " LIMIT 1",
     )
     .bind(store.app, store.login, ref, ...(chat ? [chat] : []))
-    .first<string>("chat");
+    .first<{ chat: string | null }>();
 }
 
 /**
@@ -462,7 +467,7 @@ async function threads(
         " AS last_sent_at," +
         " (SELECT count(*) FROM messages WHERE chat = chats.id AND status IN ('pending', 'delivering')) AS waiting," +
         " (SELECT max(at) FROM agent_messages WHERE chat = chats.id) AS last_agent_at" +
-        " FROM chats WHERE app = ? AND login = ? AND kind = ? ORDER BY created_at DESC",
+        " FROM active_chats AS chats WHERE app = ? AND login = ? AND kind = ? ORDER BY created_at DESC",
     )
     .bind(store.app, store.login, kind)
     .all<
@@ -719,7 +724,7 @@ export async function addMessage(
   if (target === null && input.coordinator === true) {
     const existing = await store.db
       .prepare(
-        "SELECT id, agent FROM chats WHERE app = ? AND login = ? AND kind = 'agent' AND is_coordinator = 1" +
+        "SELECT id, agent FROM active_chats WHERE app = ? AND login = ? AND kind = 'agent' AND is_coordinator = 1" +
           " ORDER BY created_at DESC LIMIT 1",
       )
       .bind(store.app, store.login)
@@ -1055,7 +1060,7 @@ export async function pendingWork(store: FeedbackStore, now = Date.now()): Promi
         " c.is_coordinator AS is_coordinator," +
         " coalesce(m.preferred_agent, c.preferred_agent) AS preferred_agent," +
         " coalesce(m.preferred_model, c.preferred_model) AS preferred_model" +
-        " FROM messages m JOIN chats c ON c.id = m.chat" +
+        " FROM messages m JOIN active_chats c ON c.id = m.chat" +
         ` WHERE ${CLAIMABLE} AND c.app = ?2 AND c.login = ?3 AND c.kind = 'agent' ORDER BY m.at, m.id`,
     )
     .bind(now, store.app, store.login)
@@ -1132,7 +1137,7 @@ export async function runnerClaim(store: FeedbackStore, chat: string, id: string
     store.db
       .prepare(
         "UPDATE messages AS m SET status = 'delivering', claimed_at = ?1, seq = (SELECT seq FROM chats WHERE id = ?2)" +
-          ` WHERE m.id = ?3 AND m.chat = ?2 AND ${CLAIMABLE}`,
+          ` WHERE m.id = ?3 AND m.chat = ?2 AND EXISTS (SELECT 1 FROM active_chats WHERE id = ?2) AND ${CLAIMABLE}`,
       )
       .bind(now, chat, id),
   ]);
@@ -1149,7 +1154,10 @@ export async function runnerClaim(store: FeedbackStore, chat: string, id: string
     pictures.map(async ({ r2_key }) => (await (await store.bucket.get(r2_key))?.json<FeedbackImage>()) ?? undefined),
   );
   const info = await chatRow(store, chat);
-  const title = info?.title ?? titleOf(found.text);
+  if (!info) {
+    return { ok: false, status: 404 };
+  }
+  const title = info.title;
   const preferredAgent = found.preferredAgent ?? info?.preferred_agent ?? null;
   const preferredModel = found.preferredModel ?? info?.preferred_model ?? null;
   return {
@@ -1176,7 +1184,15 @@ export async function runnerResult(
   delivered: boolean,
   detail: string | null,
 ): Promise<404 | 409 | 200> {
-  if (!(await findMessage(store, chat, id))) {
+  // A claim made before deletion still needs its receipt or undo can deliver the same work twice.
+  const receipt = await store.db
+    .prepare(
+      "SELECT 1 FROM messages m JOIN chats c ON c.id = m.chat" +
+        " WHERE m.id = ? AND m.chat = ? AND c.app = ? AND c.login = ? AND c.kind = 'agent'",
+    )
+    .bind(id, chat, store.app, store.login)
+    .first();
+  if (!receipt) {
     return 404;
   }
   const [, done] = await store.db.batch([
@@ -1356,39 +1372,6 @@ export async function chatSide(
         agent: row.agent ? (JSON.parse(row.agent) as AgentSide) : null,
       }
     : null;
-}
-
-/**
- * One of the sender's chats removed with all it keeps: its messages and their screenshots' and videos' rows, the
- * agent's words, changelog rows/media, and the send receipts that name it. Answers the R2 keys for the caller to
- * remove; null when the chat is not the sender's.
- */
-export async function deleteChat(store: FeedbackStore, chat: string): Promise<string[] | null> {
-  if (!(await chatRow(store, chat))) {
-    return null;
-  }
-  const [imageRows, changelogMediaRows] = await Promise.all([
-    store.db
-      .prepare("SELECT i.r2_key AS r2_key FROM images i JOIN messages m ON m.id = i.message WHERE m.chat = ?")
-      .bind(chat)
-      .all<{ r2_key: string }>(),
-    store.db.prepare("SELECT r2_key FROM changelog_media WHERE chat_id = ?").bind(chat).all<{ r2_key: string }>(),
-  ]);
-  await store.db.batch([
-    store.db.prepare("DELETE FROM builder_run_evals WHERE chat_id = ?").bind(chat),
-    store.db.prepare("DELETE FROM changelog_media WHERE chat_id = ?").bind(chat),
-    store.db.prepare("DELETE FROM changelog_entries WHERE chat_id = ?").bind(chat),
-    store.db.prepare("DELETE FROM uploads WHERE message IN (SELECT id FROM messages WHERE chat = ?)").bind(chat),
-    store.db.prepare("DELETE FROM images WHERE message IN (SELECT id FROM messages WHERE chat = ?)").bind(chat),
-    store.db.prepare("DELETE FROM messages WHERE chat = ?").bind(chat),
-    store.db.prepare("DELETE FROM agent_messages WHERE chat = ?").bind(chat),
-    store.db.prepare("DELETE FROM refs WHERE app = ? AND login = ? AND chat = ?").bind(store.app, store.login, chat),
-    store.db.prepare("DELETE FROM chats WHERE id = ? AND app = ? AND login = ?").bind(chat, store.app, store.login),
-  ]);
-  return [
-    ...(imageRows.results ?? []).map((row) => row.r2_key),
-    ...(changelogMediaRows.results ?? []).map((row) => row.r2_key),
-  ];
 }
 
 export async function runnerAgent(
