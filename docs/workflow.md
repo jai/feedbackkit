@@ -19,6 +19,12 @@ FeedbackKit follows Jai's personal CI standard ([personal-ci-standard.md](https:
 - Menu core: isolated policy/decoding cases. Bundle compilation belongs to lint/build, not a unit test.
 - Demo UI: full `SDK-iOS` and `SDK-macOS` targets against mock data or the matching local ACP dev host; only Feedback-owned screen flows and adapters remain.
 
+## Test pyramid and RC escapes
+
+`scripts/test_pyramid.py` (the same file in each personal repo) counts each component's tests per layer from `test-layers.json`, which maps every test folder to the runner and layer it runs in. Each component's lint fails when a layer gets more tests than a lower one beyond the gaps recorded in its `baseline`, or when a file declares tests that no suite owns. `python3 -I scripts/test_pyramid.py count --files` lists the counts; `suspects` lists files that may sit in the wrong layer; `baseline` records a gap that shrank.
+
+A test that first fails at a release candidate escaped the push checks. Its fix commit carries the trailer `RC-Escape: <TestClass/testMethod>`, adds a test in a lower layer that fails without the fix: UI tests run only at the release candidate, so the lower-layer test, which runs on every push, is the push-side fix. Lint checks each such commit of the push (`escapes`).
+
 ## Preparation, validation and cleanup
 
 Run `mise trust`, then `make worker-setup sample-setup runner-setup`. Node 26.13.1, Python 3.14 and Python test packages are pinned. `make setup` also installs pre-commit/pre-push hooks. Before commit the native tools fix only staged files, stage their output, then `make lint-kit` validates formatting, static analysis (including [apple-lint](https://github.com/jai/apple-lint)), typechecks, package/menu builds and public API compatibility. Before push `make test-unit-kit` runs isolated units only. `make fix FILES=...` is the same native-fix entry point.
@@ -46,3 +52,4 @@ Each names what it changes in `personal-ci-standard.md`, why, and Jai's approval
 - **`deploy-sample.yml`** provides explicit manual deploy/teardown for the example `sample-worker/` outside the standard table. Approved by Jai, 2026-11-29.
 - **`deploy-kit.yml` triggers on `release: [published]`** rather than `push: tags: ["v*"]` so the GitHub Release exists before publishing the `runner-menu` asset. Approved by Jai, 2026-11-29.
 - **`test-ui-kit.yml` runs on RCs and manual dispatch only**, not on `main` pushes, to keep hosted Mac usage bounded. Approved by Jai, 2026-11-29.
+- **Test pyramid and RC-escape checks in lint.** Each `lint-<component>` also runs `scripts/test_pyramid.py check` (fails on a new or growing layer inversion against `test-layers.json`) and `escapes` (an `RC-Escape:` fix commit must add a lower-layer test). Part 1 has no such check. Why: iOS RC 1.40.4/1.41.0 failed on a Mac UI test the push selection skipped (2705285b). Approved by Jai, 2026-12-12, Agent Pager question q_01M9KWC921AH03A1706N8WCGMG: "Approve all three changes now".

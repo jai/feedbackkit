@@ -1,0 +1,54 @@
+{
+  "_doc": "Which files run in which test layer, per component (scripts/test_pyramid.py). Globs follow the runner that executes them.",
+  "suites": [
+    {
+      "component": "kit",
+      "layer": "unit",
+      "runner": "make test-unit-kit (swift test FeedbackKitTests and RunnerMenuCoreTests, node --test, pytest --disable-socket)",
+      "include": [
+        "Tests/FeedbackKitTests/Unit/**",
+        "runner/MenuBar/Tests/**",
+        "worker/test/unit/*.test.ts",
+        "sample-worker/test/unit/*.test.ts",
+        "runner/tests/unit/**/test_*.py"
+      ]
+    },
+    {
+      "component": "kit",
+      "layer": "integration",
+      "runner": "make test-integration-kit (swift test FeedbackKitIntegrationTests, node --test, pytest)",
+      "include": [
+        "Tests/FeedbackKitTests/Integration/**",
+        "worker/test/integration/*.test.ts",
+        "runner/tests/integration/**/test_*.py"
+      ]
+    },
+    {
+      "component": "kit",
+      "layer": "ui",
+      "runner": "make test-ui-kit (FeedbackKitRenderingTests on the Mac, Demo UI plans)",
+      "include": [
+        "Tests/FeedbackKitRenderingTests/**",
+        "Demo/FeedbackDemoUITests/**",
+        "Demo/FeedbackDemoMacUITests/**",
+        "Demo/SharedUITests/**"
+      ]
+    },
+    {
+      "component": "rex-runner",
+      "layer": "unit",
+      "runner": "make -C rex-runner test (go test; no CI workflow runs it)",
+      "include": ["rex-runner/**/*_test.go"]
+    }
+  ],
+  "other": [
+    {
+      "component": "repo",
+      "layer": "lint-tooling",
+      "include": ["scripts/test_*.py"]
+    }
+  ],
+  "exclude": ["**/node_modules/**", "Tests/FeedbackKitTestSupport/**"],
+  "selection_maps": [],
+  "baseline": {}
+}

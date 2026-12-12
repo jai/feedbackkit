@@ -122,8 +122,18 @@ setup: $(addsuffix -setup,$(PARTS))
 	$(PREK) install --hook-type pre-commit --hook-type pre-push
 lint-workflows:
 	$(ACTIONLINT)
+# Each component's test pyramid (scripts/test_pyramid.py, test-layers.json): fails when a layer gets more tests than a
+# lower one beyond the recorded baseline, and when an `RC-Escape:` fix commit lacks a lower-layer test (or, where the
+# repo has a push selection, a change to it). $(1) is the component.
+test-pyramid = python3 -I scripts/test_pyramid.py check --component $(1) && \
+	python3 -I scripts/test_pyramid.py escapes --component $(1)
+SCRIPT_TESTS = python3 -I -m unittest discover -s scripts -p 'test_test_pyramid.py'
+
 lint-kit: repo-lint kit-lint worker-lint sample-lint runner-lint kit-typecheck menubar-typecheck worker-typecheck sample-typecheck runner-typecheck
 	base=$$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1); test -n "$$base"; swift package -j $(JOBS) diagnose-api-breaking-changes "$$base" --products FeedbackKit
+	$(SCRIPT_TESTS)
+	$(call test-pyramid,kit)
+	$(call test-pyramid,rex-runner)
 lint: lint-kit lint-workflows
 
 test-unit-kit: kit-test menubar-test worker-test sample-test runner-test
