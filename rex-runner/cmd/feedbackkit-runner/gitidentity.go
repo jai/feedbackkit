@@ -59,7 +59,13 @@ func withGitSettings(command []string, includes map[string]string, templateDir s
 	}
 	settings = append([]string{"env", "GIT_CONFIG_COUNT=" + strconv.Itoa(len(settings)/2)}, settings...)
 	if len(command) > 0 && command[0] == "env" {
-		command = command[1:]
+		// BSD env requires its options before variable assignments.
+		i := 1
+		for i+1 < len(command) && command[i] == "-u" {
+			i += 2
+		}
+		args := append(slices.Clone(command[:i]), settings[1:]...)
+		return append(args, command[i:]...)
 	}
 	return append(settings, command...)
 }

@@ -46,12 +46,15 @@ type RunManifest struct {
 	SessionID string `json:"session_id,omitempty"`
 	// ClaudeAccount is the account a Claude builder was started on through claude-switch; empty when it uses the sign-in
 	// of the configured config dir.
-	ClaudeAccount  string    `json:"claude_account,omitempty"`
-	RexSessionID   string    `json:"rex_session_id,omitempty"`
-	RexWindowID    string    `json:"rex_window_id,omitempty"`
-	RexWindowLabel string    `json:"rex_window_label,omitempty"`
-	RexBlockID     string    `json:"rex_block_id,omitempty"`
-	Status         RunStatus `json:"status"`
+	ClaudeAccount      string    `json:"claude_account,omitempty"`
+	CodexAccount       string    `json:"codex_account,omitempty"`
+	CodexAccountReason string    `json:"codex_account_reason,omitempty"`
+	BuilderKind        string    `json:"builder_kind,omitempty"`
+	RexSessionID       string    `json:"rex_session_id,omitempty"`
+	RexWindowID        string    `json:"rex_window_id,omitempty"`
+	RexWindowLabel     string    `json:"rex_window_label,omitempty"`
+	RexBlockID         string    `json:"rex_block_id,omitempty"`
+	Status             RunStatus `json:"status"`
 	// Stage is the builder's current human-readable stage (e.g. "Builder starting", "Running tests").
 	Stage      string `json:"stage,omitempty"`
 	Summary    string `json:"summary,omitempty"`

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
 	"github.com/jai/feedbackkit/rex-runner/internal/media"
 	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
@@ -710,20 +711,7 @@ func builderCommand(agent, model, effort, sessionID, prompt string, launch claud
 		}
 		return args, nil
 	case "codex":
-		// Builders have no Codex approval-wait hook, so bypass approvals on every launch.
-		const bypassApprovals = "--yolo"
-		if resume && sessionID != "" {
-			return append(append([]string{"codex", "resume", bypassApprovals}, effortArgs...), sessionID), nil
-		}
-		args := []string{"codex", bypassApprovals}
-		if model != "" {
-			args = append(args, "--model", model)
-		}
-		args = append(args, effortArgs...)
-		if prompt != "" {
-			args = append(args, prompt)
-		}
-		return args, nil
+		return codexBuilderCommand(model, effortArgs, sessionID, prompt, "", false, resume), nil
 	case "agy":
 		args := []string{"env", "REX_SESSION_NAMING=false", resolveAgyBin(), "--dangerously-skip-permissions"}
 		if model != "" {
@@ -743,6 +731,55 @@ func builderCommand(agent, model, effort, sessionID, prompt string, launch claud
 	default:
 		return nil, fmt.Errorf("unsupported agent %q (expected claude, codex, or agy)", agent)
 	}
+}
+
+func codexBuilderCommand(model string, effortArgs []string, sessionID, prompt, home string, standard, resume bool) []string {
+	var args []string
+	if resume {
+		args = append(args, "resume")
+	}
+	args = append(args, "--yolo")
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	if standard {
+		args = append(args, "-c", `service_tier="default"`)
+	}
+	args = append(args, effortArgs...)
+	switch {
+	case resume && sessionID != "":
+		args = append(args, sessionID)
+	case resume:
+		args = append(args, "--last")
+	case prompt != "":
+		args = append(args, prompt)
+	}
+	if home != "" || standard {
+		return codexArgs(home, args...)
+	}
+	return append([]string{"codex"}, args...)
+}
+
+func resumeBuilderCommand(cfg config.Config, m state.RunManifest) ([]string, error) {
+	if m.Agent != "codex" || (m.CodexAccount == "" && m.BuilderKind != "feature") {
+		return builderCommand(m.Agent, m.Model, m.Effort, m.SessionID, "", builderLaunch(cfg, m.ClaudeAccount), true)
+	}
+	home := ""
+	if m.CodexAccount != "" && m.CodexAccount != codexDefaultAccount {
+		homes, err := config.LoadCodexAccounts(cfg.StateDir)
+		if err != nil {
+			return nil, err
+		}
+		home = homes[m.CodexAccount]
+		if home == "" {
+			return nil, fmt.Errorf("Codex resume needs the configured account %q", m.CodexAccount)
+		}
+	}
+	effortArgs, err := builderEffortArgs(m.Agent, m.Effort)
+	if err != nil {
+		return nil, err
+	}
+	return codexBuilderCommand(m.Model, effortArgs, m.SessionID, "", home, m.BuilderKind == "feature", true), nil
 }
 
 // BuilderEfforts are the reasoning efforts `spawn --effort` takes. Claude Code and Antigravity also know `max`;
@@ -829,7 +866,7 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 		if liveByID[m.RexWindowID] || (m.RexWindowLabel != "" && liveByLabel[m.RexWindowLabel]) {
 			continue
 		}
-		cmdArgs, err := builderCommand(m.Agent, m.Model, m.Effort, m.SessionID, "", builderLaunch(cfg, m.ClaudeAccount), true)
+		cmdArgs, err := resumeBuilderCommand(cfg, m)
 		if err != nil {
 			log.Printf("skip resume %s: %v", m.ChatID, err)
 			continue
@@ -942,6 +979,7 @@ type spawnModelSelection struct {
 	RequestedModel    string
 	ActualAgent       string
 	ActualModel       string
+	ModelFromDefault  bool
 	OverriddenByAgent bool
 	OverrideReason    string
 }
@@ -959,6 +997,7 @@ func resolveSpawnModelSelection(
 
 	actualAgent := strings.ToLower(strings.TrimSpace(defaultAgent))
 	actualModel := strings.TrimSpace(defaultModel)
+	modelFromDefault := true
 	if agentExplicit {
 		actualAgent = strings.ToLower(strings.TrimSpace(flagAgent))
 	} else if reqAgent != "" {
@@ -969,8 +1008,10 @@ func resolveSpawnModelSelection(
 	switch {
 	case modelExplicit:
 		actualModel = strings.TrimSpace(flagModel)
+		modelFromDefault = false
 	case reqModel != "" && (reqAgent == "" || actualAgent == reqAgent):
 		actualModel = reqModel
+		modelFromDefault = false
 	case actualAgent != strings.ToLower(strings.TrimSpace(defaultAgent)):
 		actualModel = config.DefaultBuilderModelFor(actualAgent)
 	}
@@ -986,6 +1027,7 @@ func resolveSpawnModelSelection(
 		RequestedModel:    reqModel,
 		ActualAgent:       actualAgent,
 		ActualModel:       actualModel,
+		ModelFromDefault:  modelFromDefault,
 		OverriddenByAgent: overridden,
 		OverrideReason:    reason,
 	}
@@ -997,6 +1039,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	app := fs.String("app", "", "app slug (e.g. notes, tasks)")
 	repo := fs.String("repo", "", "target repository (owner/name)")
 	branch := fs.String("branch", "", "git branch name (defaults to chat ID)")
+	kind := fs.String("kind", "", "builder task kind: feature | fix | read-only (defaults from chat triage)")
 	defaultAgent := config.LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
 	if defaultAgent == "" {
 		defaultAgent = config.DefaultBuilderAgent
@@ -1025,20 +1068,36 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 
 	reqAgent := strings.TrimSpace(*requestedAgent)
 	reqModel := strings.TrimSpace(*requestedModel)
-	if reqAgent == "" || reqModel == "" {
-		lookupID := baseFeedbackChatID(*chatID)
-		if lookupID == "" {
-			lookupID = *chatID
+	lookupID := baseFeedbackChatID(*chatID)
+	if lookupID == "" {
+		lookupID = *chatID
+	}
+	if rec, err := state.LoadChat(cfg.StateDir, lookupID); err == nil {
+		if reqAgent == "" {
+			reqAgent = rec.PreferredAgent
 		}
-		if rec, err := state.LoadChat(cfg.StateDir, lookupID); err == nil {
-			if reqAgent == "" {
-				reqAgent = rec.PreferredAgent
-			}
-			if reqModel == "" {
-				reqModel = rec.PreferredModel
+		if reqModel == "" {
+			reqModel = rec.PreferredModel
+		}
+		if *kind == "" && rec.Triage != nil {
+			switch rec.Triage.Kind {
+			case issues.KindBug:
+				*kind = "fix"
+			case issues.KindRequest:
+				*kind = "feature"
 			}
 		}
 	}
+	switch *kind {
+	case "feature":
+		defaultAgent, defaultModel = "codex", codexFeatureModel
+	case "fix", "read-only":
+		defaultAgent, defaultModel = "codex", codexDefaultModel
+	case "":
+	default:
+		return fmt.Errorf("unsupported builder kind %q (expected feature, fix, or read-only)", *kind)
+	}
+
 	sel := resolveSpawnModelSelection(
 		defaultAgent, defaultModel,
 		*agent, *model,
@@ -1061,15 +1120,40 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		launch = newBuilderLaunch(ctx, cfg, sel.ActualModel)
 	}
 	requestedEffort := strings.ToLower(strings.TrimSpace(*effort))
-	cmdArgs, err := builderCommand(sel.ActualAgent, sel.ActualModel, requestedEffort, sessionID, *prompt, launch, false)
-	if err != nil {
-		return err
+	actualEffort := requestedEffort
+	var codexSelection codexLaunch
+	var cmdArgs []string
+	if sel.ActualAgent == "codex" {
+		feature := *kind == "feature"
+		if sel.ActualModel == "" {
+			sel.ActualModel = codexDefaultModel
+		}
+		if feature && !setFlags["effort"] {
+			actualEffort = "high"
+		}
+		effortArgs, err := builderEffortArgs(sel.ActualAgent, actualEffort)
+		if err != nil {
+			return err
+		}
+		codexSelection = selectCodexLaunch(ctx, cfg, sel.ActualModel, sel.ModelFromDefault, *dryRun)
+		sel.ActualModel = codexSelection.Model
+		cmdArgs = codexBuilderCommand(sel.ActualModel, effortArgs, "", *prompt, codexSelection.Home, feature, false)
+	} else {
+		var err error
+		cmdArgs, err = builderCommand(sel.ActualAgent, sel.ActualModel, actualEffort, sessionID, *prompt, launch, false)
+		if err != nil {
+			return err
+		}
 	}
+
 	cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), config.LoadRuntimeGitTemplateDir(cfg.StateDir))
 	if *dryRun {
-		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s effort=%s overridden=%v cmd=%q\n",
-			*chatID, runDir, sel.ActualAgent, sel.ActualModel, requestedEffort, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
+		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s effort=%s account=%s account_reason=%q overridden=%v cmd=%q\n",
+			*chatID, runDir, sel.ActualAgent, sel.ActualModel, actualEffort, codexSelection.Account, codexSelection.Reason, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
 		return nil
+	}
+	if codexSelection.Reason != "" {
+		fmt.Printf("Codex account=%s model=%s reason=%q\n", codexSelection.Account, codexSelection.Model, codexSelection.Reason)
 	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return err
@@ -1115,15 +1199,18 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		OverriddenByAgent: sel.OverriddenByAgent,
 		OverrideReason:    sel.OverrideReason,
 		// Every builder agent takes an effort (builderEffortFlags), so the one asked for is the one it runs at.
-		RequestedEffort: requestedEffort,
-		Effort:          requestedEffort,
-		SessionID:       sessionID,
-		ClaudeAccount:   launch.Account,
-		RexSessionID:    coord.SessionID,
-		RexWindowLabel:  *chatID,
-		Status:          state.StatusActive,
-		Stage:           initialStage,
-		CreatedAt:       time.Now().UTC(),
+		RequestedEffort:    requestedEffort,
+		Effort:             actualEffort,
+		CodexAccount:       codexSelection.Account,
+		CodexAccountReason: codexSelection.Reason,
+		BuilderKind:        *kind,
+		SessionID:          sessionID,
+		ClaudeAccount:      launch.Account,
+		RexSessionID:       coord.SessionID,
+		RexWindowLabel:     *chatID,
+		Status:             state.StatusActive,
+		Stage:              initialStage,
+		CreatedAt:          time.Now().UTC(),
 	}
 	// The pre-push hook identifies new runs through run.json, so write it before the builder starts.
 	createdManifest := false

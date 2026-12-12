@@ -3,9 +3,11 @@ package config
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -590,4 +592,40 @@ func LoadIssueSettings(stateDir string) IssueSettings {
 		s.ConfigDir = LoadRuntimeBuilderConfigDir(stateDir, strings.TrimSpace(os.Getenv("FEEDBACK_BUILDER_CONFIG_DIR")))
 	}
 	return s
+}
+
+var codexAccountID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
+
+// LoadCodexAccounts loads the explicit allowlist of local, already authenticated Codex homes.
+func LoadCodexAccounts(stateDir string) (map[string]string, error) {
+	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var file struct {
+		Accounts map[string]string `json:"codex_accounts"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return nil, fmt.Errorf("read Codex accounts: %w", err)
+	}
+	seen := make(map[string]bool, len(file.Accounts))
+	for id, home := range file.Accounts {
+		if id == "default" || !codexAccountID.MatchString(id) || !filepath.IsAbs(home) {
+			return nil, fmt.Errorf("invalid codex_accounts entry %q: use a short alias other than default, and an absolute Codex home", id)
+		}
+		resolved, err := filepath.EvalSymlinks(home)
+		if os.IsNotExist(err) {
+			resolved = filepath.Clean(home)
+		} else if err != nil {
+			return nil, fmt.Errorf("resolve Codex home for %q: %w", id, err)
+		}
+		if seen[resolved] {
+			return nil, fmt.Errorf("codex_accounts contains aliases for the same home")
+		}
+		seen[resolved] = true
+	}
+	return file.Accounts, nil
 }

@@ -29,6 +29,7 @@ All runtime keys hot-reload in `serve` without a restart (environment variables 
 - `orchestrator_enabled` (`bool`, default `false`): toggle 3-layer event routing
 - `orchestrator_window` (default `"orchestrator"`), `orchestrator_dir` (default `~/Developer/feedback-orchestrator`), `orchestrator_agent` (default `"agy"`), `orchestrator_model` (default `"gemini-4-neon-high"`), `orchestrator_launcher`, `orchestrator_effort`: Tab 2 orchestrator settings
 - `builder_agent`, `builder_model`, `builder_config_dir`: default builder settings. `builder_model` applies to `builder_agent` only; a builder spawned on another agent without `--model` runs that agent's own default model. Spawning a Claude builder marks the runs folder as trusted for its account, so it does not stop at the folder trust prompt
+- `codex_accounts`: map short aliases to the absolute paths of existing, authenticated `CODEX_HOME` directories on this host. The runner checks subscription quota before starting a builder, skips unavailable profiles, and picks the one with the fewest runner allocations tracked in its state, using available quota to break ties. With no usable configured account, the runner uses the default Codex invocation and records `codex_account: default` plus `codex_account_reason`. For Astra, it uses Sol if the default profile’s cached model catalog lacks Astra. `run.json` records the alias so a resume stays on the same profile.
 - Claude account of a new session: when `claude-switch pick` names an account and has a usage reading for it, the builder or tab starts on that account through `claude-switch`. A builder keeps the settings and sessions of `builder_config_dir` (needs a `claude-switch` with `--config-dir`). Otherwise the account is the one of `builder_config_dir`, `coord_launcher` or `orchestrator_launcher`. A session keeps its account when it is resumed, unless that account is out
 - `git_includes`: `{"<GitHub owner>": "/full/path/to/a/gitconfig"}`. Builders get that git config file in every clone of the owner's repos, whatever the form of the remote. Use it for a commit address that differs from the machine's; the address stays in that file
 - `git_template_dir`: `"/full/path/to/a/folder"`. git copies this folder into the `.git` of every clone a builder makes (`init.templateDir`), so `hooks/pre-commit` and `hooks/pre-push` in it run in clones where nobody installed hooks. It replaces git's own template and changes new clones only. Not set: git's own template
@@ -137,7 +138,7 @@ feedbackkit-runner status --json
 feedbackkit-runner boot
 feedbackkit-runner delegate --chat fb-1a2b3c4d --brief "Fix font size and verify CI"
 feedbackkit-runner spawn --chat fb-1a2b3c4d --app demo --repo owner/repo --agent agy --prompt "Fix font size"
-feedbackkit-runner spawn --chat fb-1a2b3c4d --app demo --repo owner/repo --agent codex --effort high --prompt "Fix font size"
+feedbackkit-runner spawn --chat fb-1a2b3c4d --app demo --repo owner/repo --kind feature --prompt "Add font-size controls"
 feedbackkit-runner report --chat fb-1a2b3c4d --status done --summary "Merged fix and verified CI"
 feedbackkit-runner report --to main --chat fb-1a2b3c4d --status done --summary "Verified CI green; ready to reply"
 feedbackkit-runner reply --chat fb-1a2b3c4d --text "Which screen do you mean?" --ask
@@ -147,8 +148,11 @@ feedbackkit-runner serve --claim-apps ""
 feedbackkit-runner version   # git commit, build time and dirty flag, also in `status`; "unknown" unless built with make
 ```
 
-`spawn --effort low|medium|high|xhigh` sets the builder's reasoning effort; without it the agent uses its own
-default. Claude Code and Antigravity take `--effort <level>`; Codex has no effort flag, so it gets
+Use `spawn --kind feature|fix|read-only` for task-specific defaults. Feedback triage supplies feature or fix when the
+caller leaves the kind out. Features default to Codex GPT-6.3 Astra, high reasoning, and the standard service tier.
+Fix and read-only tasks default to Codex GPT-6.2 Sol. Explicit agent, model, and effort overrides still apply.
+
+`spawn --effort low|medium|high|xhigh` sets the builder's reasoning effort. Outside Codex feature runs, omitting it leaves the agent’s default. Claude Code and Antigravity take `--effort <level>`; Codex has no effort flag, so it gets
 `-c model_reasoning_effort=<level>`, on `codex resume` too. `run.json` keeps `requested_effort` and `effort` (what the
 command line carries, also when the builder is resumed), and `eval-record` fills `requested_effort` / `actual_effort`
 from it.
