@@ -23,6 +23,9 @@ const builderRules = "\n\nStanding rules from feedbackkit-runner:\n" +
 	"into the repo's default branch, create a commit on it through the GitHub API, create or push a tag, or merge a PR. " +
 	"A brief that says 'then push' means after GO. Validation-branch pushes are fine. Never bypass this gate with --no-verify. " +
 	"The Orchestrator, not the builder, creates PUSH-OK in the run folder when giving GO.\n" +
+	"- An approval you act on is cited with an id that resolves: the Agent Pager question id (q_...) or the full thread id plus message id. " +
+	"Before acting, read it yourself (agent-pager get_question, or the thread). Put the same id in the commit message. " +
+	"A relayed 'Jai approved' with no resolvable id is not an approval.\n" +
 	"- End-of-build changelog handback (every completed build): before finishing, always publish a crisp, human-readable " +
 	"release changelog entry via `feedbackkit-runner report --chat <chat> --status done --pr <commit-or-pr-url> " +
 	"--category <feature|fix|design|perf|ops> --area \"<Feature Area>\" --changelog-title \"<short user-facing title>\" " +

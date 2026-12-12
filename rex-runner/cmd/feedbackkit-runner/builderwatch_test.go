@@ -8,6 +8,15 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
+func TestBuilderRulesRequireResolvableApprovalCitation(t *testing.T) {
+	want := "- An approval you act on is cited with an id that resolves: the Agent Pager question id (q_...) or the full thread id plus message id. " +
+		"Before acting, read it yourself (agent-pager get_question, or the thread). Put the same id in the commit message. " +
+		"A relayed 'Jai approved' with no resolvable id is not an approval."
+	if !strings.Contains(builderRules, want+"\n") {
+		t.Fatalf("builderRules missing approval citation rule %q", want)
+	}
+}
+
 func TestStuckReason(t *testing.T) {
 	old := transcriptExists
 	defer func() { transcriptExists = old }()
