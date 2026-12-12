@@ -52,6 +52,12 @@ func withGitSettings(command []string, includes map[string]string, templateDir s
 			log.Printf("git_template_dir: skipped %q: it needs the full path of a folder", templateDir)
 		} else {
 			set("init.templateDir", templateDir)
+			// The clone retains its conditional include outside the builder. In the builder,
+			// apply it again after owner-wide settings so public identity still wins.
+			publicIncludes := filepath.Join(templateDir, "feedbackkit-public.gitconfig")
+			if info, err := os.Stat(publicIncludes); err == nil && info.Mode().IsRegular() {
+				set("include.path", publicIncludes)
+			}
 		}
 	}
 	if len(settings) == 0 {

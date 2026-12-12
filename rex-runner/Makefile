@@ -2,6 +2,7 @@ BIN := feedbackkit-runner
 LEGACY_BIN := rex-runner
 INSTALL_DIR ?= $(HOME)/.local/bin
 GIT_TEMPLATE_DIR ?= $(HOME)/.local/share/$(BIN)/git-template
+RUNNER_STATE_DIR ?= $(or $(FEEDBACK_RUNNER_STATE_DIR),$(FEEDBACK_REX_STATE_DIR),$(HOME)/Library/Application Support/feedbackkit-rex-runner)
 OUT ?= bin/$(BIN)
 
 # What `feedbackkit-runner version` prints. An empty value shows as "unknown".
@@ -25,6 +26,7 @@ vet:
 	go vet ./...
 
 install: build
+	python3 git-template/configure.py "$(RUNNER_STATE_DIR)/config.json" "$(GIT_TEMPLATE_DIR)"
 	mkdir -p "$(GIT_TEMPLATE_DIR)/hooks"
 	install -m 0755 git-template/hooks/pre-push "$(GIT_TEMPLATE_DIR)/hooks/pre-push.tmp"
 	mv -f "$(GIT_TEMPLATE_DIR)/hooks/pre-push.tmp" "$(GIT_TEMPLATE_DIR)/hooks/pre-push"

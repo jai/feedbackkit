@@ -1,37 +1,135 @@
 #!/usr/bin/env python3
-"""Require Orchestrator approval for default-branch pushes from feedback runs."""
+"""Check push approval and commit identities for FeedbackKit builder clones."""
 
 import json
-from pathlib import Path
+import re
+import subprocess
 import sys
+from pathlib import Path
+from urllib.parse import urlsplit
 
 
-def main():
-    for line in sys.stdin.buffer:
-        _, _, remote_ref, _ = line.split()
-        if remote_ref in (b"refs/heads/main", b"refs/heads/master"):
-            break
-    else:
-        return 0
-
-    # Git runs pre-push from the root of the worktree (or the Git directory for a bare repo).
+def push_approved():
+    # Git runs pre-push from the worktree root, or the Git directory for a bare repo.
     repo = Path.cwd()
     for directory in (repo, *repo.parents):
         try:
             manifest = json.loads((directory / "run.json").read_bytes())
         except (FileNotFoundError, ValueError):
             continue
-        if not isinstance(manifest, dict):
-            continue
-        chat_id = manifest.get("chat_id")
-        if not isinstance(chat_id, str) or not chat_id.startswith("fb_"):
-            continue
-        if (directory / "PUSH-OK").is_file():
-            return 0
+        if isinstance(manifest, dict) and str(manifest.get("chat_id", "")).startswith("fb_"):
+            return (directory / "PUSH-OK").is_file()
+    return True
+
+
+def github_repo(url):
+    if url.startswith("git@github.com:"):
+        path = url.removeprefix("git@github.com:")
+    else:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("https", "ssh") or parsed.hostname != "github.com":
+            return ""
+        path = parsed.path.strip("/")
+    path = path.removesuffix(".git")
+    return path.lower() if re.fullmatch(r"[\w.-]+/[\w.-]+", path, flags=re.ASCII) else ""
+
+
+def git_output(*args, stdin=None):
+    # The remote URL may carry credentials. Avoid printing git arguments or stderr on error.
+    return subprocess.check_output(["git", "--no-replace-objects", *args], input=stdin, stderr=subprocess.DEVNULL)
+
+
+def commit_ids(objects):
+    if not objects:
+        return set()
+    probes = b"".join(oid + b"^{commit}\n" for oid in objects)
+    return {
+        row.split()[0]
+        for row in git_output("cat-file", "--batch-check=%(objectname) %(objecttype)", stdin=probes).splitlines()
+        if row.endswith(b" commit")
+    }
+
+
+def allowed_tag(oid, advertised, allowed_emails):
+    while oid not in advertised and git_output("cat-file", "-t", oid).strip() == b"tag":
+        headers = git_output("cat-file", "tag", oid).split(b"\n\n", 1)[0]
+        match = re.search(rb"(?m)^tagger [^\n]* <([^<>\n]*)> [0-9]+ [+-][0-9]{4}$", headers)
+        if match is None or match[1].decode().lower() not in allowed_emails:
+            print(
+                f"Push blocked. Tag {oid[:12].decode()} has a tagger email outside the public-repo allowlist.",
+                file=sys.stderr,
+            )
+            return False
+        oid = headers.splitlines()[0].removeprefix(b"object ")
+    return True
+
+
+def safe_new_objects(updates, location, allowed_emails):
+    tips = {new for _, new, _, _ in updates if new.strip(b"0")}
+    if not tips:
+        return True
+    # Exclude advertised history, including for a new branch or tag. Remote-tracking
+    # refs may be stale and cannot prove an object is already in the destination.
+    advertised = {line.split()[0] for line in git_output("ls-remote", "--", location).splitlines()}
+    advertised.update(old for _, _, _, old in updates if old.strip(b"0"))
+    if not all(allowed_tag(oid, advertised, allowed_emails) for oid in sorted(tips)):
+        return False
+    new_tips = commit_ids(tips)
+    if not new_tips:
+        return True
+    previous = commit_ids(advertised)
+    revs = b"".join(tip + b"\n" for tip in sorted(new_tips))
+    revs += b"".join(b"^" + tip + b"\n" for tip in sorted(previous))
+    for line in git_output(
+        "log", "--no-show-signature", "--no-notes", "--format=%h%x00%ae%x00%ce", "--stdin", stdin=revs
+    ).splitlines():
+        commit, author, committer = line.decode().split("\0")
+        if author.lower() not in allowed_emails or committer.lower() not in allowed_emails:
+            print(
+                f"Push blocked. Commit {commit} has an author or committer email outside the public-repo allowlist.",
+                file=sys.stderr,
+            )
+            return False
+    return True
+
+
+def main():
+    updates = [line.split() for line in sys.stdin.buffer]
+    if any(ref in (b"refs/heads/main", b"refs/heads/master") for _, _, ref, _ in updates) and not push_approved():
         print("Push blocked. Send READY TO PUSH and wait for the Orchestrator's GO (PUSH-OK).", file=sys.stderr)
         return 1
 
-    return 0
+    path = Path(__file__).resolve().parent.parent / "feedbackkit-public-policy.json"
+    try:
+        policy = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError):
+        print("Push blocked. The public Git policy could not be read.", file=sys.stderr)
+        return 1
+
+    remote, location = sys.argv[1:3]
+    try:
+        repo = github_repo(location) or github_repo(remote)
+        if not repo:
+            # Git can rewrite the transport URL. Match the named remote's configured public destination.
+            for key in ("pushurl", "url"):
+                config = subprocess.run(
+                    ["git", "config", "--get-all", f"remote.{remote}.{key}"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if config.returncode == 0:
+                    repos = {github_repo(url) for url in config.stdout.splitlines()}
+                    repo = next((name for name in policy["repos"] if name.lower() in repos), "")
+                    break
+        if repo.lower() not in {name.lower() for name in policy["repos"]}:
+            return 0
+        return 0 if safe_new_objects(updates, location, {email.lower() for email in policy["allowed_emails"]}) else 1
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        print("Push blocked. Could not verify commit identities for the public destination.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
