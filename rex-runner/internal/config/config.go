@@ -40,12 +40,14 @@ type Config struct {
 	ClaudeSwitchBin string
 	// Optional 3-layer routing (Main Session -> Orchestrator -> Builders).
 	// Disabled by default for 100% backwards compatibility with 2-layer setups.
-	OrchestratorEnabled  bool
-	OrchestratorWindow   string
-	OrchestratorDir      string
-	OrchestratorAgent    string
-	OrchestratorLauncher string
-	OrchestratorModel    string
+	OrchestratorEnabled        bool
+	OrchestratorWindow         string
+	OrchestratorDir            string
+	OrchestratorAgent          string
+	OrchestratorLauncher       string
+	OrchestratorModel          string
+	OrchestratorAddressCommand []string
+	OrchestratorAddressHost    string
 	// OrchestratorEffort is the Claude effort level of the orchestrator tab. Empty leaves it to Claude Code.
 	OrchestratorEffort string
 	BuilderAgent       string
@@ -427,6 +429,8 @@ func normalizeBaseURL(raw string) string {
 // ApplyRuntimeOverrides reloads runtime agent, model, and orchestrator overrides from `<stateDir>/config.json`
 // while preserving explicit environment-variable overrides.
 func ApplyRuntimeOverrides(cfg Config) Config {
+	cfg.OrchestratorAddressHost, cfg.OrchestratorAddressCommand = loadOrchestratorAddressSettings(cfg.StateDir)
+
 	cfg.CoordAgent = LoadRuntimeCoordAgent(cfg.StateDir, cfg.CoordAgent)
 	cfg.CoordLauncher = LoadRuntimeCoordLauncher(cfg.StateDir, cfg.CoordLauncher)
 	cfg.CoordModel = LoadRuntimeCoordModel(cfg.StateDir, cfg.CoordModel)
@@ -628,4 +632,19 @@ func LoadCodexAccounts(stateDir string) (map[string]string, error) {
 		seen[resolved] = true
 	}
 	return file.Accounts, nil
+}
+
+func loadOrchestratorAddressSettings(stateDir string) (string, []string) {
+	raw, err := os.ReadFile(filepath.Join(stateDir, "config.json"))
+	if err != nil {
+		return "", nil
+	}
+	var file struct {
+		Host    string   `json:"orchestrator_address_host"`
+		Command []string `json:"orchestrator_address_command"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil || len(file.Command) == 0 || file.Command[0] == "" {
+		return "", nil
+	}
+	return strings.TrimSpace(file.Host), file.Command
 }

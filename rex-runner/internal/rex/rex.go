@@ -319,6 +319,29 @@ func (c *Client) ProgramStatus(ctx context.Context, sessionID, blockID string) (
 	return resp.Records, nil
 }
 
+// ProgramResumeRecord is the part of a Rex SessionStart resume record needed to identify the current thread.
+type ProgramResumeRecord struct {
+	Program string   `json:"program"`
+	Command []string `json:"command"`
+	Chosen  bool     `json:"chosen"`
+	Trusted bool     `json:"trusted"`
+}
+
+func (c *Client) ProgramResumeRecords(ctx context.Context, sessionID, blockID string) ([]ProgramResumeRecord, error) {
+	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "program_resume_records")
+	if err != nil {
+		// This CLI method can return secret-bearing resume commands. Never surface raw output.
+		return nil, errors.New("could not read Rex program resume records")
+	}
+	var response struct {
+		Records []ProgramResumeRecord `json:"records"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil {
+		return nil, errors.New("could not parse Rex program resume records")
+	}
+	return response.Records, nil
+}
+
 // BlockTitle queries a terminal block's OSC title via `rex block call title`.
 func (c *Client) BlockTitle(ctx context.Context, sessionID, blockID string) (string, error) {
 	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "title")

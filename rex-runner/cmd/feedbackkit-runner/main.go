@@ -1929,6 +1929,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	}()
 	watchdog := newCoordWatchdog()
 	orchWatchdog := newCoordWatchdog()
+	var orchAddress orchestratorAddressSync
 
 	// Worker wake-up loop (hot-reloads config.json claim_apps so switching apps needs no restart).
 	if liveCfg.WorkerURL != "" && liveCfg.RunnerToken != "" {
@@ -2024,7 +2025,8 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 				mu.Lock()
 				curOrch := activeOrch
 				mu.Unlock()
-				if nextOrch, changed, err := orchWatchdog.checkTab(ctx, cur, rc, orchestratorTabSpec(cur), curOrch); err != nil {
+				nextOrch, changed, err := orchWatchdog.checkTab(ctx, cur, rc, orchestratorTabSpec(cur), curOrch)
+				if err != nil {
 					log.Printf("orchestrator watchdog error: %v", err)
 				} else if changed {
 					mu.Lock()
@@ -2032,6 +2034,13 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 					orchState = "idle"
 					mu.Unlock()
 					tryDrainOrch()
+				}
+				if err == nil && len(cur.OrchestratorAddressCommand) > 0 && cur.OrchestratorAddressHost != "" {
+					go func() {
+						if err := orchAddress.sync(ctx, cur, rc, nextOrch); err != nil {
+							log.Printf("orchestrator address sync: %v", err)
+						}
+					}()
 				}
 			}
 			checkBuilders(ctx, cur, rc)
