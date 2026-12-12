@@ -319,3 +319,22 @@ func TestATimelineTooLongToReadIsAnErrorNotAPartialList(t *testing.T) {
 		t.Fatal("a truncated timeline was read as whole")
 	}
 }
+
+func TestIssueCycleCommentsReadOnlyTheCurrentCycle(t *testing.T) {
+	gh := issues.GH{Do: func(repo, method, path string, body []byte) ([]byte, error) {
+		if method != "GET" || path != "repos/owner/app/issues/7/timeline?per_page=100&page=1" {
+			t.Fatalf("unexpected call: %s %s", method, path)
+		}
+		return []byte(`[
+		  {"event":"commented","body":"Included in ios-v1.2.3"},
+		  {"event":"closed"},
+		  {"event":"reopened"},
+		  {"event":"commented","body":"Included in ios-v1.2.4","user":{"login":"release[bot]"},"created_at":"2026-03-10T12:00:00Z"},
+		  {"event":"closed"}
+		]`), nil
+	}}
+	comments, err := gh.CycleComments("owner/app", 7)
+	if err != nil || len(comments) != 1 || comments[0].Body != "Included in ios-v1.2.4" || comments[0].Author != "release[bot]" || comments[0].CreatedAt.IsZero() {
+		t.Fatalf("comments=%q err=%v", comments, err)
+	}
+}

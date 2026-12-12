@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,7 +219,7 @@ func TestAnIssueClosesOnlyWhenItsFixIsInARelease(t *testing.T) {
 		t.Fatalf("released: n=%d err=%v", n, err)
 	}
 	i := gh.Issue("owner/repo", 1)
-	if i.State != "closed" || i.StateReason != "completed" || !strings.Contains(strings.Join(i.Comments, "\n"), "Fixed in v1.4.0: https://github.com/owner/repo/releases/tag/v1.4.0") {
+	if i.State != "closed" || i.StateReason != "completed" || (len(i.Comments) != 1 || i.Comments[0].Body != "Fixed in v1.4.0: https://github.com/owner/repo/releases/tag/v1.4.0") {
 		t.Fatalf("%+v", i)
 	}
 	if tg := triageOf(t, cfg, "fb_1"); tg.ClosedTag != "v1.4.0" {
@@ -1079,5 +1080,71 @@ func TestACancelledReleaseSweepMakesNoCalls(t *testing.T) {
 	cancel()
 	if _, err := closeReleasedIssues(ctx, cfg); !errors.Is(err, context.Canceled) || gh.OpenedAtCalls != 0 {
 		t.Fatalf("err=%v, %d calls after cancel", err, gh.OpenedAtCalls)
+	}
+}
+
+func TestIssueAuditAcceptsReleaseClosingCommentsAndSkipsNotPlanned(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		comment string
+		reason  string
+		reopen  bool
+		old     bool
+		human   bool
+		wantGap bool
+	}{
+		{"release automation", "Included in ios-v1.40.2", "completed", false, false, false, false},
+		{"linked release tag", "Fixed on main in `12345678`. Included in [ios-v1.40.2](https://github.com/owner/repo/releases/tag/ios-v1.40.2).", "completed", false, false, false, false},
+		{"runner release comment", "Fixed in v1.2.3: https://github.com/owner/repo/releases/tag/v1.2.3", "completed", false, false, false, false},
+		{"not planned", "", "not_planned", false, false, false, false},
+		{"unrelated version mention", "I reproduced this in ios-v1.40.2", "completed", false, false, false, true},
+		{"unversioned closing note", "Included in the next release", "completed", false, false, false, true},
+		{"old release before reopen", "Included in ios-v1.40.2", "completed", true, false, false, true},
+		{"release before this chat joined a never-reopened issue", "Included in ios-v1.40.1", "completed", false, true, false, true},
+		{"matching comment from a human", "Included in ios-v1.40.2", "completed", false, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{StateDir: t.TempDir()}
+			gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+			now := time.Now().UTC()
+			withIssueTracking(t, cfg, gh, &issuestest.Judge{}, now)
+			trackedBug(t, cfg, gh, now.Add(-time.Hour))
+			if tc.reason == "not_planned" {
+				if err := updateTriage(cfg, "fb_1", 1, func(cur *issues.Triage) { cur.NoFixReason = "Out of scope." }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.comment != "" {
+				comment := issues.IssueComment{Body: tc.comment, Author: "jai-agents[bot]", CreatedAt: now}
+				if tc.old {
+					comment.CreatedAt = now.Add(-2 * time.Hour)
+				}
+				if tc.human {
+					comment.Author = "octocat"
+				}
+				if err := gh.AddComment("owner/repo", 1, comment); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := gh.SetState("owner/repo", 1, "closed", tc.reason); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reopen {
+				if err := gh.SetState("owner/repo", 1, "open", "reopened"); err != nil {
+					t.Fatal(err)
+				}
+				if err := gh.SetState("owner/repo", 1, "closed", tc.reason); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := issueAudit(cfg, 7)
+			want := []string(nil)
+			if tc.wantGap {
+				want = []string{"fb_1: owner/repo#1 is closed with no release tag"}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
 	}
 }

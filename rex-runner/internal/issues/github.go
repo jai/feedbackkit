@@ -29,6 +29,8 @@ type GitHub interface {
 	AddLabels(repo string, number int, labels []string) error
 	RemoveLabel(repo string, number int, label string) error
 	Comment(repo string, number int, body string) error
+	// CycleComments returns comments from the current issue cycle, after the last reopen.
+	CycleComments(repo string, number int) ([]IssueComment, error)
 	// CreatedSince lists every issue created at or after since, newest first. A list too long to read whole is an
 	// error, never a partial list.
 	CreatedSince(repo string, since time.Time) ([]Candidate, error)
@@ -54,6 +56,13 @@ type Issue struct {
 	Labels      []string
 	// PullRequest says the number is a pull request, which GitHub's issues API also serves.
 	PullRequest bool
+}
+
+// IssueComment is a comment from an issue timeline.
+type IssueComment struct {
+	Body      string
+	Author    string
+	CreatedAt time.Time
 }
 
 // CommitRef names a commit.
@@ -293,7 +302,11 @@ var apiCommitURL = regexp.MustCompile(`/repos/([\w.-]+/[\w.-]+)/commits/([0-9a-f
 const maxTimelinePages = 20
 
 type timelineEvent struct {
-	Event     string    `json:"event"`
+	Event string `json:"event"`
+	Body  string `json:"body"`
+	User  struct {
+		Login string `json:"login"`
+	} `json:"user"`
 	CommitID  string    `json:"commit_id"`
 	CommitURL string    `json:"commit_url"`
 	CreatedAt time.Time `json:"created_at"`
@@ -314,6 +327,23 @@ func (g GH) timeline(repo string, number int) ([]timelineEvent, error) {
 		}
 	}
 	return nil, fmt.Errorf("%s#%d: timeline longer than %d pages", repo, number, maxTimelinePages)
+}
+
+func (g GH) CycleComments(repo string, number int) ([]IssueComment, error) {
+	events, err := g.timeline(repo, number)
+	if err != nil {
+		return nil, err
+	}
+	var comments []IssueComment
+	for _, event := range events {
+		switch event.Event {
+		case "reopened":
+			comments = nil
+		case "commented":
+			comments = append(comments, IssueComment{Body: event.Body, Author: event.User.Login, CreatedAt: event.CreatedAt})
+		}
+	}
+	return comments, nil
 }
 
 func (g GH) OpenedAt(repo string, number int) (time.Time, error) {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -803,6 +804,9 @@ func retryPendingTriage(ctx context.Context, cfg config.Config, wc *worker.Clien
 	}
 }
 
+// Release automation writes "Included in <tag>" and the runner writes "Fixed in <tag>: <URL>".
+var releaseCloseComment = regexp.MustCompile(`(?im)(?:^|[.!?][ \t]+)[ \t]*(?:included|fixed) in[ \t]+\[?\x60?(?:[a-z0-9][a-z0-9._-]*-)?v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9]+(?:[.-][a-z0-9]+)*)*(?:[\x60\]\s:]|[.!?](?:\s|$)|$)`)
+
 // issueAudit lists the gaps in issue tracking over the last days: one line each.
 func issueAudit(cfg config.Config, days int) []string {
 	recs, err := state.ListChats(cfg.StateDir)
@@ -830,12 +834,30 @@ func issueAudit(cfg config.Config, days int) []string {
 		if t.Finished {
 			continue
 		}
+		issue, issueErr := issueGitHub.Get(t.Repo, t.Issue)
+		closed := issueErr == nil && issue.State == "closed"
+		if closed && issue.StateReason == "not_planned" {
+			continue
+		}
 		if t.NoFixReason != "" {
 			lines = append(lines, fmt.Sprintf("%s: %s reported done without a fix commit: %s", id, t.IssueRef(), t.NoFixReason))
 		}
-		if t.ClosedTag == "" {
-			if issue, err := issueGitHub.Get(t.Repo, t.Issue); err == nil && issue.State == "closed" {
-				lines = append(lines, fmt.Sprintf("%s: %s is closed with no release tag", id, t.IssueRef()))
+		if closed && t.ClosedTag == "" {
+			comments, err := issueGitHub.CycleComments(t.Repo, t.Issue)
+			if err != nil {
+				log.Printf("issues: audit could not read comments on %s: %v", t.IssueRef(), err)
+			} else {
+				start := t.CycleStart
+				if start.IsZero() {
+					start = t.DecidedAt
+				}
+				hasRelease := slices.ContainsFunc(comments, func(comment issues.IssueComment) bool {
+					return !start.IsZero() && comment.CreatedAt.After(start) &&
+						comment.Author == "jai-agents[bot]" && releaseCloseComment.MatchString(comment.Body)
+				})
+				if !hasRelease {
+					lines = append(lines, fmt.Sprintf("%s: %s is closed with no release tag", id, t.IssueRef()))
+				}
 			}
 		}
 		if len(t.FixCommits) > 0 && !fixNamesIssue(rec) {

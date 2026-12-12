@@ -40,11 +40,12 @@ type GitHub struct {
 // FakeIssue is one issue as the fake keeps it.
 type FakeIssue struct {
 	issues.Issue
-	Title     string
-	Body      string
-	Labels    []string
-	Comments  []string
-	CreatedAt time.Time
+	Title         string
+	Body          string
+	Labels        []string
+	Comments      []issues.IssueComment
+	cycleComments int
+	CreatedAt     time.Time
 	// OpenedAt is the last reopen, when there was one.
 	OpenedAt time.Time
 }
@@ -195,6 +196,7 @@ func (g *GitHub) SetState(repo string, n int, state, reason string) error {
 	}
 	if state == "open" && i.State != "open" {
 		i.OpenedAt = time.Now().UTC()
+		i.cycleComments = len(i.Comments)
 	}
 	i.State, i.StateReason = state, reason
 	g.write("state %s#%d %s %s", repo, n, state, reason)
@@ -230,12 +232,26 @@ func (g *GitHub) RemoveLabel(repo string, n int, label string) error {
 }
 
 func (g *GitHub) Comment(repo string, n int, body string) error {
+	return g.AddComment(repo, n, issues.IssueComment{Body: body, Author: "jai-agents[bot]", CreatedAt: time.Now().UTC()})
+}
+
+func (g *GitHub) AddComment(repo string, n int, comment issues.IssueComment) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	i := g.Issues[key(repo, n)]
-	i.Comments = append(i.Comments, body)
+	i.Comments = append(i.Comments, comment)
 	g.write("comment %s#%d", repo, n)
 	return nil
+}
+
+func (g *GitHub) CycleComments(repo string, n int) ([]issues.IssueComment, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i, ok := g.Issues[key(repo, n)]
+	if !ok {
+		return nil, errors.New("no such issue")
+	}
+	return slices.Clone(i.Comments[i.cycleComments:]), nil
 }
 
 func (g *GitHub) OpenedAt(repo string, n int) (time.Time, error) {
