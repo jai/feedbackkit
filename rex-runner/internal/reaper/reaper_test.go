@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,50 @@ func entryNames(t *testing.T, dir string) []string {
 		names = append(names, e.Name())
 	}
 	return names
+}
+
+func TestSweepSkipsUnsafeRunsInBothModes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status state.RunStatus
+		stuck  string
+		pids   []int
+		err    error
+		reason string
+	}{
+		{"held", state.StatusDone, "", []int{42}, nil, "folder held by processes [42]"},
+		{"held leftovers", state.StatusReaped, "", []int{42}, nil, "folder held by processes [42]"},
+		{"check failed", state.StatusDone, "", nil, errors.New("unavailable"), "process check failed: unavailable"},
+		{"active", state.StatusActive, "", nil, nil, "status is active"},
+		{"stuck", state.StatusActive, "idle", nil, nil, "status is active"},
+		{"blocked", state.StatusBlocked, "", nil, nil, "status is blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			now := time.Now().UTC()
+			dir := filepath.Join(root, "fb-test")
+			writeRun(t, state.RunManifest{ChatID: "fb-test", Dir: dir, Status: tc.status, StuckReason: tc.stuck,
+				RexSessionID: "s", RexWindowID: "w"}, now.Add(-48*time.Hour), "repo/file")
+			opts := Options{RunsDir: root, Now: now, DryRun: true,
+				CheckProcesses: func(context.Context, string) ([]int, error) { return tc.pids, tc.err },
+				CloseWindow:    func(context.Context, string, string) error { t.Error("closed window"); return nil },
+				StopProcesses:  func(context.Context, string) error { t.Error("stopped processes"); return nil },
+			}
+			dry, err := Sweep(t.Context(), opts)
+			if err != nil || len(dry) != 1 || dry[0].Action != "skipped" || !strings.HasSuffix(dry[0].Reason, tc.reason) {
+				t.Errorf("dry run: %+v, %v", dry, err)
+			}
+			opts.DryRun = false
+			real, err := Sweep(t.Context(), opts)
+			if err != nil || !reflect.DeepEqual(dry, real) {
+				t.Errorf("dry %+v, real %+v, err %v", dry, real, err)
+			}
+			m, err := state.Load(dir)
+			if err != nil || m.Status != tc.status || !m.UpdatedAt.Equal(now.Add(-48*time.Hour)) || len(entryNames(t, dir)) != 2 {
+				t.Error("changed skipped run")
+			}
+		})
+	}
 }
 
 func TestSweepReapsStuckActiveAndBlockedRunsAndEmptiesTheirFolders(t *testing.T) {
