@@ -83,6 +83,10 @@ func deliveryTestSetup(t *testing.T) (config.Config, *inbox.Queue, *time.Time) {
 		RunsDir:     filepath.Join(tmp, "runs"),
 	}
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	previousAlert, previousTimes := sendDrainAlert, alertedAt
+	t.Cleanup(func() { sendDrainAlert, alertedAt = previousAlert, previousTimes })
+	alertedAt = make(map[string]time.Time)
+	sendDrainAlert = func(string) {}
 	origNow, origWait, origPoll, origAlert := deliveryNow, deliveryWait, deliveryPoll, alertDelivery
 	deliveryNow = func() time.Time { return now }
 	deliveryWait, deliveryPoll = 0, time.Millisecond
@@ -242,10 +246,19 @@ func TestDrainRestoresPreviousAttemptOnlyOnDefiniteRefusal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, q, now := deliveryTestSetup(t)
+			var alerts []string
+			sendDrainAlert = func(msg string) { alerts = append(alerts, msg) }
 			fake := &deliveryRex{foreground: claudeFG, lastExit: "null", hubOutput: tc.output, hubErr: tc.err}
 			rc := fake.client()
 			if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err == nil || pendingCount(t, q) != 1 || len(fake.sends) != 1 {
 				t.Fatalf("n=%d err=%v sends=%v", n, err, fake.sends)
+			}
+			if tc.name == "busy" {
+				if len(alerts) != 0 {
+					t.Fatalf("ordinary retry caused an alert: %v", alerts)
+				}
+			} else if len(alerts) != 1 || !strings.Contains(alerts[0], "coordinator") {
+				t.Errorf("expected a blocked delivery alert, got %v", alerts)
 			}
 			if tc.refused {
 				if getPending(q) != nil {
@@ -267,8 +280,50 @@ func TestDrainRestoresPreviousAttemptOnlyOnDefiniteRefusal(t *testing.T) {
 				t.Fatalf("ambiguous submission not pending: %+v", p)
 			}
 			fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
-			if n, err := drainInbox(context.Background(), cfg, rc); n != 1 || err != nil || len(fake.sends) != 1 || pendingCount(t, q) != 0 {
-				t.Fatalf("late receipt: n=%d err=%v sends=%v", n, err, fake.sends)
+			if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err != nil || len(fake.sends) != 1 || pendingCount(t, q) != 1 {
+				t.Fatalf("unrelated turn after an uncertain send: acked=%d err=%v sends=%v", n, err, fake.sends)
+			}
+			*now = now.Add(deliveryResendAfter + time.Second)
+			fake.hubErr, fake.hubOutput, fake.status = nil, "", nil
+			fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+			if n, err := drainInbox(context.Background(), cfg, rc); n != 1 || err != nil || len(fake.sends) != 2 || pendingCount(t, q) != 0 {
+				t.Fatalf("confirmed retry: n=%d err=%v sends=%v", n, err, fake.sends)
+			}
+		})
+	}
+}
+
+func TestDrainRequiresProofAcrossRestart(t *testing.T) {
+	for _, failure := range []string{"in flight", "old runner", "replaced process", "replaced before first poll"} {
+		t.Run(failure, func(t *testing.T) {
+			cfg, q, now := deliveryTestSetup(t)
+			fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
+			var inflight *pendingDelivery
+			fake.onSend = func() {
+				inflight = getPending(q)
+				if failure == "replaced before first poll" {
+					fake.foreground = `{"pid":11,"name":"codex"}`
+					fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
+				}
+			}
+			if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 0 || err != nil || inflight == nil {
+				t.Fatalf("initial send: acked=%d err=%v pending=%+v", n, err, inflight)
+			}
+			switch failure {
+			case "in flight":
+				if err := setPending(q, inflight); err != nil {
+					t.Fatal(err)
+				}
+			case "old runner":
+				if err := setPending(q, &pendingDelivery{BlockID: "blk-main", NextLine: 1, Count: 1, SentAt: *now, Sends: 1, Entered: true}); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced process":
+				fake.foreground = `{"pid":11,"name":"codex"}`
+			}
+			fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
+			if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 0 || err != nil || pendingCount(t, q) != 1 || len(fake.sends) != 1 {
+				t.Fatalf("unrelated turn after restart: acked=%d err=%v pending=%+v", n, err, getPending(q))
 			}
 		})
 	}
@@ -276,10 +331,7 @@ func TestDrainRestoresPreviousAttemptOnlyOnDefiniteRefusal(t *testing.T) {
 
 func TestDrainWarnsOnceAndPreservesDraft(t *testing.T) {
 	cfg, q, _ := deliveryTestSetup(t)
-	previousAlert, previousTimes := sendDrainAlert, alertedAt
-	t.Cleanup(func() { sendDrainAlert, alertedAt = previousAlert, previousTimes })
 	var alerts []string
-	alertedAt = make(map[string]time.Time)
 	sendDrainAlert = func(msg string) { alerts = append(alerts, msg) }
 	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", hubOutput: `{"status":"retry","detail":"waiting for an empty agent input box"}`}
 	for range 2 {
@@ -298,6 +350,8 @@ func TestDrainUnstartedHubCannotAckAnUnrelatedTurn(t *testing.T) {
 			cfg, q, now := deliveryTestSetup(t)
 			fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
 			rc := fake.client()
+			var alerts int
+			sendDrainAlert = func(string) { alerts++ }
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			t.Setenv("HOME", t.TempDir())
@@ -320,6 +374,11 @@ func TestDrainUnstartedHubCannotAckAnUnrelatedTurn(t *testing.T) {
 			n, err := drainInbox(ctx, cfg, rc)
 			if n != 0 || err == nil || (reason == "missing shim" && !errors.Is(err, os.ErrNotExist)) {
 				t.Fatalf("expected launch failure: n=%d err=%v", n, err)
+			}
+			if reason == "missing shim" {
+				if n, err := drainInbox(ctx, cfg, rc); n != 0 || !errors.Is(err, os.ErrNotExist) || alerts != 1 {
+					t.Fatalf("repeated launch failure: acked=%d err=%v alerts=%d", n, err, alerts)
+				}
 			}
 			fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
 			if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err != nil || getPending(q) != nil || pendingCount(t, q) != 1 {
