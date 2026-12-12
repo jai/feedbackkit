@@ -47,6 +47,19 @@ func main() {
 
 	var err error
 	switch os.Args[1] {
+	case "capture":
+		err = cmdCapture(ctx, cfg, os.Args[2:])
+	case "_builder":
+		err = cmdWorker(ctx, cfg)
+	case "_report":
+		var req reportRequest
+		if err = json.NewDecoder(os.Stdin).Decode(&req); err == nil {
+			if req.Block == "" {
+				err = errors.New("missing remote builder block")
+			} else {
+				err = receiveReport(ctx, cfg, req.Args, req.Block)
+			}
+		}
 	case "status":
 		err = cmdStatus(ctx, cfg, os.Args[2:])
 	case "push-status":
@@ -97,6 +110,7 @@ Usage:
 
 Commands:
   status         Show Rex session, coordinator, optional orchestrator, inbox depth, and builder runs
+  capture        Read a local or remote builder pane by --chat
   push-status    Publish sanitized Rex status snapshot to Worker (/about live dashboard)
   boot           Ensure feedback-loop session, Tab 1 coordinator, optional Tab 2 orchestrator, and resume unfinished runs
   delegate       Enqueue a [main_brief] task from Tab 1 Coordinator to Tab 2 Orchestrator (3-layer mode)
@@ -194,7 +208,10 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	configDirs := claudeConfigDirs()
 	runs := make([]worker.RexRunSummary, 0, len(snap.Runs))
 	for _, r := range snap.Runs {
-		model := sessionReportedModel(configDirs, r.Agent, r.Dir, r.SessionID, r.Model)
+		model := reportedModel{Model: r.Model, Source: modelSourceConfigured}
+		if r.Host == "" && r.Status != state.StatusRelinquished {
+			model = sessionReportedModel(configDirs, r.Agent, r.Dir, r.SessionID, r.Model)
+		}
 		runs = append(runs, worker.RexRunSummary{
 			ChatID:      r.ChatID,
 			App:         r.App,
@@ -272,7 +289,11 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 		if r.Status == state.StatusRelinquished || r.Status == state.StatusReaped || r.RexSessionID == "" || r.RexBlockID == "" {
 			continue
 		}
-		if capText, err := rc.Capture(ctx, r.RexSessionID, r.RexBlockID); err == nil {
+		builder, err := builderClient(cfg, rc, r)
+		if err != nil {
+			continue
+		}
+		if capText, err := builder.Capture(ctx, r.RexSessionID, r.RexBlockID); err == nil {
 			panes = append(panes, worker.RexInspectPane{
 				ID:      r.ChatID,
 				Label:   r.ChatID + " (" + r.App + ")",
@@ -563,7 +584,7 @@ func cmdStatus(ctx context.Context, cfg config.Config, args []string) error {
 	}
 	fmt.Printf("runs:        %d recorded in %s\n", len(snap.Runs), cfg.RunsDir)
 	for _, r := range snap.Runs {
-		fmt.Printf("  - %-14s [%s] agent=%-6s repo=%s tab=%s\n", r.ChatID, r.Status, r.Agent, r.Repo, orNone(r.RexWindowLabel))
+		fmt.Printf("  - %-14s [%s] agent=%-6s repo=%s tab=%s dir=%s\n", r.ChatID, r.Status, r.Agent, r.Repo, orNone(r.RexWindowLabel), r.Location())
 	}
 	return nil
 }
@@ -878,7 +899,7 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 	}
 	resumed := 0
 	for _, m := range runs {
-		if m.IsTerminal() {
+		if m.Host != "" || m.Worker || m.IsTerminal() {
 			continue
 		}
 		if liveByID[m.RexWindowID] || (m.RexWindowLabel != "" && liveByLabel[m.RexWindowLabel]) {
@@ -1057,6 +1078,8 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	app := fs.String("app", "", "app slug (e.g. notes, tasks)")
 	repo := fs.String("repo", "", "target repository (owner/name)")
 	branch := fs.String("branch", "", "git branch name (defaults to chat ID)")
+	host := fs.String("host", "auto", "auto, local, or the configured remote SSH alias")
+	batchC := fs.Bool("batch-c", false, "eligible for remote execution without Simulator, Xcode, apple-lint, Docker or Mac UI")
 	kind := fs.String("kind", "", "builder task kind: feature | fix | read-only (defaults from chat triage)")
 	defaultAgent := config.LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
 	if defaultAgent == "" {
@@ -1124,9 +1147,31 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		*overrideReason,
 	)
 
-	runDir := *dir
+	job := spawnJob{ChatID: *chatID, App: *app, Repo: *repo, Branch: *branch, Dir: *dir, Kind: *kind, Prompt: *prompt,
+		Activity: *activity, Effort: *effort, EffortSet: setFlags["effort"], DryRun: *dryRun, Selection: sel, BatchC: *batchC}
+	if p, _ := readPlacement(cfg); p.Worker != nil {
+		return errors.New("submit worker spawns via the controller")
+	}
+	dest, err := chooseHost(ctx, cfg, *host, job)
+	if err != nil {
+		return err
+	}
+	job.Prompt += issueBriefLine(cfg, job.ChatID)
+	if dest != nil {
+		return spawnRemote(ctx, cfg, *dest, job)
+	}
+	if m, err := state.FindByChat(cfg.RunsDir, job.ChatID); err == nil && m.Host != "" {
+		return errors.New("run belongs to a remote builder, use a new chat suffix")
+	}
+	return spawnHere(ctx, cfg, job, nil)
+}
+
+func spawnHere(ctx context.Context, cfg config.Config, job spawnJob, worker *workerConfig) error {
+	sel := job.Selection
+	job.Prompt += builderRules
+	runDir := job.Dir
 	if runDir == "" {
-		runDir = filepath.Join(cfg.RunsDir, *chatID)
+		runDir = filepath.Join(cfg.RunsDir, job.ChatID)
 	}
 	if existing, err := state.Load(runDir); err == nil && existing.Status == state.StatusRelinquished {
 		return state.ErrRelinquished
@@ -1135,28 +1180,27 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if sel.ActualAgent == "claude" {
 		sessionID = newUUIDv4()
 	}
-	*prompt += issueBriefLine(cfg, *chatID) + builderRules
 	var launch claudeLaunch
 	if sel.ActualAgent == "claude" {
 		launch = newBuilderLaunch(ctx, cfg, sel.ActualModel)
 	}
-	requestedEffort := strings.ToLower(strings.TrimSpace(*effort))
+	requestedEffort := strings.ToLower(strings.TrimSpace(job.Effort))
 	actualEffort := requestedEffort
 	var codexSelection codexLaunch
 	var cmdArgs []string
 	if sel.ActualAgent == "codex" {
-		feature := *kind == "feature"
+		feature := job.Kind == "feature"
 		if sel.ActualModel == "" {
 			sel.ActualModel = codexDefaultModel
 		}
-		if feature && !setFlags["effort"] {
+		if feature && !job.EffortSet {
 			actualEffort = "high"
 		}
 		effortArgs, err := builderEffortArgs(sel.ActualAgent, sel.ActualModel, actualEffort)
 		if err != nil {
 			return err
 		}
-		codexSelection = selectCodexLaunch(ctx, cfg, sel.ActualModel, sel.ModelFromDefault, *dryRun)
+		codexSelection = selectCodexLaunch(ctx, cfg, sel.ActualModel, sel.ModelFromDefault, job.DryRun)
 		if codexSelection.Model != sel.ActualModel {
 			effortArgs, err = builderEffortArgs(sel.ActualAgent, codexSelection.Model, actualEffort)
 			if err != nil {
@@ -1164,25 +1208,29 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 			}
 		}
 		sel.ActualModel = codexSelection.Model
-		cmdArgs = codexBuilderCommand(sel.ActualModel, effortArgs, "", *prompt, codexSelection.Home, feature, false)
+		cmdArgs = codexBuilderCommand(sel.ActualModel, effortArgs, "", job.Prompt, codexSelection.Home, feature, false)
 	} else {
 		var err error
-		cmdArgs, err = builderCommand(sel.ActualAgent, sel.ActualModel, actualEffort, sessionID, *prompt, launch, false)
+		cmdArgs, err = builderCommand(sel.ActualAgent, sel.ActualModel, actualEffort, sessionID, job.Prompt, launch, false)
 		if err != nil {
 			return err
 		}
 	}
 
 	cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), config.LoadRuntimeGitTemplateDir(cfg.StateDir))
-	if *dryRun {
+	if job.DryRun {
 		fmt.Printf("[dry-run] spawn chat=%s dir=%s agent=%s model=%s effort=%s account=%s account_reason=%q overridden=%v cmd=%q\n",
-			*chatID, runDir, sel.ActualAgent, sel.ActualModel, actualEffort, codexSelection.Account, codexSelection.Reason, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
+			job.ChatID, runDir, sel.ActualAgent, sel.ActualModel, actualEffort, codexSelection.Account, codexSelection.Reason, sel.OverriddenByAgent, strings.Join(cmdArgs, " "))
 		return nil
 	}
-	if codexSelection.Reason != "" {
+	if worker == nil && codexSelection.Reason != "" {
 		fmt.Printf("Codex account=%s model=%s reason=%q\n", codexSelection.Account, codexSelection.Model, codexSelection.Reason)
 	}
-	if err := os.MkdirAll(runDir, 0o755); err != nil {
+	if worker != nil {
+		if err := os.Mkdir(runDir, 0700); err != nil {
+			return err
+		}
+	} else if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return err
 	}
 	if sel.ActualAgent == "agy" {
@@ -1200,23 +1248,37 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		}
 	}
 	rc := rex.NewClient(cfg.RexBinary)
-	coord, err := ensureCoordinator(ctx, cfg, rc)
-	if err != nil {
-		return err
+	var session string
+	if worker != nil {
+		rc = rc.OnServer(worker.Rex)
+		sess, err := rc.FindSessionByLabel(ctx, workerSession)
+		if err != nil {
+			return err
+		}
+		if sess != nil {
+			session = sess.SessionID
+		}
+	} else {
+		coord, err := ensureCoordinator(ctx, cfg, rc)
+		if err != nil {
+			return err
+		}
+		session = coord.SessionID
 	}
-	br := *branch
+	br := job.Branch
 	if br == "" {
-		br = *chatID
+		br = job.ChatID
 	}
-	initialStage := normalizeActivity(*activity)
+	initialStage := normalizeActivity(job.Activity)
 	if initialStage == "" {
 		initialStage = ActivityBuilderStarting
 	}
 	m := state.RunManifest{
 		Version:           1,
-		ChatID:            *chatID,
-		App:               *app,
-		Repo:              *repo,
+		Worker:            worker != nil,
+		ChatID:            job.ChatID,
+		App:               job.App,
+		Repo:              job.Repo,
 		Branch:            br,
 		Dir:               runDir,
 		Agent:             sel.ActualAgent,
@@ -1230,11 +1292,11 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		Effort:             actualEffort,
 		CodexAccount:       codexSelection.Account,
 		CodexAccountReason: codexSelection.Reason,
-		BuilderKind:        *kind,
+		BuilderKind:        job.Kind,
 		SessionID:          sessionID,
 		ClaudeAccount:      launch.Account,
-		RexSessionID:       coord.SessionID,
-		RexWindowLabel:     *chatID,
+		RexSessionID:       session,
+		RexWindowLabel:     job.ChatID,
 		Status:             state.StatusActive,
 		Stage:              initialStage,
 		CreatedAt:          time.Now().UTC(),
@@ -1249,7 +1311,14 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	} else if err != nil {
 		return err
 	}
-	created, err := openBuilderWindow(ctx, cfg, rc, coord.SessionID, *chatID, runDir, cmdArgs)
+	var created rex.CreatedWindow
+	var err error
+	if worker != nil && session == "" {
+		created, err = rc.NewSession(ctx, workerSession, job.ChatID, runDir, cmdArgs)
+		m.RexSessionID = created.SessionID
+	} else {
+		created, err = openBuilderWindow(ctx, cfg, rc, session, job.ChatID, runDir, cmdArgs)
+	}
 	if err != nil {
 		if createdManifest {
 			m.Status = state.StatusFailed
@@ -1262,18 +1331,37 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if err := state.Save(m); err != nil {
 		return err
 	}
-	filingPath := queueFiling(cfg, m, "", m.Dir)
-	if err := updateSpawnActivity(ctx, cfg, m.ChatID, *activity); err != nil {
+	if worker != nil {
+		// Thread collectors record the physical working directory on external volumes.
+		if resolved, e := filepath.EvalSymlinks(m.Dir); e == nil {
+			m.Dir = resolved
+		}
+		return json.NewEncoder(os.Stdout).Encode(m)
+	}
+	return recordSpawn(ctx, cfg, rc, m, job)
+}
+
+func recordSpawn(ctx context.Context, cfg config.Config, rc *rex.Client, m state.RunManifest, job spawnJob) error {
+	host, dir := "", m.Dir
+	if m.Host != "" {
+		p, err := readPlacement(cfg)
+		if err != nil || p.Remote == nil {
+			return errors.New("remote placement unavailable")
+		}
+		host, dir = p.Remote.WorkspaceHost, m.RemoteDir
+	}
+	filingPath := queueFiling(cfg, m, host, dir)
+	if err := updateSpawnActivity(ctx, cfg, m.ChatID, job.Activity); err != nil {
 		log.Printf("spawn activity %s: %v", m.ChatID, err)
 	}
-	_, _, err = appendRoutedEvent(cfg, inbox.Event{
+	_, _, err := appendRoutedEvent(cfg, inbox.Event{
 		Kind:              "spawned",
 		ChatID:            m.ChatID,
 		App:               m.App,
 		Repo:              m.Repo,
 		Status:            string(m.Status),
-		Summary:           fmt.Sprintf("Builder tab opened (%s). Prompt: %s", m.Agent, truncate(*prompt, 160)),
-		RunDir:            m.Dir,
+		Summary:           fmt.Sprintf("Builder tab opened (%s). Prompt: %s", m.Agent, truncate(job.Prompt, 160)),
+		RunDir:            m.Location(),
 		RexWindow:         m.RexWindowLabel,
 		RequestedAgent:    m.RequestedAgent,
 		RequestedModel:    m.RequestedModel,
@@ -1283,7 +1371,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("spawned %s: window=%s block=%s dir=%s\n", m.ChatID, created.WindowID, created.BlockID, m.Dir)
+	fmt.Printf("spawned %s: window=%s block=%s dir=%s\n", m.ChatID, m.RexWindowID, m.RexBlockID, m.Location())
 	// Look at the new pane once it has drawn: a builder waiting at a prompt (folder trust, login) never starts.
 	select {
 	case <-ctx.Done():
@@ -1302,6 +1390,9 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 }
 
 func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
+	return receiveReport(ctx, cfg, args, "")
+}
+func receiveReport(ctx context.Context, cfg config.Config, args []string, remoteBlock string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	chatID := fs.String("chat", "", "feedback chat ID")
 	to := fs.String("to", "", "optional destination inbox override: auto (default) | orchestrator | main")
@@ -1332,6 +1423,30 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	}
 	if m.Status == state.StatusRelinquished {
 		return state.ErrRelinquished
+	}
+	if remoteBlock != "" {
+		if !runID.MatchString(*chatID) || len(media) > 0 || strings.EqualFold(strings.TrimSpace(*to), "main") {
+			return errors.New("invalid remote builder report")
+		}
+		m, err = state.Load(filepath.Join(cfg.RunsDir, *chatID))
+		if err != nil || m.Host == "" || m.RexBlockID != remoteBlock || m.Status == state.StatusReaped || m.Status == state.StatusRelinquished {
+			return errors.New("no corresponding remote builder")
+		}
+	} else if m.Worker {
+		if m.Status == state.StatusReaped || m.ChatID != *chatID {
+			return errors.New("no matching live worker run")
+		}
+		switch state.RunStatus(*statusStr) {
+		case state.StatusActive, state.StatusBlocked, state.StatusDone, state.StatusFailed:
+		default:
+			return errors.New("unsupported worker status")
+		}
+		if len(media) > 0 {
+			return errors.New("remote reports cannot reference controller-local media")
+		}
+		return forwardReport(ctx, cfg, m, args, *statusStr, *summary, *stage, *pr)
+	} else if p, _ := readPlacement(cfg); p.Worker != nil {
+		return errors.New("worker reports require the exact run ID")
 	}
 	if *statusStr == string(state.StatusDone) {
 		if err := requireFix(cfg, *chatID, *noFixReason); err != nil {
@@ -1468,7 +1583,7 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		Status:      *statusStr,
 		Summary:     *summary,
 		PR:          evPR,
-		RunDir:      m.Dir,
+		RunDir:      m.Location(),
 		RexWindow:   m.RexWindowLabel,
 		Attachments: attachmentsNote,
 	})
@@ -1639,6 +1754,7 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 
 	rc := rex.NewClient(cfg.RexBinary)
 	decisions, err := reaper.Sweep(ctx, reaper.Options{
+		Remote:      remoteReaper(cfg),
 		RunsDir:     cfg.RunsDir,
 		TTL:         *ttl,
 		DryRun:      *dryRun,
@@ -2116,6 +2232,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			go func(c config.Config) {
 				defer reapBusy.Unlock()
 				decisions, err := reaper.Sweep(ctx, reaper.Options{
+					Remote:      remoteReaper(c),
 					RunsDir:     c.RunsDir,
 					TTL:         *reapTTL,
 					MaxRuns:     *reapMaxPerTick,

@@ -40,12 +40,18 @@ type ProcessStopper func(ctx context.Context, dir string) error
 // ProcessChecker reports PIDs currently working inside a run folder without killing them.
 type ProcessChecker func(ctx context.Context, dir string) ([]int, error)
 
+// RemoteSweep evaluates one remote run on the machine that owns its files.
+type RemoteSweep func(context.Context, state.RunManifest, time.Duration, bool) (Decision, error)
+
 // Options controls a reaper sweep.
 type Options struct {
-	RunsDir string
-	TTL     time.Duration
-	DryRun  bool
-	Now     time.Time
+	Remote                  RemoteSweep
+	WorkerChat, WorkerBlock string
+	WorkerStuck             bool
+	RunsDir                 string
+	TTL                     time.Duration
+	DryRun                  bool
+	Now                     time.Time
 	// MaxRuns caps how many eligible runs are evaluated per sweep (0 means unlimited).
 	MaxRuns     int
 	CheckGit    GitCheck
@@ -89,6 +95,32 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 	processed := 0
 	for _, m := range runs {
 		if m.Status == state.StatusRelinquished {
+			continue
+		}
+		if m.Worker || opts.WorkerChat != "" {
+			if !m.Worker || m.ChatID != opts.WorkerChat || m.RexBlockID != opts.WorkerBlock || m.Dir != filepath.Join(opts.RunsDir, m.ChatID) {
+				continue
+			}
+		}
+		if m.Worker && opts.WorkerStuck && m.Status == state.StatusActive {
+			// The controller's watch checks the remote pane. The worker independently enforces its own TTL below.
+			m.StuckReason = "controller marked this block stuck"
+		}
+		if m.Host != "" {
+			// The local directory only indexes this run. Never check, kill or remove anything here.
+			if opts.Remote == nil || m.Status == state.StatusKept || m.Status == state.StatusReaped ||
+				(m.Status == state.StatusActive && m.StuckReason == "") || opts.Now.Sub(m.UpdatedAt) < opts.TTL {
+				continue
+			}
+			if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
+				break
+			}
+			processed++
+			d, err := opts.Remote(ctx, m, opts.TTL, opts.DryRun)
+			if err != nil {
+				d = Decision{ChatID: m.ChatID, Action: "skipped", Reason: "remote reap failed: " + err.Error()}
+			}
+			decisions = append(decisions, d)
 			continue
 		}
 		if m.Status == state.StatusKept {

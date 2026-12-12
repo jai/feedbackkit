@@ -32,6 +32,10 @@ const (
 // RunManifest is persisted as `<run_dir>/run.json` so a reboot or crash can
 // resume the exact builder session in its own folder.
 type RunManifest struct {
+	// Host and RemoteDir belong to a controller index. Worker marks the actual remote checkout.
+	Host              string `json:"host,omitempty"`
+	RemoteDir         string `json:"remote_dir,omitempty"`
+	Worker            bool   `json:"worker,omitempty"`
 	Version           int    `json:"version"`
 	ChatID            string `json:"chat_id"`
 	App               string `json:"app"`
@@ -197,4 +201,12 @@ func FindByChat(runsDir, chatID string) (RunManifest, error) {
 		}
 	}
 	return RunManifest{}, os.ErrNotExist
+}
+
+// Location identifies where the Orchestrator must inspect files and grant push approval.
+func (m RunManifest) Location() string {
+	if m.Host != "" {
+		return m.Host + ":" + m.RemoteDir
+	}
+	return m.Dir
 }

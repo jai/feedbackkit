@@ -183,7 +183,7 @@ func TestWithGitSettingsSkipsATemplateThatIsNotAFolder(t *testing.T) {
 			t.Errorf("template %q: command = %q, want it unchanged", template, got)
 		}
 	}
-	want := []string{"env", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=init.templateDir", "GIT_CONFIG_VALUE_0=" + dir, "codex", "do it"}
+	want := []string{"env", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=init.templateDir", "GIT_CONFIG_VALUE_0=" + dir, "codex", "-c", `shell_environment_policy.set.GIT_CONFIG_COUNT="1"`, "-c", `shell_environment_policy.set.GIT_CONFIG_KEY_0="init.templateDir"`, "-c", `shell_environment_policy.set.GIT_CONFIG_VALUE_0="` + dir + `"`, "do it"}
 	if got := withGitSettings(command, nil, dir); !slices.Equal(got, want) {
 		t.Errorf("command = %q, want %q", got, want)
 	}
@@ -199,5 +199,19 @@ func TestLoadRuntimeGitTemplateDir(t *testing.T) {
 	}
 	if got := config.LoadRuntimeGitTemplateDir(dir); got != "/private/git-template" {
 		t.Errorf("template dir = %q", got)
+	}
+}
+
+func TestCodexGitTemplateWithIsolatedShell(t *testing.T) {
+	dir := t.TempDir()
+	original := []string{"env", "-u", "OPENAI_API_KEY", "CODEX_HOME=local", "codex", "--yolo", "task"}
+	cmd := withGitSettings(original, nil, dir)
+	for _, setting := range []string{`shell_environment_policy.set.GIT_CONFIG_COUNT="1"`, `shell_environment_policy.set.GIT_CONFIG_KEY_0="init.templateDir"`, `shell_environment_policy.set.GIT_CONFIG_VALUE_0="` + dir + `"`} {
+		if !slices.Contains(cmd, setting) {
+			t.Fatal(cmd)
+		}
+	}
+	if cmd[len(cmd)-1] != "task" || strings.Contains(strings.Join(cmd, " "), "set.CODEX_HOME") {
+		t.Fatal(cmd)
 	}
 }

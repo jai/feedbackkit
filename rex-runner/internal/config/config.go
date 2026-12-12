@@ -549,11 +549,9 @@ func LoadRuntimeGitTemplateDir(stateDir string) string {
 type IssueSettings struct {
 	// Enabled turns on triage at claim, the gates and the daily audit. FEEDBACK_ISSUES_ENABLED overrides it.
 	Enabled bool `json:"enabled"`
-	// Model is the judge's Claude model; Command is the claude CLI; ConfigDir is the judge's CLAUDE_CONFIG_DIR
-	// (empty: the builders' account, builder_config_dir).
-	Model     string `json:"model"`
-	Command   string `json:"command"`
-	ConfigDir string `json:"config_dir"`
+	// Optional Codex model and CLI overrides for issue judging.
+	Model   string `json:"model"`
+	Command string `json:"command"`
 	// DenyPatterns (regular expressions) and DenyNames are added to the gate for public repos.
 	DenyPatterns []string `json:"deny_patterns"`
 	DenyNames    []string `json:"deny_names"`
@@ -566,7 +564,7 @@ type IssueSettings struct {
 const DefaultIssueAuditHour = 2
 
 // DefaultIssueModel is the judge's model when config.json names none.
-const DefaultIssueModel = "claude-haiku-5-5"
+const DefaultIssueModel = "gpt-6.2-sol"
 
 // LoadIssueSettings reads config.json `issues` with its defaults.
 func LoadIssueSettings(stateDir string) IssueSettings {
@@ -582,7 +580,7 @@ func LoadIssueSettings(stateDir string) IssueSettings {
 	if v, ok := os.LookupEnv("FEEDBACK_ISSUES_ENABLED"); ok {
 		s.Enabled = parseBool(v, s.Enabled)
 	}
-	if strings.TrimSpace(s.Model) == "" {
+	if strings.TrimSpace(s.Model) == "" || strings.HasPrefix(s.Model, "claude-") {
 		s.Model = DefaultIssueModel
 	}
 	if s.AuditHour == nil || *s.AuditHour < 0 || *s.AuditHour > 23 {
@@ -592,8 +590,8 @@ func LoadIssueSettings(stateDir string) IssueSettings {
 	if strings.TrimSpace(s.AuditTZ) == "" {
 		s.AuditTZ = "UTC"
 	}
-	if strings.TrimSpace(s.ConfigDir) == "" {
-		s.ConfigDir = LoadRuntimeBuilderConfigDir(stateDir, strings.TrimSpace(os.Getenv("FEEDBACK_BUILDER_CONFIG_DIR")))
+	if filepath.Base(s.Command) == "claude" {
+		s.Command = ""
 	}
 	return s
 }

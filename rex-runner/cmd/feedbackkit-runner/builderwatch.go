@@ -268,7 +268,7 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 		Repo:      m.Repo,
 		Status:    inboxStatus,
 		Summary:   summary,
-		RunDir:    m.Dir,
+		RunDir:    m.Location(),
 		RexWindow: m.RexWindowLabel,
 	})
 	return reason, err
@@ -282,7 +282,12 @@ func checkBuilders(ctx context.Context, cfg config.Config, rc *rex.Client) {
 		return
 	}
 	for _, m := range runs {
-		if reason, err := checkBuilder(ctx, cfg, rc, m, time.Now()); err != nil {
+		builder, err := builderClient(cfg, rc, m)
+		if err != nil {
+			log.Printf("builder check %s: %v", m.ChatID, err)
+			continue
+		}
+		if reason, err := checkBuilder(ctx, cfg, builder, m, time.Now()); err != nil {
 			log.Printf("builder check %s: %v", m.ChatID, err)
 		} else if reason != "" {
 			log.Printf("builder %s stuck: %s", m.ChatID, reason)

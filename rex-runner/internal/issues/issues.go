@@ -144,7 +144,7 @@ type Report struct {
 	At    time.Time
 }
 
-// Judge answers one prompt with text. ClaudeJudge runs a cheap Claude model; tests give canned answers.
+// Judge answers one prompt with text. CodexJudge reads the final model response; tests give canned answers.
 type Judge interface {
 	Ask(ctx context.Context, prompt string) (string, error)
 }

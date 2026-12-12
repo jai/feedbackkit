@@ -29,7 +29,7 @@ import (
 var (
 	issueGitHub issues.GitHub = issues.GH{Do: issues.GHDo}
 	issueJudge                = func(s config.IssueSettings) issues.Judge {
-		return issues.ClaudeJudge{Bin: s.Command, Model: s.Model, ConfigDir: s.ConfigDir}
+		return issues.CodexJudge{Bin: s.Command, Model: s.Model}
 	}
 	issueNow = func() time.Time { return time.Now().UTC() }
 )

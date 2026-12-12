@@ -1,0 +1,411 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
+	"github.com/jai/feedbackkit/rex-runner/internal/rex"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+)
+
+const workerSession = "feedback-builders"
+
+type remoteConfig struct {
+	WorkspaceHost string   `json:"workspace_host"`
+	SSH           string   `json:"ssh"`
+	Rex           string   `json:"rex"`
+	LoadCommand   []string `json:"load_command"`
+	LoadAbove     float64  `json:"load_above"`
+}
+
+type workerConfig struct {
+	ControllerRunner string   `json:"controller_runner"`
+	Controller       string   `json:"controller"`
+	Rex              string   `json:"rex"`
+	LoadCommand      []string `json:"load_command"`
+}
+
+type placement struct {
+	Remote *remoteConfig `json:"remote_builder"`
+	Worker *workerConfig `json:"builder_worker"`
+}
+
+func readPlacement(cfg config.Config) (placement, error) {
+	var p placement
+	raw, err := os.ReadFile(filepath.Join(cfg.StateDir, "config.json"))
+	if os.IsNotExist(err) {
+		return p, nil
+	}
+	if err != nil {
+		return p, err
+	}
+	err = json.Unmarshal(raw, &p)
+	return p, err
+}
+
+type spawnJob struct {
+	ChatID, App, Repo, Branch, Kind, Dir, Prompt, Effort, Activity string
+	EffortSet, DryRun, BatchC                                      bool
+	Selection                                                      spawnModelSelection
+}
+
+var runID = regexp.MustCompile(`^fb_[a-zA-Z0-9_-]+$`)
+var sshAlias = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func (j spawnJob) eligible() bool {
+	return j.BatchC && runID.MatchString(j.ChatID) && j.Dir == "" &&
+		(j.Selection.ActualAgent == "codex" || j.Selection.ActualAgent == "claude")
+}
+
+func probe(ctx context.Context, cmd []string) ([]byte, error) {
+	if len(cmd) == 0 {
+		return nil, errors.New("missing load command")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, cmd[0], cmd[1:]...).Output()
+}
+
+func chooseHost(ctx context.Context, cfg config.Config, host string, j spawnJob) (*remoteConfig, error) {
+	if host == "local" || host == "auto" && !j.eligible() {
+		return nil, nil
+	}
+	p, err := readPlacement(cfg)
+	if err != nil {
+		return nil, err
+	}
+	r := p.Remote
+	if host == "auto" {
+		if r == nil || r.LoadAbove <= 0 {
+			return nil, nil
+		}
+		raw, err := probe(ctx, r.LoadCommand)
+		if err != nil {
+			return nil, fmt.Errorf("local load: %w", err)
+		}
+		load, err := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+		if err != nil || math.IsNaN(load) || math.IsInf(load, 0) || load < 0 {
+			return nil, errors.New("invalid local load")
+		}
+		if load <= r.LoadAbove {
+			return nil, nil
+		}
+	} else if r == nil || host != r.SSH {
+		return nil, errors.New("unknown builder host")
+	}
+	if !j.eligible() {
+		return nil, errors.New("remote spawn requires --batch-c, Codex or Claude, an fb_ run ID and no --dir")
+	}
+	if workspaceSettings(cfg.StateDir).Apps[j.App] != "" && !addressHost.MatchString(r.WorkspaceHost) {
+		return nil, errors.New("missing remote workspace_host")
+	}
+	if !sshAlias.MatchString(r.SSH) || r.Rex == "" {
+		return nil, errors.New("remote_builder needs ssh and rex")
+	}
+	return r, nil
+}
+
+func builderClient(cfg config.Config, rc *rex.Client, m state.RunManifest) (*rex.Client, error) {
+	if m.Host == "" {
+		return rc, nil
+	}
+	p, err := readPlacement(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if p.Remote == nil || p.Remote.SSH != m.Host || p.Remote.Rex == "" {
+		return nil, fmt.Errorf("missing Rex server for %s", m.Host)
+	}
+	return rc.OnServer(p.Remote.Rex), nil
+}
+
+func cmdCapture(ctx context.Context, cfg config.Config, args []string) error {
+	fs := flag.NewFlagSet("capture", flag.ContinueOnError)
+	id := fs.String("chat", "", "builder chat ID")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !filepath.IsLocal(*id) || filepath.Base(*id) != *id {
+		return errors.New("--chat is required")
+	}
+	m, err := state.FindByChat(cfg.RunsDir, *id)
+	if err != nil {
+		return err
+	}
+	if m.Status == state.StatusRelinquished {
+		return state.ErrRelinquished
+	}
+	rc, err := builderClient(cfg, rex.NewClient(cfg.RexBinary), m)
+	if err != nil {
+		return err
+	}
+	screen, err := rc.Capture(ctx, m.RexSessionID, m.RexBlockID)
+	if err == nil {
+		fmt.Println(screen)
+	}
+	return err
+}
+
+// Only constant subcommands cross the shell. Briefs and reports are JSON on stdin.
+func viaSSH(ctx context.Context, host, runner, command string, payload any) ([]byte, error) {
+	if runner == "" {
+		runner = "feedbackkit-runner"
+	}
+	if !sshAlias.MatchString(runner) || !sshAlias.MatchString(host) {
+		return nil, errors.New("invalid runner SSH alias")
+	}
+	input, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ForwardAgent=no", "--", host,
+		`$SHELL -lc 'exec `+runner+` `+command+`'`)
+	cmd.Stdin = bytes.NewReader(input)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("runner on %s: %w (%s)", host, err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+type workerRequest struct {
+	GateDigest string
+	Handoff    *runIdentity
+	Spawn      *spawnJob
+	Reap       *reapRequest
+}
+
+func gateDigest(cfg config.Config) (string, error) {
+	template := config.LoadRuntimeGitTemplateDir(cfg.StateDir)
+	path := filepath.Join(template, "hooks", "pre-push")
+	hook, err := os.Stat(path)
+	if !filepath.IsAbs(template) || err != nil || !hook.Mode().IsRegular() || hook.Mode().Perm()&0111 == 0 {
+		return "", errors.New("missing executable push gate")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+}
+
+func spawnRemote(ctx context.Context, cfg config.Config, r remoteConfig, j spawnJob) error {
+	dir := filepath.Join(cfg.RunsDir, j.ChatID)
+	if !j.DryRun {
+		if err := os.MkdirAll(cfg.RunsDir, 0700); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return fmt.Errorf("reserve new controller run: %w", err)
+		}
+		// Remove only an empty reservation on refusal. A retry also requires a fresh worker folder.
+		defer os.Remove(dir)
+	}
+	digest, err := gateDigest(cfg)
+	if err != nil {
+		return err
+	}
+	out, err := viaSSH(ctx, r.SSH, "", "_builder", workerRequest{Spawn: &j, GateDigest: digest})
+	if err != nil {
+		return err
+	}
+	if j.DryRun {
+		fmt.Printf("host=%s %s", r.SSH, out)
+		return nil
+	}
+	var m state.RunManifest
+	if err := json.Unmarshal(out, &m); err != nil {
+		return fmt.Errorf("check remote run before retry: %w", err)
+	}
+	if !m.Worker || m.ChatID != j.ChatID || m.RexBlockID == "" || m.RexSessionID == "" || m.Dir == "" {
+		return errors.New("unexpected worker manifest, check remote run before retry")
+	}
+	m.Worker, m.Host, m.RemoteDir, m.Dir = false, r.SSH, m.Dir, dir
+	if err := state.Save(m); err != nil {
+		return err
+	}
+	return recordSpawn(ctx, cfg, rex.NewClient(cfg.RexBinary).OnServer(r.Rex), m, j)
+}
+
+func cmdWorker(ctx context.Context, cfg config.Config) error {
+	p, err := readPlacement(cfg)
+	if err != nil {
+		return err
+	}
+	w := p.Worker
+	if w == nil || !sshAlias.MatchString(w.Controller) || w.Rex == "" {
+		return errors.New("builder_worker is not configured")
+	}
+	var req workerRequest
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return err
+	}
+	if id := req.Handoff; id != nil {
+		if !runID.MatchString(id.ChatID) || id.Block == "" {
+			return errors.New("invalid worker handoff")
+		}
+		dir := filepath.Join(cfg.RunsDir, id.ChatID)
+		m, err := state.Load(dir)
+		if err != nil || !m.Worker || m.Host != "" || m.RexBlockID != id.Block {
+			return errors.New("worker handoff mismatch")
+		}
+		return relinquishHere(m, dir)
+	}
+	if req.Reap != nil {
+		return reapHere(ctx, cfg, w, *req.Reap)
+	}
+	if req.Spawn == nil || !req.Spawn.eligible() {
+		return errors.New("only Batch C can run remotely")
+	}
+	return state.WithChatLock(cfg.StateDir, "remote-admission", func() error {
+		digest, err := gateDigest(cfg)
+		if err != nil {
+			return err
+		}
+		if req.GateDigest != digest {
+			return errors.New("worker and controller push gates differ")
+		}
+		runs, err := state.ListAll(cfg.RunsDir)
+		if err != nil {
+			return err
+		}
+		raw, err := probe(ctx, w.LoadCommand)
+		if err != nil {
+			return fmt.Errorf("worker load unavailable: %w", err)
+		}
+		if err := admit(raw, runs, time.Now()); err != nil {
+			return err
+		}
+		if !req.Spawn.DryRun {
+			if err := os.MkdirAll(cfg.RunsDir, 0700); err != nil {
+				return err
+			}
+		}
+		req.Spawn.Prompt += "\n\nRemote Batch C only. Do not use iOS Simulator, xcodebuild, apple-lint, Docker or Mac UI. Report blocked if required. Use the exact run ID " + req.Spawn.ChatID + " for reports."
+		return spawnHere(ctx, cfg, *req.Spawn, w)
+	})
+}
+
+func admit(raw []byte, runs []state.RunManifest, now time.Time) error {
+	var sample struct {
+		CPU      *float64  `json:"cpu_busy_30m"`
+		Swap     *float64  `json:"swap_gb"`
+		Pressure *float64  `json:"mem_pressure"`
+		Sampled  time.Time `json:"sampled_at"`
+		Stale    bool      `json:"stale"`
+	}
+	if err := json.Unmarshal(raw, &sample); err != nil || sample.Stale || now.Sub(sample.Sampled) > 15*time.Minute || sample.Sampled.After(now.Add(time.Minute)) || sample.CPU == nil || sample.Swap == nil || sample.Pressure == nil {
+		return errors.New("missing or stale worker load")
+	}
+	if *sample.CPU < 0 || *sample.Swap < 0 || *sample.Pressure < 0 || *sample.CPU > 90 || *sample.Swap > 4 || *sample.Pressure > 60 {
+		return fmt.Errorf("worker load refused: CPU %.1f%%, swap %.1f GB, pressure %.1f%%", *sample.CPU, *sample.Swap, *sample.Pressure)
+	}
+	n := 0
+	for _, m := range runs {
+		if m.Host == "" && !m.IsTerminal() && m.Status != state.StatusKept {
+			n++
+		}
+	}
+	if n >= 2 {
+		return errors.New("worker already has two builders")
+	}
+	return nil
+}
+
+type reportRequest struct {
+	Block string
+	Args  []string
+}
+
+func forwardReport(ctx context.Context, cfg config.Config, m state.RunManifest, args []string, status, summary, stage, pr string) error {
+	p, err := readPlacement(cfg)
+	if err != nil {
+		return err
+	}
+	if p.Worker == nil || m.RexBlockID == "" {
+		return errors.New("missing report controller")
+	}
+	out, err := viaSSH(ctx, p.Worker.Controller, p.Worker.ControllerRunner, "_report", reportRequest{m.RexBlockID, args})
+	if err != nil {
+		return err
+	}
+	fmt.Print(string(out))
+	m.Status, m.Summary, m.Stage = state.RunStatus(status), summary, stage
+	if pr != "" {
+		m.PR = pr
+	}
+	return state.Save(m)
+}
+
+type runIdentity struct{ ChatID, Block string }
+type reapRequest struct {
+	runIdentity
+	Stuck  bool
+	DryRun bool
+	TTL    time.Duration
+}
+
+func remoteReaper(cfg config.Config) reaper.RemoteSweep {
+	return func(ctx context.Context, m state.RunManifest, ttl time.Duration, dry bool) (reaper.Decision, error) {
+		var d reaper.Decision
+		if _, err := builderClient(cfg, rex.NewClient(cfg.RexBinary), m); err != nil {
+			return d, err
+		}
+		raw, err := viaSSH(ctx, m.Host, "", "_builder", workerRequest{Reap: &reapRequest{runIdentity{m.ChatID, m.RexBlockID}, m.StuckReason != "", dry, ttl}})
+		if err != nil {
+			return d, err
+		}
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return d, err
+		}
+		if d.ChatID != m.ChatID {
+			return d, errors.New("worker returned the wrong run")
+		}
+		if !dry {
+			switch d.Action {
+			case "kept":
+				m.Status, m.KeptReason = state.StatusKept, d.Reason
+			case "reaped", "wiped":
+				m.Status = state.StatusReaped
+			default:
+				return d, nil
+			}
+			err = state.Save(m)
+		}
+		return d, err
+	}
+}
+
+func reapHere(ctx context.Context, cfg config.Config, w *workerConfig, r reapRequest) error {
+	if !runID.MatchString(r.ChatID) || r.Block == "" {
+		return errors.New("invalid remote run")
+	}
+	decisions, err := reaper.Sweep(ctx, reaper.Options{RunsDir: cfg.RunsDir, TTL: r.TTL, DryRun: r.DryRun, WorkerChat: r.ChatID, WorkerBlock: r.Block, WorkerStuck: r.Stuck,
+		CloseWindow: rex.NewClient(cfg.RexBinary).OnServer(w.Rex).CloseWindow})
+	if err != nil {
+		return err
+	}
+	if len(decisions) != 1 {
+		return errors.New("no matching remote builder")
+	}
+	return json.NewEncoder(os.Stdout).Encode(decisions[0])
+}

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 var gitOwnerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
@@ -64,6 +65,9 @@ func withGitSettings(command []string, includes map[string]string, templateDir s
 		return command
 	}
 	settings = append([]string{"env", "GIT_CONFIG_COUNT=" + strconv.Itoa(len(settings)/2)}, settings...)
+	if templateDir != "" {
+		command = codexGitSettings(command, settings[1:])
+	}
 	if len(command) > 0 && command[0] == "env" {
 		// BSD env requires its options before variable assignments.
 		i := 1
@@ -83,4 +87,28 @@ func sortedKeys(m map[string]string) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// Codex may start tool shells with inherit=none. Pass only the Git settings we
+// generated to those shells, leaving the rest of the account's policy intact.
+func codexGitSettings(command, settings []string) []string {
+	for i := 0; i < len(command); i++ {
+		if command[i] == "env" || strings.Contains(command[i], "=") {
+			continue
+		}
+		if command[i] == "-u" {
+			i++
+			continue
+		}
+		if command[i] != "codex" {
+			break
+		}
+		result := slices.Clone(command[:i+1])
+		for _, assignment := range settings {
+			key, value, _ := strings.Cut(assignment, "=")
+			result = append(result, "-c", "shell_environment_policy.set."+key+"="+strconv.Quote(value))
+		}
+		return append(result, command[i+1:]...)
+	}
+	return command
 }

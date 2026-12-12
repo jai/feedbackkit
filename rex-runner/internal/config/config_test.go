@@ -117,9 +117,14 @@ func TestLoadRuntimePublicBaseURL(t *testing.T) {
 	}
 }
 
-func TestTheIssueJudgeRunsOnTheBuildersAccountFromTheEnvironment(t *testing.T) {
-	t.Setenv("FEEDBACK_BUILDER_CONFIG_DIR", "/tmp/builder-account")
-	if got := LoadIssueSettings(t.TempDir()).ConfigDir; got != "/tmp/builder-account" {
-		t.Fatalf("ConfigDir = %q", got)
+func TestIssueJudgeDefaultsAndLegacyClaudeSettings(t *testing.T) {
+	dir := t.TempDir()
+	for _, old := range []string{`{}`, `{"issues":{"command":"claude","model":"claude-haiku-5-5","config_dir":"unused"}}`} {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(old), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := LoadIssueSettings(dir); got.Model != "gpt-6.2-sol" || got.Command != "" {
+			t.Fatal(got)
+		}
 	}
 }

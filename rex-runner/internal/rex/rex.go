@@ -519,3 +519,13 @@ func (c *Client) StreamProgramStatus(ctx context.Context, sessionID string, onEv
 	}
 	return waitErr
 }
+
+// OnServer scopes Rex calls to another server. Never inspect a remote PID with local ps.
+func (c *Client) OnServer(server string) *Client {
+	return &Client{Bin: c.Bin, Exec: func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+		if server == "" || name != c.Bin {
+			return nil, fmt.Errorf("remote Rex command unavailable")
+		}
+		return c.Exec(ctx, stdin, name, append([]string{"-S", server}, args...)...)
+	}}
+}

@@ -20,6 +20,32 @@ Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-r
 - **Attachments reach the builders:** a claim is the one time the Worker hands over a message's screenshots (inline) and names its videos. `serve` saves both under `<runs dir>/_shots/<chat>/` and lists the saved paths on the inbox event's `attached:` line.
 - **Deterministic reaper:** every 10 minutes `feedbackkit-runner serve` (or `feedbackkit-runner reap`) sweeps a bounded batch of runs (default `--reap-max-per-tick 8`, one sweep at a time in its own goroutine) idle past the TTL (24 h). Active runs (not marked stuck) and `kept` runs are never touched. For eligible finished/reaped runs, it checks every git checkout inside the run folder for uncommitted changes, stashes, and unpushed commits, and refuses deletion whenever a process holds the folder or any symlink resolves outside `RunsDir`. Clean runs get their Rex tab closed and their checkouts/worktrees/build directories removed while preserving `run.json` and proof media; dirty runs record the skip reason in `run.json`. Use `feedbackkit-runner reap --dry-run` to preview removable paths and bytes freed.
 
+## Remote builders
+
+The controller keeps issue gates, workspace filing and both inboxes. A worker runs the same installed binary over
+SSH and opens only builder tabs in its dedicated Rex session. Each machine uses its own agent sign-ins, account
+selection, Git identity and installed Git template. Never transfer login files or runner credentials.
+
+- Add `--batch-c` only for tasks requiring **none** of iOS Simulator, xcodebuild, apple-lint, Docker or Mac UI.
+  This is a scheduling declaration independent of `--kind feature|fix|read-only`. Unclassified work stays local.
+  Use a new `fb_` run ID (a suffix is fine), no `--dir`, and Codex or Claude.
+- `spawn --host local` stays here. `--host <configured SSH alias>` requires eligibility and successful admission.
+  The default `--host auto` selects the worker for eligible tasks above the configured local load threshold.
+  A selected worker's refusal stops the spawn. Check both machines before retrying an interrupted dispatch.
+- In the controller's private `config.json`, set `remote_builder` with `ssh`, `rex` (worker Rex server),
+  `workspace_host` (worker thread-service ID for mapped apps), `load_command` (argv printing local one-minute load)
+  and `load_above` (positive threshold to enable automatic placement).
+- In the worker's private config, set `builder_worker` with `controller` (return SSH alias), `rex` (its own server),
+  and `load_command` (argv printing JSON with `sampled_at` in RFC 3339, `cpu_busy_30m`, `swap_gb`, `mem_pressure`).
+  Both login shells need the runner on PATH and noninteractive SSH. Set `git_template_dir` on both machines and
+  run `make install` on each. The worker refuses missing or stale readings (over 15 minutes), CPU over 90%,
+  swap over 4 GB, pressure over 60%, or two occupied slots. Admission is serialized on the worker.
+- `status` lists the remote location. `capture --chat <run-id>` and the builder watch use that host's Rex server.
+  The controller's run folder is only an index. The Orchestrator reviews the diff and creates `PUSH-OK` on the
+  **worker** in the displayed directory when granting GO. Use `report` with the exact run ID on the worker.
+  Reports return to the controller for normal checks and `drain`. Remote reports cannot upload local media.
+  `reap` checks the exact run and block on the worker before it can close a window or remove files.
+
 ## Filing builder threads at spawn
 
 Set `workspace_filing` in the private config with `host` (thread service host ID), `apps` (app slug to workspace name)
@@ -63,9 +89,10 @@ chat's repo, and the runner holds the work to it. Off by default; the setting ho
 roll back.
 
 - **Triage at claim.** A new chat's first message is sorted before the coordinator sees it. `[Release Clock]` alarms
-  and test pings need no model. Anything else goes to a cheap Claude model (`issues.model`, default
-  `claude-haiku-5-5`, through the `claude` CLI on its OAuth sign-in, with no tools, hooks or MCP servers), which calls
-  it a bug or a request and writes the issue's fields. Requests get no issue.
+  and test pings need no model. Anything else goes to a temporary, read-only Codex session
+  on the default local account (`issues.model`, default `gpt-6.2-sol`). It reads the prompt from stdin with apps,
+  hooks and the shell disabled. Only the final message reaches the existing classification and matching parsers.
+  Requests get no issue. A failed or invalid answer leaves triage pending.
 - **One issue per bug.** The model compares a bug with the repo's issues labeled `feedback` or `bug`, open and
   closed, from the last 180 days. At 0.8 or more the chat joins the matched issue: a closed one is reopened with the
   `regression` label. From 0.5 the new issue says `Possibly related: #N`. The chat is told which issue it has, and the
