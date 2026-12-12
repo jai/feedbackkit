@@ -37,7 +37,7 @@
     {
       "component": "rex-runner",
       "layer": "unit",
-      "runner": "make -C rex-runner test (go test; no CI workflow runs it)",
+      "runner": "make -C rex-runner test (rex-runner workflow)",
       "include": ["rex-runner/**/*_test.go"]
     }
   ],

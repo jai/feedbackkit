@@ -1,0 +1,35 @@
+name: rex-runner
+on:
+  push:
+    branches: [main]
+    paths: ["rex-runner/**", ".github/workflows/rex-runner.yml"]
+  pull_request:
+    paths: ["rex-runner/**", ".github/workflows/rex-runner.yml"]
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rex-runner
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: rex-runner/go.mod
+          cache: false
+      - run: make vet
+      - name: Provide lsof at the path used by the macOS runner
+        run: |
+          if ! command -v lsof >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y lsof
+          fi
+          if [ ! -x /usr/sbin/lsof ]; then
+            sudo ln -s "$(command -v lsof)" /usr/sbin/lsof
+          fi
+      - run: make test

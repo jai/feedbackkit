@@ -12,6 +12,7 @@ FeedbackKit follows Jai's personal CI standard ([personal-ci-standard.md](https:
 
 ## Test boundaries and ownership
 
+- Go runner: the separate `rex-runner` workflow runs `go vet` and uncached race tests on Ubuntu for pull requests and pushes to `main` that touch `rex-runner/` or the workflow itself. Locally, `make rex-runner-lint` and `make rex-runner-test` also run under `lint-kit` and `test-unit-kit`. Both environments select Go from `rex-runner/go.mod`.
 - Swift `FeedbackKitTests`: isolated request/delivery/sample logic, scripted HTTP, injected clock/build/preferences. `FeedbackKitIntegrationTests`: real preferences and local ACP/REST interactions. `FeedbackKitRenderingTests`: macOS pixel-rendering UI checks, run in the macOS UI lane before the app plan. Shared chat delivery tick rendering, generic controls and screenshot viewer gestures belong to AgentChatKit.
 - Worker: pure units with network disabled and shuffled order; local integration tests use actual SQLite/migrations or server/adapter contracts.
 - Sample Worker: isolated authentication/config units, network disabled and shuffled.

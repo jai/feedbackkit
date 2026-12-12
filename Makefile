@@ -108,6 +108,20 @@ runner-typecheck:
 runner-test:
 	$(PYTHON) -m pytest -q -p no:cacheprovider --disable-socket runner/tests/unit
 
+# Use the same Go version and recipes as the standalone rex-runner workflow.
+REX_GO = $(X) go@$(shell awk '$$1 == "go" {print $$2}' rex-runner/go.mod) --
+.PHONY: rex-runner-test rex-runner-lint
+rex-runner-test:
+	$(REX_GO) $(MAKE) -C rex-runner test
+rex-runner-lint:
+	$(REX_GO) $(MAKE) -C rex-runner vet
+
+# Include Go locally. GitHub runs it separately from the Xcode and release jobs.
+ifndef GITHUB_ACTIONS
+lint-kit: rex-runner-lint
+test-unit-kit: rex-runner-test
+endif
+
 # Repo-wide: GitHub workflows, shell scripts, and secrets in the staged changes.
 .PHONY: repo-fmt repo-lint
 repo-fmt:
