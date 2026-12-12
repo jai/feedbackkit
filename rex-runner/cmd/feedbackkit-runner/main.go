@@ -1926,6 +1926,31 @@ func handleClaimedWork(ctx context.Context, cfg config.Config, wc *worker.Client
 	return nil
 }
 
+func startInboxDrains(ctx context.Context, main, orchestrator func()) func() {
+	var drains sync.WaitGroup
+	drains.Go(func() { runInboxDrain(ctx, main) })
+	drains.Go(func() { runInboxDrain(ctx, orchestrator) })
+	return drains.Wait
+}
+
+// Each tab owns one ticker. A slow delivery can drop ticks for that tab
+// without delaying the other inbox or starting overlapping deliveries.
+func runInboxDrain(ctx context.Context, drain func()) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			drain()
+		}
+	}
+}
+
 func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	claimApps := fs.String("claim-apps", "", "comma-separated apps opted into Rex claiming (empty = observe only, Orca untouched)")
@@ -2131,8 +2156,10 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 		}()
 	}
 
-	drainTicker := time.NewTicker(5 * time.Second)
-	defer drainTicker.Stop()
+	// Even the first dashboard publication can stall. Start both drains
+	// independently of status publication and builder checks.
+	waitForDrains := startInboxDrains(ctx, tryDrainMain, tryDrainOrch)
+
 	statusTicker := time.NewTicker(15 * time.Second)
 	defer statusTicker.Stop()
 	builderTicker := time.NewTicker(30 * time.Second)
@@ -2154,11 +2181,9 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	for {
 		select {
 		case <-ctx.Done():
+			waitForDrains()
 			log.Println("serve stopping cleanly")
 			return nil
-		case <-drainTicker.C:
-			tryDrainMain()
-			tryDrainOrch()
 		case <-statusTicker.C:
 			cur := refreshCfg()
 			if cur.WorkerURL != "" && cur.RunnerToken != "" {
