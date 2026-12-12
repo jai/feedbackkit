@@ -205,39 +205,10 @@ mkdir -p tmp
 : >tmp/xcodebuild-test.log
 (
   until grep -q "Launch com.jaigovindani.feedbackkit.demo" tmp/xcodebuild-test.log 2>/dev/null; do sleep 1; done
-  echo "LAUNCHSAMPLE first launch seen at $(date -u +%T)"
-  sudo -n spindump -notarget 10 -o tmp/first-launch.spindump >/dev/null 2>&1 &
-  for i in $(seq 1 18); do
-    echo "LAUNCHSAMPLE t=$((i * 5))s $(date -u +%T) load=$(sysctl -n vm.loadavg) swap=$(sysctl -n vm.swapusage | tr -s ' ')"
-    echo "LAUNCHSAMPLE   pressure: $(memory_pressure -Q 2>/dev/null | tail -1) | vm: $(vm_stat | awk '/Pages free|Pages active|Pages occupied by compressor|Swapins|Swapouts|Pageins|Pageouts/{gsub(/\./,"");printf "%s=%s ", $(NF-1), $NF}')"
-    echo "LAUNCHSAMPLE   threads by state: $(ps -axM -o state= 2>/dev/null | cut -c1 | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
-    echo "LAUNCHSAMPLE   io: $(iostat -d -c 2 -w 1 2>/dev/null | tail -1 | tr -s ' ')"
-    top -l 2 -n 12 -o cpu -s 2 -stats pid,command,cpu,state | awk '/^PID/{n++} n==2' | sed 's/^/LAUNCHSAMPLE   /'
-    sleep 3
-  done
-  # The system logs around the first launch: who held it before the app process existed.
-  udid=$(printf '%s' "$destination" | sed -n 's/.*id=\([A-F0-9-]*\).*/\1/p')
-  sleep 60
-  echo "LAUNCHSIM simulator $udid log, first launch window:"
-  xcrun simctl spawn "$udid" log show --last 4m --style compact \
-    --predicate 'eventMessage CONTAINS[c] "feedbackkit.demo" OR process IN {"splashboardd", "managedappdistributiond", "installd"}' \
-    2>/dev/null | grep -vE "XCTAutomationSupport|FeedbackDemo\[" | head -250 | sed 's/^/LAUNCHSIM   /'
-  echo "LAUNCHSIM host log (testmanagerd, CoreSimulator, xcodebuild), first launch window:"
-  log show --last 4m --style compact \
-    --predicate '(process IN {"testmanagerd", "xcodebuild", "CoreSimulatorService", "simdiskimaged"}) AND (eventMessage CONTAINS[c] "launch" OR eventMessage CONTAINS[c] "feedbackkit.demo")' \
-    2>/dev/null | head -150 | sed 's/^/LAUNCHHOST   /'
-  until [ "$(grep -c "' started (Iteration 1" tmp/xcodebuild-test.log 2>/dev/null)" -ge 10 ]; do sleep 2; done
-  for i in 1 2 3; do
-    echo "LAUNCHSAMPLE baseline(10th test) $(date -u +%T) load=$(sysctl -n vm.loadavg) swap=$(sysctl -n vm.swapusage | tr -s ' ')"
-    echo "LAUNCHSAMPLE   pressure: $(memory_pressure -Q 2>/dev/null | tail -1) | threads by state: $(ps -axM -o state= 2>/dev/null | cut -c1 | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
-    echo "LAUNCHSAMPLE   io: $(iostat -d -c 2 -w 1 2>/dev/null | tail -1 | tr -s ' ')"
-    sleep 5
-  done
-  wait
-  if [ -f tmp/first-launch.spindump ]; then
-    echo "LAUNCHSAMPLE spindump CPU by process:"
-    awk '/^Process:/{p=$2" "$3} /^CPU Time:/{print $3, p}' tmp/first-launch.spindump | sort -rn | head -25 | sed 's/^/LAUNCHSAMPLE   /'
-  fi
+  pid=$(pgrep -x xcodebuild | head -1)
+  echo "Sampling launch request at $(date -u +%T)"
+  sample "$pid" 12 20 -file tmp/launch.sample >/dev/null 2>&1
+  grep -iE 'launch|snapshot|symbol|device|package|simulator|debugger|swiftpm|lldb|testing|xcbuild' tmp/launch.sample | grep -F '(in ' | cut -c1-260 | head -120
 ) &
 sampler=$!
 xcodebuild test \
@@ -254,6 +225,10 @@ xcodebuild test \
   -jobs "$jobs" 2>&1 | tee tmp/xcodebuild-test.log
 primary_status=${PIPESTATUS[0]}
 kill "$sampler" 2>/dev/null || true
+if [ "$platform" = ios ] || [ "$platform" = ipad ]; then
+  xcrun xcresulttool export diagnostics --path "$primary_result" --output-path tmp/launch-times
+  find tmp/launch-times -name 'Session*.log' -exec grep -hE 'received application launch request:|Stored token .* for launch|Installing app at path|Installed app at path|Launching app with identifier:|tracking pid |Invoking receipt with|Xcode confirmed launch|Timed out while launching' {} + | sed -E 's/( at path:|launch request:| and options:| at \/).*$/.../' | head -35
+fi
 set -e
 
 if [ ! -d "$primary_result" ]; then
