@@ -56,7 +56,7 @@ repos:
       # Reuse the same selectors and commands for areas missed by the hooks above.
       - id: lint-deletions
         name: Check areas affected by removed files
-        entry: python3 -I scripts/lint_deletions.py
+        entry: mise exec -- python -I scripts/lint_deletions.py
         language: system
         pass_filenames: false
         always_run: true
