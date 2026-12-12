@@ -32,6 +32,10 @@ import (
 //     file next to the inbox: later drains, also from a restarted runner, look for that evidence again
 //     and re-send only after deliveryResendAfter. A file lock keeps two processes from delivering at once.
 
+// The hub may run eight successive Rex commands (including a capture
+// fallback) at up to 20s each. Allow another 20s for startup and the reply.
+const inboxSubmitTimeout = 3 * time.Minute
+
 var errAgentNotLive = errors.New("agent not live in tab")
 var errInboxDraft = errors.New("waiting for an empty agent input box")
 var errInboxRetry = errors.New("pager-hub inbox retry")
@@ -76,12 +80,13 @@ func agentLiveReason(proc *rex.BlockProcessInfo, downReason string) string {
 // pendingDelivery is a batch typed into a tab whose take has not been confirmed yet. It is kept in a
 // file next to the inbox, so a restarted runner or a separate `drain` sees it and does not type it again.
 type pendingDelivery struct {
-	BlockID  string    `json:"block_id"`
-	NextLine int       `json:"next_line"`
-	Count    int       `json:"count"`
-	SentAt   time.Time `json:"sent_at"`
-	Sends    int       `json:"sends"`
-	Alerted  bool      `json:"alerted,omitempty"`
+	BlockID    string    `json:"block_id"`
+	NextLine   int       `json:"next_line"`
+	Count      int       `json:"count"`
+	SentAt     time.Time `json:"sent_at"`
+	RetryAfter time.Time `json:"retry_after,omitzero"`
+	Sends      int       `json:"sends"`
+	Alerted    bool      `json:"alerted,omitempty"`
 	// Entered means Enter was possible, so wait before retrying. Older
 	// records without Entered were paste-only and can retry immediately.
 	Entered bool `json:"entered,omitempty"`
@@ -277,7 +282,7 @@ func submitInbox(ctx context.Context, run rex.ExecFunc, job inboxJob) (mayHaveEn
 	if err != nil {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, inboxSubmitTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -289,6 +294,9 @@ func submitInbox(ctx context.Context, run rex.ExecFunc, job inboxJob) (mayHaveEn
 		var lookup *exec.Error
 		var path *os.PathError
 		notStarted := errors.As(err, &lookup) || (errors.As(err, &path) && path.Op == "fork/exec")
+		if ctx.Err() != nil {
+			err = errors.Join(ctx.Err(), err)
+		}
 		return !notStarted, fmt.Errorf("submit inbox to pager-hub: %w", err)
 	}
 	var result struct {
@@ -329,7 +337,11 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 			log.Printf("%s took the batch of %d event(s) sent %s ago", spec.Role, p.Count, deliveryNow().Sub(p.SentAt).Round(time.Second))
 			return p.Count, nil
 		}
-		if deliveryNow().Sub(p.SentAt) < deliveryResendAfter {
+		retryAfter := p.RetryAfter
+		if retryAfter.IsZero() { // Pending record from an older runner.
+			retryAfter = p.SentAt.Add(deliveryResendAfter)
+		}
+		if deliveryNow().Before(retryAfter) {
 			return 0, nil
 		}
 		if p.Sends >= deliveryMaxSends {
@@ -375,6 +387,8 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	np := &pendingDelivery{
 		SessionID: tab.SessionID, BlockID: tab.BlockID, PID: job.PID,
 		NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends, Entered: true,
+		// A crash during submit can leave a child still sending.
+		RetryAfter: sentAt.Add(inboxSubmitTimeout + deliveryResendAfter),
 	}
 	if err := setPending(q, np); err != nil {
 		return 0, err
@@ -390,9 +404,12 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 			return 0, err
 		}
 		err = errors.Join(err, restoreErr)
-	} else if err == nil {
-		np.Submitted = true
-		err = setPending(q, np)
+	} else {
+		// Keep the original turn baseline but wait a full retry interval
+		// from completion, even when the hub reply was lost.
+		np.Submitted = err == nil
+		np.RetryAfter = deliveryNow().Add(deliveryResendAfter)
+		err = errors.Join(err, setPending(q, np))
 	}
 	if err != nil {
 		alertBlockedDrain(spec.Role, len(events), "Inbox delivery could not be confirmed. Check that pager-hub is installed and responding.")

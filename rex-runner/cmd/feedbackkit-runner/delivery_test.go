@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
@@ -151,6 +152,56 @@ func TestDrainKeepsEventsWhenTabRunsAShell(t *testing.T) {
 	}
 	if pendingCount(t, q) != 1 {
 		t.Fatal("event was not kept queued")
+	}
+}
+
+func TestSlowInboxSubmission(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timeout=%v", timeout), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, q, _ := deliveryTestSetup(t)
+				deliveryNow = time.Now
+				fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
+				rc := fake.client()
+				run := rc.Exec
+				calls := 0
+				rc.Exec = func(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+					if name == rc.Bin {
+						return run(ctx, in, name, args...)
+					}
+					calls++
+					select {
+					case <-time.After(150 * time.Second):
+					case <-ctx.Done():
+						t.Fatalf("hub interrupted during slow pane checks: %v", ctx.Err())
+					}
+					if timeout {
+						select {
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						case <-time.After(time.Minute):
+							t.Fatal("hung hub was not stopped")
+						}
+					}
+					fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: time.Now()}}
+					return []byte(`{"status":"submitted"}`), nil
+				}
+				n, err := drainInbox(t.Context(), cfg, rc)
+				if !timeout {
+					if err != nil || n != 1 || pendingCount(t, q) != 0 || calls != 1 {
+						t.Fatalf("slow receipt: acked=%d calls=%d err=%v", n, calls, err)
+					}
+					return
+				}
+				if !errors.Is(err, context.DeadlineExceeded) || n != 0 || pendingCount(t, q) != 1 {
+					t.Fatalf("timeout: acked=%d err=%v", n, err)
+				}
+				time.Sleep(deliveryResendAfter - time.Second)
+				if n, err = drainInbox(t.Context(), cfg, rc); n != 0 || err != nil || calls != 1 {
+					t.Fatalf("retried too soon after timeout: acked=%d calls=%d err=%v", n, calls, err)
+				}
+			})
+		})
 	}
 }
 
