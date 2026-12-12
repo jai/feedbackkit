@@ -1173,6 +1173,11 @@ func spawnHere(ctx context.Context, cfg config.Config, job spawnJob, worker *wor
 	if runDir == "" {
 		runDir = filepath.Join(cfg.RunsDir, job.ChatID)
 	}
+	if worker == nil {
+		if _, err := os.Stat(filepath.Join(runDir, pendingFile)); !os.IsNotExist(err) {
+			return errors.New("remote dispatch pending, run reap to reconcile")
+		}
+	}
 	if existing, err := state.Load(runDir); err == nil && existing.Status == state.StatusRelinquished {
 		return state.ErrRelinquished
 	}
@@ -1276,6 +1281,7 @@ func spawnHere(ctx context.Context, cfg config.Config, job spawnJob, worker *wor
 	m := state.RunManifest{
 		Version:           1,
 		Worker:            worker != nil,
+		DispatchID:        job.DispatchID,
 		ChatID:            job.ChatID,
 		App:               job.App,
 		Repo:              job.Repo,
@@ -1752,6 +1758,9 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	limit := fs.Int("limit", 0, "maximum eligible runs to evaluate in this sweep (0 = unlimited)")
 	_ = fs.Parse(args)
 
+	if !*dryRun {
+		reconcilePending(ctx, cfg)
+	}
 	rc := rex.NewClient(cfg.RexBinary)
 	decisions, err := reaper.Sweep(ctx, reaper.Options{
 		Remote:      remoteReaper(cfg),
@@ -2231,6 +2240,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			}
 			go func(c config.Config) {
 				defer reapBusy.Unlock()
+				reconcilePending(ctx, c)
 				decisions, err := reaper.Sweep(ctx, reaper.Options{
 					Remote:      remoteReaper(c),
 					RunsDir:     c.RunsDir,

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,15 +20,30 @@ func TestAdmissionBoundariesAndMissingData(t *testing.T) {
 	now := time.Now().UTC()
 	sample := `{"cpu_busy_30m":90,"swap_gb":4,"mem_pressure":60,"sampled_at":"` + now.Format(time.RFC3339) + `"}`
 	active := state.RunManifest{Status: state.StatusActive}
-	if err := admit([]byte(sample), []state.RunManifest{active, {Status: state.StatusDone}}, now); err != nil {
+	for _, tc := range []struct {
+		process string
+		refuse  bool
+	}{
+		{`{"foreground":{"name":"codex","pid":22}}`, true},
+		{`{"last_exit":{"exit_code":0}}`, false},
+		{`{}`, true},
+	} {
+		rc := &rex.Client{Exec: func(context.Context, []byte, string, ...string) ([]byte, error) { return []byte(tc.process), nil }}
+		runs := []state.RunManifest{active, {Status: state.StatusRelinquished, Worker: true}}
+		err := admit([]byte(sample), runs, now, func(m state.RunManifest) bool { return stillRunning(context.Background(), rc, m) })
+		if (err != nil) != tc.refuse {
+			t.Fatal(tc, err)
+		}
+	}
+	if err := admit([]byte(sample), []state.RunManifest{active, {Status: state.StatusDone}}, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"", "{}", strings.Replace(sample, ":90", ":90.1", 1), strings.Replace(sample, ":4,", ":4.1,", 1), strings.Replace(sample, ":60,", ":60.1,", 1), strings.Replace(sample, ":90", ":null", 1), strings.Replace(sample, ":4,", ":-1,", 1)} {
-		if admit([]byte(bad), nil, now) == nil {
+		if admit([]byte(bad), nil, now, nil) == nil {
 			t.Fatal("admitted", bad)
 		}
 	}
-	if admit([]byte(sample), []state.RunManifest{active, active}, now) == nil || admit([]byte(sample), nil, now.Add(16*time.Minute)) == nil {
+	if admit([]byte(sample), []state.RunManifest{active, active}, now, nil) == nil || admit([]byte(sample), nil, now.Add(16*time.Minute), nil) == nil {
 		t.Fatal("two active or stale metrics")
 	}
 }
@@ -138,10 +155,25 @@ func TestWorkerGateAndBoundReport(t *testing.T) {
 	if err := os.Chmod(hook, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := gateDigest(cfg); err == nil {
+		t.Fatal("accepted missing policy")
+	}
+	policy := filepath.Join(template, "feedbackkit-public-policy.json")
+	if err := os.WriteFile(policy, []byte(`{"repos":[],"allowed_emails":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	digest, err := gateDigest(cfg)
 	if err != nil || len(digest) != 64 {
 		t.Fatal(digest, err)
 	}
+	if err := os.WriteFile(policy, []byte(`{"repos":["example/project"],"allowed_emails":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changedPolicy, err := gateDigest(cfg)
+	if err != nil || changedPolicy == digest {
+		t.Fatal("ignored policy change", err)
+	}
+	digest = changedPolicy
 	if err := os.WriteFile(hook, []byte("changed"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -166,5 +198,89 @@ func TestWorkerGateAndBoundReport(t *testing.T) {
 	}
 	if got, err := state.Load(m.Dir); err != nil || got.Status != state.StatusDone {
 		t.Fatal(got, err)
+	}
+}
+
+func TestMissingPolicyBlocksPublicPush(t *testing.T) {
+	template, _, _ := setupPublicGit(t)
+	if err := os.Remove(filepath.Join(template, "feedbackkit-public-policy.json")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(filepath.Join(template, "hooks", "pre-push"), "origin", publicCloneURL).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "policy could not be read") {
+		t.Fatal(err, string(out))
+	}
+}
+
+func TestLostSSHResponse(t *testing.T) {
+	// Run the worker lookup through a test SSH shim. Simulate losing the reply
+	// after saving a live block, then a second outage during reconciliation.
+	if root := os.Getenv("TEST_DISPATCH_WORKER"); root != "" {
+		var req workerRequest
+		if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		worker := config.Config{StateDir: root, RunsDir: root}
+		if req.Lookup != nil {
+			if os.Getenv("TEST_DISPATCH_OFFLINE") != "" {
+				os.Exit(255)
+			}
+			if err := lookupDispatch(worker, *req.Lookup); err != nil {
+				t.Fatal(err)
+			}
+			os.Exit(0)
+		}
+		j := req.Spawn
+		if j.ChatID == "fb_lost" {
+			m := state.RunManifest{Worker: true, DispatchID: j.DispatchID, ChatID: j.ChatID, Dir: filepath.Join(root, j.ChatID), Status: state.StatusActive, RexSessionID: "session", RexBlockID: "block"}
+			if err := state.Save(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		os.Exit(255)
+	}
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	remote := remoteConfig{SSH: "worker", Rex: "server"}
+	template, _, _ := setupPublicGit(t)
+	if err := state.WriteAtomic(filepath.Join(cfg.StateDir, "config.json"), map[string]any{"git_template_dir": template, "remote_builder": remote}); err != nil {
+		t.Fatal(err)
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	t.Setenv("TEST_DISPATCH_BIN", bin)
+	t.Setenv("TEST_DISPATCH_WORKER", root)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(root, "ssh"), []byte("#!/bin/sh\nexec \"$TEST_DISPATCH_BIN\" -test.run '^TestLostSSHResponse$'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, id := range []string{"fb_lost", "fb_refused"} {
+		if err := spawnRemote(ctx, cfg, remote, spawnJob{ChatID: id}); err == nil {
+			t.Fatal("expected SSH failure")
+		}
+		dir := filepath.Join(cfg.RunsDir, id)
+		t.Setenv("TEST_DISPATCH_OFFLINE", "1")
+		reconcilePending(ctx, cfg)
+		if _, err := os.Stat(filepath.Join(dir, pendingFile)); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TEST_DISPATCH_OFFLINE", "")
+		reconcilePending(ctx, cfg)
+		if id == "fb_refused" {
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatal("stale reservation", err)
+			}
+			continue
+		}
+		m, err := state.Load(dir)
+		if err != nil || m.Host != remote.SSH || m.Worker || m.RexBlockID != "block" || m.RemoteDir == "" || m.DispatchID == "" {
+			t.Fatal(m, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, pendingFile)); !os.IsNotExist(err) {
+			t.Fatal("pending after adoption", err)
+		}
 	}
 }

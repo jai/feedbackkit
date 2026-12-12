@@ -59,13 +59,8 @@ func TestIssue414SpawnedBuildersAlwaysReceivePushGate(t *testing.T) {
 }
 
 func TestIssue414PrePushHook(t *testing.T) {
-	template, err := filepath.Abs("../../git-template")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_COUNT", "0")
+	// Use the installed template, including its generated public policy.
+	template, _, _ := setupPublicGit(t)
 	for _, tc := range []struct {
 		name, chatID, branch string
 		approved, blocked    bool

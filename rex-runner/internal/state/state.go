@@ -33,6 +33,7 @@ const (
 // resume the exact builder session in its own folder.
 type RunManifest struct {
 	// Host and RemoteDir belong to a controller index. Worker marks the actual remote checkout.
+	DispatchID        string `json:"dispatch_id,omitempty"`
 	Host              string `json:"host,omitempty"`
 	RemoteDir         string `json:"remote_dir,omitempty"`
 	Worker            bool   `json:"worker,omitempty"`

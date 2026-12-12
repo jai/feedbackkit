@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"os/exec"
@@ -59,6 +60,7 @@ func readPlacement(cfg config.Config) (placement, error) {
 }
 
 type spawnJob struct {
+	DispatchID                                                     string
 	ChatID, App, Repo, Branch, Kind, Dir, Prompt, Effort, Activity string
 	EffortSet, DryRun, BatchC                                      bool
 	Selection                                                      spawnModelSelection
@@ -188,6 +190,7 @@ func viaSSH(ctx context.Context, host, runner, command string, payload any) ([]b
 }
 
 type workerRequest struct {
+	Lookup     *pendingDispatch
 	GateDigest string
 	Handoff    *runIdentity
 	Spawn      *spawnJob
@@ -205,45 +208,162 @@ func gateDigest(cfg config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+	policy, err := os.ReadFile(filepath.Join(template, "feedbackkit-public-policy.json"))
+	if err != nil {
+		return "", err
+	}
+	if !json.Valid(policy) {
+		return "", errors.New("invalid public Git policy")
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%x%x", sha256.Sum256(raw), sha256.Sum256(policy))
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+const pendingFile = ".remote-pending"
+
+type pendingDispatch struct{ Host, ChatID, DispatchID string }
+
 func spawnRemote(ctx context.Context, cfg config.Config, r remoteConfig, j spawnJob) error {
+	digest, err := gateDigest(cfg)
+	if err != nil {
+		return err
+	}
+	if j.DryRun {
+		out, err := viaSSH(ctx, r.SSH, "", "_builder", workerRequest{Spawn: &j, GateDigest: digest})
+		if err == nil {
+			fmt.Printf("host=%s %s\n", r.SSH, out)
+		}
+		return err
+	}
+	reconcilePending(ctx, cfg)
+	j.DispatchID = newUUIDv4()
+	pending := pendingDispatch{r.SSH, j.ChatID, j.DispatchID}
 	dir := filepath.Join(cfg.RunsDir, j.ChatID)
-	if !j.DryRun {
+	var m state.RunManifest
+	err = state.WithChatLock(cfg.StateDir, "dispatch-"+j.ChatID, func() error {
 		if err := os.MkdirAll(cfg.RunsDir, 0700); err != nil {
 			return err
 		}
 		if err := os.Mkdir(dir, 0700); err != nil {
 			return fmt.Errorf("reserve new controller run: %w", err)
 		}
-		// Remove only an empty reservation on refusal. A retry also requires a fresh worker folder.
-		defer os.Remove(dir)
-	}
-	digest, err := gateDigest(cfg)
+		if err := state.WriteAtomic(filepath.Join(dir, pendingFile), pending); err != nil {
+			_ = os.Remove(dir)
+			return err
+		}
+		out, err := viaSSH(ctx, r.SSH, "", "_builder", workerRequest{Spawn: &j, GateDigest: digest})
+		if err != nil {
+			return fmt.Errorf("dispatch pending reconciliation: %w", err)
+		}
+		if err := json.Unmarshal(out, &m); err != nil {
+			return err
+		}
+		return indexDispatch(dir, pending, &m)
+	})
 	if err != nil {
-		return err
-	}
-	out, err := viaSSH(ctx, r.SSH, "", "_builder", workerRequest{Spawn: &j, GateDigest: digest})
-	if err != nil {
-		return err
-	}
-	if j.DryRun {
-		fmt.Printf("host=%s %s", r.SSH, out)
-		return nil
-	}
-	var m state.RunManifest
-	if err := json.Unmarshal(out, &m); err != nil {
-		return fmt.Errorf("check remote run before retry: %w", err)
-	}
-	if !m.Worker || m.ChatID != j.ChatID || m.RexBlockID == "" || m.RexSessionID == "" || m.Dir == "" {
-		return errors.New("unexpected worker manifest, check remote run before retry")
-	}
-	m.Worker, m.Host, m.RemoteDir, m.Dir = false, r.SSH, m.Dir, dir
-	if err := state.Save(m); err != nil {
 		return err
 	}
 	return recordSpawn(ctx, cfg, rex.NewClient(cfg.RexBinary).OnServer(r.Rex), m, j)
+}
+
+func indexDispatch(dir string, pending pendingDispatch, m *state.RunManifest) error {
+	if !m.Worker || m.Host != "" || m.ChatID != pending.ChatID || m.DispatchID == "" || m.DispatchID != pending.DispatchID || m.RexBlockID == "" || m.RexSessionID == "" || m.Dir == "" {
+		return errors.New("unexpected worker manifest, check remote run before retry")
+	}
+	m.Worker, m.Host, m.RemoteDir, m.Dir = false, pending.Host, m.Dir, dir
+	if err := state.Save(*m); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, pendingFile))
+}
+
+// SSH can lose the response after the worker saved a live builder. Never replay
+// the brief. Look up the exact dispatch under the worker's admission lock.
+func reconcilePending(ctx context.Context, cfg config.Config) {
+	dirs, err := os.ReadDir(cfg.RunsDir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("remote reservations: %v", err)
+		}
+		return
+	}
+	for _, entry := range dirs {
+		if !entry.IsDir() || !runID.MatchString(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(cfg.RunsDir, entry.Name(), pendingFile)
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			continue
+		}
+		err := state.WithChatLock(cfg.StateDir, "dispatch-"+entry.Name(), func() error {
+			data, err := os.ReadFile(path)
+			if os.IsNotExist(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var pending pendingDispatch
+			if json.Unmarshal(data, &pending) != nil || pending.ChatID != entry.Name() || pending.DispatchID == "" {
+				return errors.New("invalid remote reservation")
+			}
+			dir := filepath.Dir(path)
+			if saved, err := state.Load(dir); err == nil && saved.DispatchID == pending.DispatchID {
+				return os.Remove(path)
+			} else if !os.IsNotExist(err) {
+				return errors.New("controller run conflict")
+			}
+			p, err := readPlacement(cfg)
+			if err != nil || p.Remote == nil || p.Remote.SSH != pending.Host {
+				return errors.New("remote placement changed")
+			}
+			out, err := viaSSH(ctx, pending.Host, "", "_builder", workerRequest{Lookup: &pending})
+			if err != nil {
+				return err
+			}
+			var m *state.RunManifest
+			if err := json.Unmarshal(out, &m); err != nil {
+				return err
+			}
+			if m == nil { // Confirmed refusal or no matching dispatch.
+				if err := os.Remove(path); err != nil {
+					return err
+				}
+				return os.Remove(dir)
+			}
+			if err := indexDispatch(dir, pending, m); err != nil {
+				return err
+			}
+			if !m.IsTerminal() {
+				queueFiling(cfg, *m, p.Remote.WorkspaceHost, m.RemoteDir)
+			}
+			log.Printf("recovered remote dispatch %s (%s)", m.ChatID, m.RexBlockID)
+			return nil
+		})
+		if err != nil {
+			log.Printf("reconcile %s: %v", entry.Name(), err)
+		}
+	}
+}
+
+func lookupDispatch(cfg config.Config, pending pendingDispatch) error {
+	if !runID.MatchString(pending.ChatID) || pending.DispatchID == "" {
+		return errors.New("invalid dispatch")
+	}
+	return state.WithChatLock(cfg.StateDir, "remote-admission", func() error {
+		m, err := state.Load(filepath.Join(cfg.RunsDir, pending.ChatID))
+		if os.IsNotExist(err) || (err == nil && (m.DispatchID != pending.DispatchID || m.Status == state.StatusFailed && m.RexBlockID == "")) {
+			return json.NewEncoder(os.Stdout).Encode(nil)
+		}
+		if err != nil {
+			return err
+		}
+		if resolved, e := filepath.EvalSymlinks(m.Dir); e == nil {
+			m.Dir = resolved
+		}
+		return json.NewEncoder(os.Stdout).Encode(m)
+	})
 }
 
 func cmdWorker(ctx context.Context, cfg config.Config) error {
@@ -258,6 +378,9 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 	var req workerRequest
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 		return err
+	}
+	if req.Lookup != nil {
+		return lookupDispatch(cfg, *req.Lookup)
 	}
 	if id := req.Handoff; id != nil {
 		if !runID.MatchString(id.ChatID) || id.Block == "" {
@@ -292,7 +415,9 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 		if err != nil {
 			return fmt.Errorf("worker load unavailable: %w", err)
 		}
-		if err := admit(raw, runs, time.Now()); err != nil {
+		if err := admit(raw, runs, time.Now(), func(m state.RunManifest) bool {
+			return stillRunning(ctx, rex.NewClient(cfg.RexBinary).OnServer(w.Rex), m)
+		}); err != nil {
 			return err
 		}
 		if !req.Spawn.DryRun {
@@ -305,7 +430,19 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 	})
 }
 
-func admit(raw []byte, runs []state.RunManifest, now time.Time) error {
+// Only check process liveness for capacity. Never inspect or close a handed-off pane.
+func stillRunning(ctx context.Context, rc *rex.Client, m state.RunManifest) bool {
+	proc, err := rc.BlockProcess(ctx, m.RexSessionID, m.RexBlockID)
+	if err != nil {
+		return !rex.IsBlockNotFound(err)
+	}
+	if proc.Foreground != nil {
+		return !proc.Foreground.IsShell()
+	}
+	return proc.LastExit == nil
+}
+
+func admit(raw []byte, runs []state.RunManifest, now time.Time, live func(state.RunManifest) bool) error {
 	var sample struct {
 		CPU      *float64  `json:"cpu_busy_30m"`
 		Swap     *float64  `json:"swap_gb"`
@@ -321,7 +458,10 @@ func admit(raw []byte, runs []state.RunManifest, now time.Time) error {
 	}
 	n := 0
 	for _, m := range runs {
-		if m.Host == "" && !m.IsTerminal() && m.Status != state.StatusKept {
+		if m.Host != "" {
+			continue
+		}
+		if m.Status == state.StatusRelinquished && live(m) || !m.IsTerminal() && m.Status != state.StatusKept {
 			n++
 		}
 	}

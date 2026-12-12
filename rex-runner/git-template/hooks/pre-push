@@ -102,8 +102,7 @@ def main():
     path = Path(__file__).resolve().parent.parent / "feedbackkit-public-policy.json"
     try:
         policy = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        return 0
+    # Without the policy we cannot distinguish public destinations from private ones.
     except (OSError, ValueError):
         print("Push blocked. The public Git policy could not be read.", file=sys.stderr)
         return 1
