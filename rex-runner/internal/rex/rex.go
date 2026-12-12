@@ -276,27 +276,9 @@ func (c *Client) CloseWindow(ctx context.Context, sessionID, windowID string) er
 	return err
 }
 
-// SendPrompt types text into a Rex block and presses Enter to submit it.
-func (c *Client) SendPrompt(ctx context.Context, sessionID, blockID, text string) error {
-	if strings.TrimSpace(text) == "" {
-		return errors.New("empty prompt text")
-	}
-	if _, err := c.Exec(ctx, []byte(text), c.Bin, "send", "-s", sessionID, "-b", blockID); err != nil {
-		return err
-	}
-	_, err := c.Exec(ctx, nil, c.Bin, "send-key", "-s", sessionID, "-b", blockID, "enter")
-	return err
-}
-
-// SendText types text into a Rex block without pressing Enter.
-func (c *Client) SendText(ctx context.Context, sessionID, blockID, text string) error {
-	_, err := c.Exec(ctx, []byte(text), c.Bin, "send", "-s", sessionID, "-b", blockID)
-	return err
-}
-
-// SendKey sends one named key (e.g. "escape", "enter") to a Rex block.
-func (c *Client) SendKey(ctx context.Context, sessionID, blockID, key string) error {
-	_, err := c.Exec(ctx, nil, c.Bin, "send-key", "-s", sessionID, "-b", blockID, key)
+// DismissDialog is the watchdog's Escape for a non-destructive modal.
+func (c *Client) DismissDialog(ctx context.Context, sessionID, blockID string) error {
+	_, err := c.Exec(ctx, nil, c.Bin, "send-key", "-s", sessionID, "-b", blockID, "escape")
 	return err
 }
 

@@ -678,7 +678,7 @@ func (w *coordWatchdog) checkTab(ctx context.Context, cfg config.Config, rc *rex
 	// so persistent tabs never stall overnight waiting for Escape.
 	if rex.DialogMarker(screen) == "esc not now" {
 		log.Printf("%s watchdog: dismissing %q modal via Escape in %s", spec.Role, "esc not now", updated.BlockID)
-		if err := rc.SendKey(ctx, updated.SessionID, updated.BlockID, "escape"); err != nil {
+		if err := rc.DismissDialog(ctx, updated.SessionID, updated.BlockID); err != nil {
 			log.Printf("%s watchdog: send escape failed: %v", spec.Role, err)
 		}
 		return updated, rebound, nil

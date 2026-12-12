@@ -66,7 +66,7 @@ func TestBlockCallHelpersAndNotFound(t *testing.T) {
 	}
 }
 
-func TestSendPromptCallsSendAndReturn(t *testing.T) {
+func TestDismissDialogOnlySendsEscape(t *testing.T) {
 	var calls [][]string
 	c := &Client{
 		Bin: "rex",
@@ -75,12 +75,11 @@ func TestSendPromptCallsSendAndReturn(t *testing.T) {
 			return nil, nil
 		},
 	}
-	if err := c.SendPrompt(context.Background(), "session:1", "block:2", "hello"); err != nil {
-		t.Fatalf("send prompt: %v", err)
+	if err := c.DismissDialog(context.Background(), "session:1", "block:2"); err != nil {
+		t.Fatalf("dismiss dialog: %v", err)
 	}
 	want := [][]string{
-		{"rex", "send", "-s", "session:1", "-b", "block:2"},
-		{"rex", "send-key", "-s", "session:1", "-b", "block:2", "enter"},
+		{"rex", "send-key", "-s", "session:1", "-b", "block:2", "escape"},
 	}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("calls = %#v, want %#v", calls, want)

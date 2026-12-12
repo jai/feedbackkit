@@ -125,13 +125,15 @@ func fakeCoordRexClient(t *testing.T, onSend func(prompt string)) *rex.Client {
 				}
 			case "capture":
 				return []byte("ready\n> \n"), nil
-			case "send":
-				if onSend != nil {
-					onSend(string(stdin))
+			case "target-exec":
+				var job inboxJob
+				if err := json.Unmarshal(stdin, &job); err != nil {
+					return nil, err
 				}
-				return nil, nil
-			case "send-key":
-				return nil, nil
+				if onSend != nil {
+					onSend(job.Text)
+				}
+				return []byte(`{"status":"submitted"}`), nil
 			}
 			return nil, nil
 		},

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -38,19 +39,15 @@ func fakeThreeLayerRexClient(t *testing.T, onSend func(blockID, prompt string)) 
 				}
 			case "capture":
 				return []byte("ready\n> \n"), nil
-			case "send":
-				blockID := ""
-				for i := 0; i < len(args)-1; i++ {
-					if args[i] == "-b" {
-						blockID = args[i+1]
-					}
+			case "target-exec":
+				var job inboxJob
+				if err := json.Unmarshal(stdin, &job); err != nil {
+					return nil, err
 				}
 				if onSend != nil {
-					onSend(blockID, string(stdin))
+					onSend(job.BlockID, job.Text)
 				}
-				return nil, nil
-			case "send-key":
-				return nil, nil
+				return []byte(`{"status":"submitted"}`), nil
 			}
 			return nil, nil
 		},

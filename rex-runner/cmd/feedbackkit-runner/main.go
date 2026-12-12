@@ -1624,22 +1624,25 @@ var errCoordinatorDialog = errors.New("coordinator pane shows a dialog or menu")
 
 var (
 	alertMu   sync.Mutex
-	alertedAt time.Time
+	alertedAt = make(map[string]time.Time)
 )
 
 // alertBlockedDrain tells the person at the Mac that an inbox is held, at most once every 10 minutes:
 // `FEEDBACK_ALERT_CMD <message>` when set, else a macOS notification.
-func alertBlockedDrain(role string, pending int, marker string) {
+func alertBlockedDrain(role string, pending int, reason string) {
 	alertMu.Lock()
 	defer alertMu.Unlock()
-	if time.Since(alertedAt) < 10*time.Minute {
-		return
-	}
-	alertedAt = time.Now()
 	if role == "" {
 		role = "coordinator"
 	}
-	msg := fmt.Sprintf("Feedback %s pane shows a dialog (%q). %d inbox event(s) are held until it is dismissed.", role, marker, pending)
+	if time.Since(alertedAt[role]) < 10*time.Minute {
+		return
+	}
+	alertedAt[role] = time.Now()
+	sendDrainAlert(fmt.Sprintf("Feedback %s has %d inbox event(s) waiting. %s", role, pending, reason))
+}
+
+var sendDrainAlert = func(msg string) {
 	log.Printf("ALERT: %s", msg)
 	var cmd *exec.Cmd
 	if custom := strings.TrimSpace(os.Getenv("FEEDBACK_ALERT_CMD")); custom != "" {
@@ -1688,7 +1691,7 @@ func drainInboxForTarget(ctx context.Context, cfg config.Config, rc *rex.Client,
 		return 0, fmt.Errorf("read %s pane before drain: %w", spec.Role, err)
 	}
 	if marker := rex.DialogMarker(screen); marker != "" {
-		alertBlockedDrain(spec.Role, len(events), marker)
+		alertBlockedDrain(spec.Role, len(events), fmt.Sprintf("Dismiss the dialog (%q) in the Rex pane to resume delivery.", marker))
 		return 0, fmt.Errorf("%w (%s: %q on screen); %d event(s) kept", errCoordinatorDialog, spec.Role, marker, len(events))
 	}
 	// Only a live agent gets the batch, and it is acked only once the agent took it (delivery.go).

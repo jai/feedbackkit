@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,13 +26,14 @@ import (
 //     and its screen must not show an exit or a usage limit; otherwise the events stay queued and the
 //     watchdog relaunches the agent;
 //   - a batch is typed only into an agent at rest (no turn in progress; a shell it left running is not one),
-//     and the foreground is checked again between the text and Enter;
+//     and pager-hub checks the same foreground PID before pasting and before Enter;
 //   - after typing, the batch is acked only when the tab's OSC 7501 status moves to working, blocked
 //     or done after the send (the turn the batch started). Until then the batch stays pending, in a
 //     file next to the inbox: later drains, also from a restarted runner, look for that evidence again
 //     and re-send only after deliveryResendAfter. A file lock keeps two processes from delivering at once.
 
 var errAgentNotLive = errors.New("agent not live in tab")
+var errInboxDraft = errors.New("waiting for an empty agent input box")
 
 var (
 	// deliveryWait is how long one drain waits for the agent to take a batch before leaving it pending.
@@ -79,8 +81,8 @@ type pendingDelivery struct {
 	SentAt   time.Time `json:"sent_at"`
 	Sends    int       `json:"sends"`
 	Alerted  bool      `json:"alerted,omitempty"`
-	// Entered is set just before Enter. A batch recorded without it was at most typed, never submitted,
-	// so a later turn is not its evidence; it is cleared from the input box and typed again.
+	// Entered means Enter may have been sent. Older runners could leave a
+	// paste without Enter, for which a later turn cannot count as a receipt.
 	Entered bool `json:"entered,omitempty"`
 }
 
@@ -236,17 +238,60 @@ func waitTaken(ctx context.Context, rc *rex.Client, sessionID, blockID string, s
 	}
 }
 
-// liveReason reads the tab's foreground program and returns "" when the agent runs there.
-func liveReason(ctx context.Context, rc *rex.Client, spec persistentTabSpec, tab rex.CreatedWindow, downReason string) (string, error) {
-	proc, err := rc.BlockProcess(ctx, tab.SessionID, tab.BlockID)
-	if err != nil {
-		return "", fmt.Errorf("read %s process before drain: %w", spec.Role, err)
-	}
-	return agentLiveReason(proc, downReason), nil
+// An inbox tab has a known foreground process but may not have a bound
+// agent session yet. The hub owns the final pane checks and submission.
+type inboxJob struct {
+	Action    string `json:"workspace_rex"`
+	SessionID string `json:"rex_session_id"`
+	BlockID   string `json:"block_id"`
+	PID       int    `json:"foreground_pid"`
+	Text      string `json:"text"`
 }
 
-// clearLine is Ctrl-U: it erases a typed line in a shell prompt and in the agents' input boxes.
-const clearLine = "\x15"
+// mayHaveEntered stays true on ambiguous failures: the next drain must
+// allow for a late receipt instead of immediately submitting a duplicate.
+func submitInbox(ctx context.Context, run rex.ExecFunc, job inboxJob) (mayHaveEntered bool, err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false, err
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	hub := filepath.Join(home, ".local/share/mise/shims/pager-hub")
+	out, err := run(ctx, raw, hub, "target-exec")
+	if err != nil {
+		// A pipe write can also raise PathError *after* the process started.
+		var lookup *exec.Error
+		var path *os.PathError
+		notStarted := errors.As(err, &lookup) || (errors.As(err, &path) && path.Op == "fork/exec")
+		return !notStarted, fmt.Errorf("submit inbox to pager-hub: %w", err)
+	}
+	var result struct {
+		Status string `json:"status"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(out, &result); err != nil {
+		return true, fmt.Errorf("read pager-hub inbox response: %w", err)
+	}
+	if result.Status == "retry" && result.Detail == errInboxDraft.Error() {
+		return false, errInboxDraft
+	}
+	switch result.Status {
+	case "failed", "retry":
+		return false, fmt.Errorf("pager-hub inbox %s: %s", result.Status, result.Detail)
+	case "submitted":
+		return true, nil
+	default:
+		return true, fmt.Errorf("unexpected pager-hub inbox status %q", result.Status)
+	}
+}
 
 var alertDelivery = func(msg string) { alertCoordinatorDown(msg) }
 
@@ -278,12 +323,15 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	}
 	// Otherwise (re-)send: nothing pending, the tab changed (a relaunched agent), or no take was seen.
 
-	reason, err := liveReason(ctx, rc, spec, tab, downReason)
+	proc, err := rc.BlockProcess(ctx, tab.SessionID, tab.BlockID)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("read %s process before drain: %w", spec.Role, err)
 	}
-	if reason != "" {
+	if reason := agentLiveReason(proc, downReason); reason != "" {
 		return 0, fmt.Errorf("%w (%s: %s); %d event(s) kept", errAgentNotLive, spec.Role, reason, len(events))
+	}
+	if proc.Foreground.PID <= 0 {
+		return 0, fmt.Errorf("%w (%s: missing foreground PID)", errAgentNotLive, spec.Role)
 	}
 	recs, err := rc.ProgramStatus(ctx, tab.SessionID, tab.BlockID)
 	if err != nil {
@@ -297,43 +345,28 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	if p != nil && p.BlockID == tab.BlockID {
 		sends = p.Sends + 1
 	}
-	msg := inbox.FormatBatchFor(spec.Target, events)
+	job := inboxJob{
+		Action: "inbox", SessionID: tab.SessionID, BlockID: tab.BlockID,
+		PID: proc.Foreground.PID, Text: inbox.FormatBatchFor(spec.Target, events),
+	}
 	sentAt := deliveryNow()
-	np := &pendingDelivery{BlockID: tab.BlockID, NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends}
-	// Recorded before typing: a runner that dies mid-delivery comes back to a pending batch, which it acks on
-	// the turn's evidence or re-sends after deliveryResendAfter, instead of typing it again at once.
+	// Once the subprocess starts, even a timeout or a crash could follow
+	// Enter. Only a definite refusal lets us restore the previous attempt.
+	np := &pendingDelivery{BlockID: tab.BlockID, NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends, Entered: true}
 	if err := setPending(q, np); err != nil {
 		return 0, err
 	}
-	restore := func() { _ = setPending(q, p) }
-	if p != nil {
-		// A re-send: clear whatever an earlier attempt left typed but unsubmitted.
-		if err := rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine); err != nil {
-			restore()
-			return 0, err
+	mayHaveEntered, err := submitInbox(ctx, rc.Exec, job)
+	if !mayHaveEntered {
+		restoreErr := setPending(q, p)
+		if errors.Is(err, errInboxDraft) {
+			alertBlockedDrain(spec.Role, len(events), "Send your draft or save it and clear the Rex input box to resume delivery.")
+			return 0, restoreErr
 		}
+		return 0, errors.Join(err, restoreErr)
 	}
-	if err := rc.SendText(ctx, tab.SessionID, tab.BlockID, msg); err != nil {
-		restore()
+	if err != nil {
 		return 0, err
-	}
-	// Check again before Enter: an agent that exited meanwhile must not have a shell run the text.
-	if reason, err := liveReason(ctx, rc, spec, tab, ""); err != nil || reason != "" {
-		_ = rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine)
-		restore()
-		if err != nil {
-			return 0, err
-		}
-		return 0, fmt.Errorf("%w (%s: %s before Enter); %d event(s) kept", errAgentNotLive, spec.Role, reason, len(events))
-	}
-	np.Entered = true
-	if err := setPending(q, np); err != nil {
-		_ = rc.SendText(ctx, tab.SessionID, tab.BlockID, clearLine)
-		restore()
-		return 0, err
-	}
-	if err := rc.SendKey(ctx, tab.SessionID, tab.BlockID, "enter"); err != nil {
-		return 0, err // Enter may have gone through; the batch stays pending
 	}
 	if !waitTaken(ctx, rc, tab.SessionID, tab.BlockID, sentAt, deliveryWait) {
 		log.Printf("%s has not taken the batch of %d event(s) yet (send %d); kept queued", spec.Role, len(events), sends)
