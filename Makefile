@@ -46,7 +46,6 @@ kit-fmt:
 kit-lint:
 	$(SWIFTFORMAT) Sources Tests Demo runner/MenuBar Package.swift --lint
 	$(SWIFTLINT) lint --strict --quiet
-	$(OXFMT) --check scripts
 	$(RUN) node scripts/apple-lint.mjs
 kit-typecheck:
 	swift build -j $(JOBS)
@@ -143,11 +142,17 @@ test-pyramid = python3 -I scripts/test_pyramid.py check --component $(1) && \
 	python3 -I scripts/test_pyramid.py escapes --component $(1)
 SCRIPT_TESTS = python3 -I -m unittest discover -s scripts -p 'test_test_pyramid.py'
 
-lint-kit: repo-lint kit-lint worker-lint sample-lint runner-lint kit-typecheck menubar-typecheck worker-typecheck sample-typecheck runner-typecheck
-	base=$$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1); test -n "$$base"; swift package -j $(JOBS) diagnose-api-breaking-changes "$$base" --products FeedbackKit
+.PHONY: scripts-lint lint-swift lint-pyramids
+scripts-lint:
+	$(OXFMT) --check scripts
 	$(SCRIPT_TESTS)
+lint-swift: kit-lint kit-typecheck menubar-typecheck
+	base=$$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1); test -n "$$base"; swift package -j $(JOBS) diagnose-api-breaking-changes "$$base" --products FeedbackKit
+lint-pyramids:
 	$(call test-pyramid,kit)
 	$(call test-pyramid,rex-runner)
+
+lint-kit: repo-lint scripts-lint lint-swift worker-lint sample-lint runner-lint worker-typecheck sample-typecheck runner-typecheck lint-pyramids
 lint: lint-kit lint-workflows
 
 test-unit-kit: kit-test menubar-test worker-test sample-test runner-test

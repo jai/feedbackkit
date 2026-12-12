@@ -28,7 +28,11 @@ A test that first fails at a release candidate escaped the push checks. Its fix 
 
 ## Preparation, validation and cleanup
 
-Run `mise trust`, then `make worker-setup sample-setup runner-setup`. Node 26.13.1, Python 3.14 and Python test packages are pinned. `make setup` also installs pre-commit/pre-push hooks. Before commit the native tools fix only staged files, stage their output, then `make lint-kit` validates formatting, static analysis (including [apple-lint](https://github.com/jai/apple-lint)), typechecks, package/menu builds and public API compatibility. Before push `make test-unit-kit` runs isolated units only. `make fix FILES=...` is the same native-fix entry point.
+Run `mise trust`, then `make worker-setup sample-setup runner-setup`. Node 26.13.1, Python 3.14 and Python test packages are pinned. `make setup` also installs pre-commit/pre-push hooks.
+
+Before commit, `make fix FILES=...` fixes staged files and the hook stages the results. Staged paths select which components to lint and type-check, including deleted files and both sides of a move. Swift and Xcode changes, including package and lint configuration, run `make lint-swift` for Apple lint, both Swift builds and the public API check. Changes to `worker/src/token.ts` also select the sample Worker. Both test pyramids are checked on every commit.
+
+Before push, `make test-unit-kit` runs isolated units on matching paths. The CI lint job still runs the full `make lint-kit`.
 
 ### apple-lint
 

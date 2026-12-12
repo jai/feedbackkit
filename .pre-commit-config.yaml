@@ -9,11 +9,72 @@ repos:
         language: system
         # One batch at a time: parallel batches each run git add and fail on the index lock.
         require_serial: true
-      - id: lint-kit
-        name: Lint FeedbackKit
-        entry: make lint-kit
+      # CI runs the full lint-kit target. Locally, select only the affected tools.
+      - id: lint-swift
+        name: Lint and build Swift packages and check API compatibility
+        entry: &swift-entry make lint-swift
         language: system
         pass_filenames: false
+        files: &swift-files '^(Sources/|Tests/|Demo/|runner/MenuBar/|Package\.|\.swift|\.apple-lint\.json$|apple-lint-baseline\.json$)|\.swift$|\.(xcodeproj|xcworkspace)/'
+      - id: lint-worker
+        name: Lint and typecheck Worker
+        entry: &worker-entry make worker-lint worker-typecheck
+        language: system
+        pass_filenames: false
+        files: &worker-files '^(worker/|\.oxfmtrc\.json$|mise\.toml$)'
+      - id: lint-sample
+        name: Lint and typecheck sample Worker
+        entry: &sample-entry make sample-lint sample-typecheck
+        language: system
+        pass_filenames: false
+        files: &sample-files '^(sample-worker/|worker/src/token\.ts$|\.oxfmtrc\.json$|mise\.toml$)'
+      - id: lint-runner
+        name: Lint and typecheck Python runner
+        entry: &runner-entry make runner-lint runner-typecheck
+        language: system
+        pass_filenames: false
+        files: &runner-files '^(runner/(?!MenuBar/)|ruff\.toml$|pytest\.ini$|requirements-test\.txt$|mise\.toml$)'
+      - id: lint-rex-runner
+        name: Vet Go runner
+        entry: &rex-runner-entry make rex-runner-lint
+        language: system
+        pass_filenames: false
+        files: &rex-runner-files '^rex-runner/'
+      - id: lint-shell
+        name: Lint shell scripts
+        entry: &shell-entry make repo-lint
+        language: system
+        pass_filenames: false
+        files: &shell-files '\.(sh|zsh)$|^\.editorconfig$'
+      - id: lint-scripts
+        name: Check script formatting and run script tests
+        entry: &scripts-entry make scripts-lint
+        language: system
+        pass_filenames: false
+        files: &scripts-files '^(scripts/|\.oxfmtrc\.json$|mise\.toml$)'
+      # pre-commit filters out deletions and the old paths of renames.
+      # Reuse the same selectors and commands for areas missed by the hooks above.
+      - id: lint-deletions
+        name: Check areas affected by removed files
+        entry: python3 -I scripts/lint_deletions.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        args: [
+          *swift-files, *swift-entry,
+          *worker-files, *worker-entry,
+          *sample-files, *sample-entry,
+          *runner-files, *runner-entry,
+          *rex-runner-files, *rex-runner-entry,
+          *shell-files, *shell-entry,
+          *scripts-files, *scripts-entry,
+        ]
+      - id: lint-pyramids
+        name: Check both test pyramids
+        entry: make lint-pyramids
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: lint-workflows
         name: Lint workflows
         entry: make lint-workflows
