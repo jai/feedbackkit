@@ -37,6 +37,7 @@ func TestBuilderSpawnFreesOnlyTheOldestIdleFinishedTabAtCapacity(t *testing.T) {
 				status state.RunStatus
 				split  bool
 			}{
+				{"relinquished", state.StatusRelinquished, false},
 				{"active", state.StatusActive, false},
 				{"blocked", state.StatusBlocked, false},
 				{"busy", state.StatusDone, false},

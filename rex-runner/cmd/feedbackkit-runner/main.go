@@ -55,6 +55,8 @@ func main() {
 		err = cmdBoot(ctx, cfg, os.Args[2:])
 	case "delegate":
 		err = cmdDelegate(ctx, cfg, os.Args[2:])
+	case "relinquish":
+		err = cmdRelinquish(os.Args[2:])
 	case "spawn":
 		err = cmdSpawn(ctx, cfg, os.Args[2:])
 	case "report":
@@ -99,6 +101,7 @@ Commands:
   boot           Ensure feedback-loop session, Tab 1 coordinator, optional Tab 2 orchestrator, and resume unfinished runs
   delegate       Enqueue a [main_brief] task from Tab 1 Coordinator to Tab 2 Orchestrator (3-layer mode)
   spawn          Create an isolated run folder + run.json, open a Rex tab, enqueue inbox
+  relinquish     Hand an existing --run directory to its owner without closing its pane
   report         Record builder progress/completion (or orchestrator handback via --to main), upload visual proof media, and enqueue inbox
   reply          Post a user-facing reply/status/area/after-media back to the FeedbackKit Worker (phone/app)
   eval-record    Record a strongly-typed BuilderRunEval to the FeedbackKit Worker (POST /evals)
@@ -266,7 +269,7 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 		}
 	}
 	for _, r := range snap.Runs {
-		if r.Status == state.StatusReaped || r.RexSessionID == "" || r.RexBlockID == "" {
+		if r.Status == state.StatusRelinquished || r.Status == state.StatusReaped || r.RexSessionID == "" || r.RexBlockID == "" {
 			continue
 		}
 		if capText, err := rc.Capture(ctx, r.RexSessionID, r.RexBlockID); err == nil {
@@ -1125,6 +1128,9 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if runDir == "" {
 		runDir = filepath.Join(cfg.RunsDir, *chatID)
 	}
+	if existing, err := state.Load(runDir); err == nil && existing.Status == state.StatusRelinquished {
+		return state.ErrRelinquished
+	}
 	sessionID := ""
 	if sel.ActualAgent == "claude" {
 		sessionID = newUUIDv4()
@@ -1316,6 +1322,13 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 	if *chatID == "" || strings.TrimSpace(*summary) == "" {
 		return errors.New("--chat and --summary are required")
 	}
+	m, err := reportRun(cfg.RunsDir, *chatID)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if m.Status == state.StatusRelinquished {
+		return state.ErrRelinquished
+	}
 	if *statusStr == string(state.StatusDone) {
 		if err := requireFix(cfg, *chatID, *noFixReason); err != nil {
 			return fmt.Errorf("report --status done refused: %w", err)
@@ -1331,10 +1344,6 @@ func cmdReport(ctx context.Context, cfg config.Config, args []string) error {
 		return errors.New("orchestrator mode is not enabled (set \"orchestrator_enabled\": true in config.json or FEEDBACK_ORCHESTRATOR_ENABLED=1)")
 	}
 
-	m, err := state.FindByChat(cfg.RunsDir, *chatID)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
 	isOrchToMain := dest == "main"
 	kind := "builder_update"
 	if isOrchToMain {

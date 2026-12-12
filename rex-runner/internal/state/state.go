@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"syscall"
 	"time"
 )
+
+var ErrRelinquished = errors.New("run has been relinquished")
 
 const ManifestName = "run.json"
 
@@ -16,13 +19,14 @@ const ManifestName = "run.json"
 type RunStatus string
 
 const (
-	StatusActive  RunStatus = "active"
-	StatusBlocked RunStatus = "blocked"
-	StatusDone    RunStatus = "done"
-	StatusStopped RunStatus = "stopped"
-	StatusFailed  RunStatus = "failed"
-	StatusKept    RunStatus = "kept"
-	StatusReaped  RunStatus = "reaped"
+	StatusActive       RunStatus = "active"
+	StatusBlocked      RunStatus = "blocked"
+	StatusDone         RunStatus = "done"
+	StatusStopped      RunStatus = "stopped"
+	StatusFailed       RunStatus = "failed"
+	StatusRelinquished RunStatus = "relinquished"
+	StatusKept         RunStatus = "kept"
+	StatusReaped       RunStatus = "reaped"
 )
 
 // RunManifest is persisted as `<run_dir>/run.json` so a reboot or crash can
@@ -69,7 +73,7 @@ type RunManifest struct {
 
 // IsTerminal reports whether the run no longer needs resuming on reboot.
 func (m RunManifest) IsTerminal() bool {
-	return m.Status == StatusDone || m.Status == StatusStopped || m.Status == StatusReaped || m.Status == StatusFailed
+	return m.Status == StatusRelinquished || m.Status == StatusDone || m.Status == StatusStopped || m.Status == StatusReaped || m.Status == StatusFailed
 }
 
 // ManifestPath returns `<dir>/run.json`.
@@ -102,6 +106,26 @@ func WriteAtomic(path string, v any) error {
 func Save(m RunManifest) error {
 	if m.Dir == "" {
 		return errors.New("run manifest dir is empty")
+	}
+	// A delayed watch or report must not restore runner ownership after handoff.
+	if err := os.MkdirAll(m.Dir, 0755); err != nil {
+		return err
+	}
+	dir, err := os.Open(m.Dir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	if old, err := Load(m.Dir); err == nil {
+		if old.Status == StatusRelinquished {
+			return ErrRelinquished
+		}
+		if old.Status == StatusReaped && m.Status == StatusRelinquished {
+			return errors.New("run already reaped")
+		}
 	}
 	if m.Version == 0 {
 		m.Version = 1

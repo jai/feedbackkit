@@ -88,6 +88,9 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 	var decisions []Decision
 	processed := 0
 	for _, m := range runs {
+		if m.Status == state.StatusRelinquished {
+			continue
+		}
 		if m.Status == state.StatusKept {
 			decisions = append(decisions, Decision{
 				ChatID: m.ChatID,
@@ -198,14 +201,17 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			continue
 		}
 
-		if opts.CloseWindow != nil && m.RexSessionID != "" && m.RexWindowID != "" {
-			_ = opts.CloseWindow(ctx, m.RexSessionID, m.RexWindowID)
-		}
 		m.Status = state.StatusReaped
 		m.KeptReason = ""
 		m.StuckReason = ""
-		_ = state.Save(m)
+		if err := state.Save(m); err != nil {
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
+			continue
+		}
 
+		if opts.CloseWindow != nil && m.RexSessionID != "" && m.RexWindowID != "" {
+			_ = opts.CloseWindow(ctx, m.RexSessionID, m.RexWindowID)
+		}
 		if err := opts.StopProcesses(ctx, m.Dir); err != nil {
 			decisions = append(decisions, Decision{
 				ChatID: m.ChatID,
