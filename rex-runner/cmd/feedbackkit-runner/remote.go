@@ -39,6 +39,8 @@ type workerConfig struct {
 	Controller       string   `json:"controller"`
 	Rex              string   `json:"rex"`
 	LoadCommand      []string `json:"load_command"`
+	// MaxBuilders caps concurrent builders on this worker; 0 means the default of 2.
+	MaxBuilders int `json:"max_builders"`
 }
 
 type placement struct {
@@ -445,7 +447,7 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 		if err != nil {
 			return fmt.Errorf("worker load unavailable: %w", err)
 		}
-		if err := admit(raw, runs, time.Now(), func(m state.RunManifest) bool {
+		if err := admit(raw, runs, w.MaxBuilders, time.Now(), func(m state.RunManifest) bool {
 			return stillRunning(ctx, rex.NewClient(cfg.RexBinary).OnServer(w.Rex), m)
 		}); err != nil {
 			return err
@@ -522,7 +524,10 @@ func workerLoad15(ctx context.Context, cmd []string, fallback func(context.Conte
 	return decodeLoad15(sample.Load15)
 }
 
-func admit(raw []byte, runs []state.RunManifest, now time.Time, live func(state.RunManifest) bool) error {
+func admit(raw []byte, runs []state.RunManifest, maxBuilders int, now time.Time, live func(state.RunManifest) bool) error {
+	if maxBuilders <= 0 {
+		maxBuilders = 2
+	}
 	sample, err := readWorkerSample(raw, now)
 	if err != nil {
 		return err
@@ -539,8 +544,8 @@ func admit(raw []byte, runs []state.RunManifest, now time.Time, live func(state.
 			n++
 		}
 	}
-	if n >= 2 {
-		return errors.New("worker already has two builders")
+	if n >= maxBuilders {
+		return fmt.Errorf("worker already has %d builders (max_builders %d)", n, maxBuilders)
 	}
 	return nil
 }

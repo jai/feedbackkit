@@ -30,21 +30,25 @@ func TestAdmissionBoundariesAndMissingData(t *testing.T) {
 	} {
 		rc := &rex.Client{Exec: func(context.Context, []byte, string, ...string) ([]byte, error) { return []byte(tc.process), nil }}
 		runs := []state.RunManifest{active, {Status: state.StatusRelinquished, Worker: true}}
-		err := admit([]byte(sample), runs, now, func(m state.RunManifest) bool { return stillRunning(context.Background(), rc, m) })
+		err := admit([]byte(sample), runs, 0, now, func(m state.RunManifest) bool { return stillRunning(context.Background(), rc, m) })
 		if (err != nil) != tc.refuse {
 			t.Fatal(tc, err)
 		}
 	}
-	if err := admit([]byte(sample), []state.RunManifest{active, {Status: state.StatusDone}}, now, nil); err != nil {
+	if err := admit([]byte(sample), []state.RunManifest{active, {Status: state.StatusDone}}, 0, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"", "{}", strings.Replace(sample, ":90", ":90.1", 1), strings.Replace(sample, ":4,", ":4.1,", 1), strings.Replace(sample, ":60,", ":60.1,", 1), strings.Replace(sample, ":90", ":null", 1), strings.Replace(sample, ":4,", ":-1,", 1)} {
-		if admit([]byte(bad), nil, now, nil) == nil {
+		if admit([]byte(bad), nil, 0, now, nil) == nil {
 			t.Fatal("admitted", bad)
 		}
 	}
-	if admit([]byte(sample), []state.RunManifest{active, active}, now, nil) == nil || admit([]byte(sample), nil, now.Add(16*time.Minute), nil) == nil {
+	if admit([]byte(sample), []state.RunManifest{active, active}, 0, now, nil) == nil || admit([]byte(sample), nil, 0, now.Add(16*time.Minute), nil) == nil {
 		t.Fatal("two active or stale metrics")
+	}
+	four := []state.RunManifest{active, active, active, active}
+	if admit([]byte(sample), four[:3], 4, now, nil) != nil || admit([]byte(sample), four, 4, now, nil) == nil {
+		t.Fatal("max_builders 4 must admit a fourth builder and refuse a fifth")
 	}
 }
 

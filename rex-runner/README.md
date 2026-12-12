@@ -54,7 +54,7 @@ selection, Git identity and installed Git template. Never transfer login files o
   and `load_command` (argv printing JSON with `sampled_at` in RFC 3339, `cpu_busy_30m`, `swap_gb`, `mem_pressure`).
   Both login shells need the runner on PATH and noninteractive SSH. Set `git_template_dir` on both machines and
   run `make install` on each. The worker refuses missing or stale readings (over 15 minutes), CPU over 90%,
-  swap over 4 GB, pressure over 60%, or two occupied slots. Admission is serialized on the worker.
+  swap over 4 GB, pressure over 60%, or all its slots occupied (`builder_worker.max_builders` in the worker's config.json, default 2). Admission is serialized on the worker.
 - `status` lists the remote location. `capture --chat <run-id>` and the builder watch use that host's Rex server.
   The controller's run folder is only an index. The Orchestrator reviews the diff and creates `PUSH-OK` on the
   **worker** in the displayed directory when granting GO. Use `report` with the exact run ID on the worker.
