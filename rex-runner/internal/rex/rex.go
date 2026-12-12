@@ -123,6 +123,8 @@ type ExecFunc func(ctx context.Context, stdin []byte, name string, args ...strin
 type Client struct {
 	Bin  string
 	Exec ExecFunc
+
+	reads *BlockReads // see WithReads
 }
 
 func NewClient(bin string) *Client {
@@ -284,6 +286,9 @@ func (c *Client) DismissDialog(ctx context.Context, sessionID, blockID string) e
 
 // Capture returns the trimmed visible screen/scrollback text of one Rex terminal block.
 func (c *Client) Capture(ctx context.Context, sessionID, blockID string) (string, error) {
+	if screen, err, ok := lookup(c.reads, capturesOf, sessionID, blockID); ok {
+		return screen, err
+	}
 	out, err := c.Exec(ctx, nil, c.Bin, "capture", "-s", sessionID, "-b", blockID, "--trim")
 	if err != nil {
 		return "", err
@@ -293,6 +298,9 @@ func (c *Client) Capture(ctx context.Context, sessionID, blockID string) (string
 
 // ProgramStatus queries a terminal block's current OSC 7501 records via `rex block call program_status`.
 func (c *Client) ProgramStatus(ctx context.Context, sessionID, blockID string) ([]ProgramStatusRecord, error) {
+	if records, err, ok := lookup(c.reads, statusOf, sessionID, blockID); ok {
+		return records, err
+	}
 	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "program_status")
 	if err != nil {
 		return nil, err
@@ -331,6 +339,9 @@ func (c *Client) ProgramResumeRecords(ctx context.Context, sessionID, blockID st
 
 // BlockTitle queries a terminal block's OSC title via `rex block call title`.
 func (c *Client) BlockTitle(ctx context.Context, sessionID, blockID string) (string, error) {
+	if title, err, ok := lookup(c.reads, titlesOf, sessionID, blockID); ok {
+		return title, err
+	}
 	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "title")
 	if err != nil {
 		return "", err
@@ -346,6 +357,9 @@ func (c *Client) BlockTitle(ctx context.Context, sessionID, blockID string) (str
 
 // BlockProcess queries a terminal block's child exit status via `rex block call process`.
 func (c *Client) BlockProcess(ctx context.Context, sessionID, blockID string) (*BlockProcessInfo, error) {
+	if proc, err, ok := lookup(c.reads, processOf, sessionID, blockID); ok {
+		return proc, err
+	}
 	out, err := c.Exec(ctx, nil, c.Bin, "block", "call", "-s", sessionID, "-b", blockID, "process")
 	if err != nil {
 		return nil, err

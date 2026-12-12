@@ -284,12 +284,21 @@ func checkBuilders(ctx context.Context, cfg config.Config, rc *rex.Client) {
 		log.Printf("builder check: %v", err)
 		return
 	}
+	// One Rex client per server reads every active builder's pane; checkBuilder reads on its own only what that lacks.
+	var active []state.RunManifest
+	for _, m := range runs {
+		if m.Status == state.StatusActive {
+			active = append(active, m)
+		}
+	}
+	reads := readTickBlocks(ctx, cfg, rc, active, nil, rex.ReadCapture|rex.ReadProcess|rex.ReadStatus|rex.ReadTitle)
 	for _, m := range runs {
 		builder, err := builderClient(cfg, rc, m)
 		if err != nil {
 			log.Printf("builder check %s: %v", m.ChatID, err)
 			continue
 		}
+		builder = reads.client(builder, m.Host)
 		if reason, err := checkBuilder(ctx, cfg, builder, m, time.Now()); err != nil {
 			log.Printf("builder check %s: %v", m.ChatID, err)
 		} else if reason != "" {

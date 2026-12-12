@@ -266,7 +266,20 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 	}
 
 	// Capture live Rex panes & recent inbox for authenticated `/about/inspect` drill-down.
+	// One Rex client per server captures them all; a pane it lacks is captured on its own.
 	var panes []worker.RexInspectPane
+	var openRuns []state.RunManifest
+	for _, r := range snap.Runs {
+		if r.Status != state.StatusRelinquished && r.Status != state.StatusReaped {
+			openRuns = append(openRuns, r)
+		}
+	}
+	tabs := []rex.BlockRef{
+		{SessionID: snap.SessionID, BlockID: snap.CoordBlockID},
+		{SessionID: snap.SessionID, BlockID: snap.OrchestratorBlockID},
+	}
+	reads := readTickBlocks(ctx, cfg, rc, openRuns, tabs, rex.ReadCapture)
+	rc = reads.client(rc, "")
 	if snap.SessionID != "" && snap.CoordBlockID != "" {
 		if capText, err := rc.Capture(ctx, snap.SessionID, snap.CoordBlockID); err == nil {
 			panes = append(panes, worker.RexInspectPane{
@@ -300,6 +313,7 @@ func pushLiveStatus(ctx context.Context, cfg config.Config, rc *rex.Client, coor
 		if err != nil {
 			continue
 		}
+		builder = reads.client(builder, r.Host)
 		if capText, err := builder.Capture(ctx, r.RexSessionID, r.RexBlockID); err == nil {
 			panes = append(panes, worker.RexInspectPane{
 				ID:      r.ChatID,
