@@ -162,6 +162,16 @@ public final class FeedbackRequestsModel {
     var archived: Set<String> {
         didSet { if archived != oldValue { handleThreadsCorpusChanged() } }
     }
+    /// The chats deleted on the Worker that may still be restored, most recently deleted first (#14, FeedbackDeletion.swift).
+    var deletedThreads: [FeedbackDeletedThread] = []
+    /// Deleted here and not yet left out by a list the Worker answered: a read already under way keeps them out.
+    @ObservationIgnored var deletedMask: Set<String> = []
+    /// Where each chat deleted here stood in the list, so Restore can show it again before the next read.
+    @ObservationIgnored var removedThreads: [String: (thread: FeedbackThread, index: Int)] = [:]
+    /// Restored here and not yet listed by the Worker: a read already under way keeps them in.
+    @ObservationIgnored var restoredMask: [String: (thread: FeedbackThread, index: Int)] = [:]
+    /// Bumped by each delete and restore here: a Recently deleted read that began before one is stale.
+    @ObservationIgnored var deletionRevision = 0
     var expandedThreads: Set<String> = []
     var unreadState = FeedbackUnreadState()
     @ObservationIgnored let defaults: UserDefaults?

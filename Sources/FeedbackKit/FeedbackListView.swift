@@ -32,6 +32,7 @@ struct FeedbackListView: View {
     let actions: (FeedbackThread) -> ChatThreadActions
     let open: (FeedbackRoute) -> Void
     @State var showsArchived = false
+    @State var showsDeleted = false
     @State var isScrolling = false
     @State var pendingDeleteThread: FeedbackThread?
     @State var actionFailure: ActionFailure?
@@ -92,6 +93,7 @@ struct FeedbackListView: View {
         listContainer
             .task(id: ObjectIdentifier(model)) {
                 await model.ensureInitialLoad()
+                await model.readDeleted()
             }
             .onDisappear {
                 model.isListScrolledDown = false
@@ -170,6 +172,10 @@ struct FeedbackListView: View {
             titleVisibility: .visible
         ) {
             deleteConfirmationButtons
+        } message: {
+            if let thread = pendingDeleteThread, deletesRestorably(thread) {
+                Text("It leaves every list. You can restore it from Recently deleted for 30 days.")
+            }
         }
         .alert(
             "Rename chat",

@@ -60,7 +60,7 @@ extension FeedbackRequestsModel {
     func refresh(applyingOrder: Bool) async {
         if let samples = client.samples {
             if list.threads.isEmpty {
-                list = samples.list
+                list = withLocalDeletions(samples.list)
             }
             if applyingOrder || !hasDisplayedFeedbackRows {
                 listPresentation.reset()
@@ -90,7 +90,7 @@ extension FeedbackRequestsModel {
     private func applyListRead(from inbox: Inbox<FeedbackList>) async {
         // The connection changed meanwhile (`connect`): this answer is the old one's.
         guard inbox === listInbox else { return }
-        guard case .fresh(let read, let readAt) = inbox.state else {
+        guard case .fresh(let answered, let readAt) = inbox.state else {
             if let failure = inbox.state.failure, let problem = Self.listProblem(failure) {
                 listError = problem
             }
@@ -98,6 +98,7 @@ extension FeedbackRequestsModel {
         }
         guard listReads.appliedAt != readAt else { return }
         listReads.appliedAt = readAt
+        let read = withLocalDeletions(answered)
         let prepared = await prepareSearchForRefresh(read)
         guard inbox === listInbox else { return }
         let applyingOrder = listReads.appliesOrder
@@ -182,7 +183,7 @@ extension FeedbackRequestsModel {
 
     /// The list as changed on the device, written for the next launch with its read's time. Off the main actor: the
     /// encode and the write, chained so an earlier snapshot never overtakes and overwrites a newer one.
-    private func keepList() {
+    func keepList() {
         guard let keep else {
             return
         }

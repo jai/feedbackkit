@@ -34,6 +34,7 @@ extension FeedbackListView {
     var listFooterSection: some View {
         Section {
             archivedSection
+            deletedSection
             if let error = model.listError, !showsInitialError {
                 VStack(alignment: .leading, spacing: ChatSpace.xs) {
                     Text(error)
@@ -284,60 +285,6 @@ extension FeedbackListView {
                 : "No \(model.statusFilter.label.lowercased()) feedback in \(area)."
         }
         return model.statusFilter.emptyMessage
-    }
-
-    /// The host's actions, with Archive on this device when the host brings none.
-    func rowActions(_ thread: FeedbackThread) -> ChatThreadActions {
-        var actions = actions(thread)
-        if actions.archive == nil {
-            actions.archive = { [model] in
-                model.archive(thread.id)
-                return .success(())
-            }
-        }
-        return actions
-    }
-
-    /// "Show archived (N)", and when open each archived chat with Unarchive.
-    @ViewBuilder var archivedSection: some View {
-        let archived = model.archivedThreads
-        if !archived.isEmpty, !model.hasActiveSearchQuery {
-            Button(showsArchived ? "Hide archived" : "Show archived (\(archived.count))") {
-                withAnimation(ChatMotion.fold) { showsArchived.toggle() }
-            }
-            .buttonStyle(.borderless)
-            .chatTextStyle(.control)
-            .feedbackKeyboardDismissExcluded()
-            .padding(.horizontal, cardHorizontalInset)
-            .padding(.vertical, ChatSpace.sm)
-            .listRowInsets(EdgeInsets())
-            .onPage()
-            .accessibilityIdentifier("feedback-show-archived")
-            if showsArchived {
-                ForEach(archived) { thread in
-                    HStack(spacing: ChatSpace.sm) {
-                        Text(thread.title)
-                            .font(theme.font(.subheadline))
-                            .foregroundStyle(theme.inkQuiet)
-                            .lineLimit(1)
-                        Spacer(minLength: ChatSpace.sm)
-                        Button("Unarchive") {
-                            withAnimation(ChatMotion.fold) { model.unarchive(thread.id) }
-                        }
-                        .buttonStyle(.borderless)
-                        .chatTextStyle(.control)
-                        .feedbackKeyboardDismissExcluded()
-                        .accessibilityIdentifier("feedback-unarchive")
-                    }
-                    .padding(.horizontal, cardHorizontalInset)
-                    .padding(.vertical, ChatSpace.xs)
-                    .listRowInsets(EdgeInsets())
-                    .onPage()
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("feedback-archived-thread")
-                }
-            }
-        }
     }
 }
 
