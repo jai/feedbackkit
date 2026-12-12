@@ -161,29 +161,29 @@ func TestSweepSkipsUnsafeRunsInBothModes(t *testing.T) {
 	}
 }
 
-func TestSweepReapsStuckActiveAndBlockedRunsAndEmptiesTheirFolders(t *testing.T) {
+func TestSweepIncludesActiveRunsOnlyWhenRequestedAndEmptiesTheirFolders(t *testing.T) {
 	runsDir := t.TempDir()
 	now := time.Now().UTC()
 	old := now.Add(-48 * time.Hour)
 
 	stuck := filepath.Join(runsDir, "fb-stuck")
-	blocked := filepath.Join(runsDir, "fb-blocked")
+	failed := filepath.Join(runsDir, "fb-failed")
 	working := filepath.Join(runsDir, "fb-working")
 	dirty := filepath.Join(runsDir, "fb-dirty")
 	writeRun(t, state.RunManifest{ChatID: "fb-stuck", Dir: stuck, Status: state.StatusActive,
 		StuckReason: "the builder went done without reporting", RexSessionID: "s", RexWindowID: "w-stuck"}, old,
 		"repo/README.md", "repo/node_modules/x/index.js")
-	writeRun(t, state.RunManifest{ChatID: "fb-blocked", Dir: blocked, Status: state.StatusBlocked,
-		RexSessionID: "s", RexWindowID: "w-blocked"}, old, "app/main.go")
+	writeRun(t, state.RunManifest{ChatID: "fb-failed", Dir: failed, Status: state.StatusFailed,
+		RexSessionID: "s", RexWindowID: "w-failed"}, old, "app/main.go")
 	writeRun(t, state.RunManifest{ChatID: "fb-working", Dir: working, Status: state.StatusActive}, old, "repo/a.go")
-	writeRun(t, state.RunManifest{ChatID: "fb-dirty", Dir: dirty, Status: state.StatusBlocked,
+	writeRun(t, state.RunManifest{ChatID: "fb-dirty", Dir: dirty, Status: state.StatusFailed,
 		RexSessionID: "s", RexWindowID: "w-dirty"}, old, "repo/a.go")
 
 	var closed []string
 	decisions, err := Sweep(context.Background(), Options{
-		RunsDir: runsDir,
-		TTL:     24 * time.Hour,
-		Now:     now,
+		RunsDir: runsDir, IncludeActive: true, CheckProcesses: noActiveProcesses,
+		TTL: 24 * time.Hour,
+		Now: now,
 		CheckGit: func(_ context.Context, dir string) (bool, string) {
 			if dir == dirty {
 				return false, "repo: unpushed commits"
@@ -203,16 +203,16 @@ func TestSweepReapsStuckActiveAndBlockedRunsAndEmptiesTheirFolders(t *testing.T)
 	for _, d := range decisions {
 		got[d.ChatID] = d.Action
 	}
-	want := map[string]string{"fb-stuck": "reaped", "fb-blocked": "reaped", "fb-working": "skipped", "fb-dirty": "kept"}
+	want := map[string]string{"fb-stuck": "reaped", "fb-failed": "reaped", "fb-working": "reaped", "fb-dirty": "kept"}
 	for id, action := range want {
 		if got[id] != action {
 			t.Fatalf("%s: got %q, want %q (all %+v)", id, got[id], action, got)
 		}
 	}
 	if len(closed) != 2 {
-		t.Fatalf("closed windows %v, want w-stuck and w-blocked", closed)
+		t.Fatalf("closed windows %v, want w-stuck and w-failed", closed)
 	}
-	for _, dir := range []string{stuck, blocked} {
+	for _, dir := range []string{stuck, failed, working} {
 		if names := entryNames(t, dir); len(names) != 1 || names[0] != state.ManifestName {
 			t.Fatalf("%s should hold only run.json, has %v", dir, names)
 		}
@@ -220,9 +220,6 @@ func TestSweepReapsStuckActiveAndBlockedRunsAndEmptiesTheirFolders(t *testing.T)
 		if err != nil || m.Status != state.StatusReaped || m.StuckReason != "" {
 			t.Fatalf("%s manifest %+v, %v", dir, m, err)
 		}
-	}
-	if names := entryNames(t, working); len(names) != 2 {
-		t.Fatalf("working run folder changed: %v", names)
 	}
 	if names := entryNames(t, dirty); len(names) != 2 {
 		t.Fatalf("dirty run folder changed: %v", names)
@@ -417,9 +414,10 @@ func TestSweepKeepsTheFolderWhenAProcessSurvives(t *testing.T) {
 	dir := filepath.Join(runsDir, "fb-stubborn")
 	writeRun(t, state.RunManifest{ChatID: "fb-stubborn", Dir: dir, Status: state.StatusDone}, now.Add(-48*time.Hour), "repo/a.go")
 	decisions, err := Sweep(context.Background(), Options{
-		RunsDir: runsDir, Now: now,
-		CheckGit:      func(context.Context, string) (bool, string) { return true, "clean" },
-		StopProcesses: func(context.Context, string) error { return errors.New("processes [42] still running in it") },
+		RunsDir: runsDir, Now: now, StopHeld: true,
+		CheckGit:       func(context.Context, string) (bool, string) { return true, "clean" },
+		CheckProcesses: func(context.Context, string) ([]int, error) { return []int{42}, nil },
+		StopProcesses:  func(context.Context, string) error { return errors.New("processes [42] still running in it") },
 	})
 	if err != nil || len(decisions) != 1 || !strings.Contains(decisions[0].Reason, "folder kept") {
 		t.Fatalf("decisions %+v, %v", decisions, err)
@@ -715,5 +713,87 @@ func TestSweepBoundsProcessedRunsPerTick(t *testing.T) {
 	third, err := Sweep(context.Background(), opts)
 	if err != nil || len(third) != 1 {
 		t.Fatalf("third bounded sweep: got %d decisions (%+v), err=%v", len(third), third, err)
+	}
+}
+
+func TestServeSweepsAdvancePastHeldRuns(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().UTC()
+	held := filepath.Join(root, "fb-held")
+	writeRun(t, state.RunManifest{ChatID: "fb-held", Dir: held, Status: state.StatusDone}, now.Add(-25*time.Hour), "repo/file")
+	writeRun(t, state.RunManifest{ChatID: "fb-free", Dir: filepath.Join(root, "fb-free"), Status: state.StatusStopped}, now.Add(-26*time.Hour), "repo/file")
+	var cursor string
+	opts := Options{RunsDir: root, Now: now, MaxRuns: 1, Cursor: &cursor,
+		CheckProcesses: func(_ context.Context, dir string) ([]int, error) {
+			if dir == held {
+				return []int{42}, nil
+			}
+			return nil, nil
+		},
+		StopProcesses: func(context.Context, string) error { t.Fatal("automatic sweep stopped processes"); return nil },
+	}
+	for _, want := range []string{"skipped", "reaped"} {
+		got, err := Sweep(t.Context(), opts)
+		if err != nil || len(got) != 1 || got[0].Action != want {
+			t.Fatalf("want %s, got %+v, %v", want, got, err)
+		}
+	}
+}
+
+func TestSweepProtectsNewHolderDuringGitCheck(t *testing.T) {
+	for _, tc := range []struct {
+		status state.RunStatus
+		clean  bool
+	}{
+		{state.StatusDone, true}, {state.StatusDone, false}, {state.StatusReaped, false},
+	} {
+		root := t.TempDir()
+		now := time.Now().UTC()
+		dir := filepath.Join(root, "fb-test")
+		writeRun(t, state.RunManifest{ChatID: "fb-test", Dir: dir, Status: tc.status, RexSessionID: "s", RexWindowID: "w"}, now.Add(-48*time.Hour), "repo/file")
+		held := false
+		got, err := Sweep(t.Context(), Options{RunsDir: root, Now: now,
+			CheckGit: func(context.Context, string) (bool, string) { held = true; return tc.clean, "git result" },
+			CheckProcesses: func(context.Context, string) ([]int, error) {
+				if held {
+					return []int{42}, nil
+				}
+				return nil, nil
+			},
+			CloseWindow:   func(context.Context, string, string) error { t.Fatal("closed window"); return nil },
+			StopProcesses: func(context.Context, string) error { t.Fatal("stopped processes"); return nil },
+		})
+		if err != nil || len(got) != 1 || got[0].Action != "skipped" {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		if m, err := state.Load(dir); err != nil || m.Status != tc.status || m.KeptReason != "" {
+			t.Fatalf("changed manifest: %+v, %v", m, err)
+		}
+	}
+}
+
+func TestSweepProtectsBuilderResumedDuringInspection(t *testing.T) {
+	for _, dry := range []bool{true, false} {
+		root := t.TempDir()
+		now := time.Now().UTC()
+		dir := filepath.Join(root, "fb-test")
+		m := state.RunManifest{ChatID: "fb-test", Dir: dir, Status: state.StatusActive, RexSessionID: "s", RexWindowID: "w"}
+		writeRun(t, m, now.Add(-48*time.Hour), "repo/file")
+		got, err := Sweep(t.Context(), Options{RunsDir: root, Now: now, DryRun: dry, IncludeActive: true,
+			CheckGit: func(context.Context, string) (bool, string) {
+				if err := state.Save(m); err != nil {
+					t.Fatal(err)
+				}
+				return true, "clean"
+			},
+			CheckProcesses: noActiveProcesses,
+			CloseWindow:    func(context.Context, string, string) error { t.Fatal("closed resumed window"); return nil },
+		})
+		if err != nil || len(got) != 1 || got[0].Action != "skipped" || got[0].Reason != "run changed during inspection" {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		if after, err := state.Load(dir); err != nil || after.Status != state.StatusActive || len(entryNames(t, dir)) != 2 {
+			t.Fatalf("changed run: %+v, %v", after, err)
+		}
 	}
 }

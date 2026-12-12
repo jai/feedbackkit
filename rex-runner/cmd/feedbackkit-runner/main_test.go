@@ -3,6 +3,8 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
 )
 
 func TestBuilderCommandPassesClaudeConfigDir(t *testing.T) {
@@ -67,5 +69,12 @@ func TestBuilderCommandAgySpawnAndResume(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotResume, wantResume) {
 		t.Fatalf("resume got %q, want %q", gotResume, wantResume)
+	}
+}
+
+func TestReapRejectsMisplacedBooleanBeforeCleanup(t *testing.T) {
+	cfg := config.Config{RunsDir: t.TempDir(), StateDir: t.TempDir()}
+	if err := cmdReap(t.Context(), cfg, []string{"--stop-held", "false", "--dry-run"}); err == nil {
+		t.Fatal("ignored trailing preview flag")
 	}
 }

@@ -60,6 +60,8 @@ func main() {
 				err = receiveReport(ctx, cfg, req.Args, req.Block)
 			}
 		}
+	case "cordon", "uncordon":
+		err = cmdCordon(cfg, os.Args[1], os.Args[2:])
 	case "status":
 		err = cmdStatus(ctx, cfg, os.Args[2:])
 	case "push-status":
@@ -110,6 +112,8 @@ Usage:
 
 Commands:
   status         Show Rex session, coordinator, optional orchestrator, inbox depth, and builder runs
+  cordon         Refuse new builders on a host, optionally until its 15-minute load falls
+  uncordon       Allow new builders on a host again
   capture        Read a local or remote builder pane by --chat
   push-status    Publish sanitized Rex status snapshot to Worker (/about live dashboard)
   boot           Ensure feedback-loop session, Tab 1 coordinator, optional Tab 2 orchestrator, and resume unfinished runs
@@ -136,6 +140,7 @@ func appendRoutedEvent(cfg config.Config, ev inbox.Event) (inbox.Target, inbox.E
 }
 
 type statusSnapshot struct {
+	Cordons                  cordons             `json:"cordons,omitempty"`
 	Version                  versionInfo         `json:"version"`
 	SessionName              string              `json:"session_name"`
 	SessionID                string              `json:"session_id,omitempty"`
@@ -565,6 +570,14 @@ func cmdStatus(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
+	p, err := readPlacement(cfg)
+	if err != nil {
+		return err
+	}
+	snap.Cordons, err = activeCordons(ctx, cfg, p.Remote)
+	if err != nil {
+		return err
+	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -581,6 +594,14 @@ func cmdStatus(ctx context.Context, cfg config.Config, args []string) error {
 		}
 		fmt.Printf("orchestrator:%s %s (enabled=%v window=%s block=%s)\n", "", orchWin, snap.OrchestratorEnabled, orNone(snap.OrchestratorWindowID), orNone(snap.OrchestratorBlockID))
 		fmt.Printf("orch inbox:  %d pending event(s)\n", snap.OrchestratorInboxPending)
+	}
+	fmt.Printf("cordons:     %d\n", len(snap.Cordons))
+	for host, c := range snap.Cordons {
+		fmt.Printf("  - %s", host)
+		if c.UntilLoad > 0 {
+			fmt.Printf(" until 15-minute load < %g", c.UntilLoad)
+		}
+		fmt.Println()
 	}
 	fmt.Printf("runs:        %d recorded in %s\n", len(snap.Runs), cfg.RunsDir)
 	for _, r := range snap.Runs {
@@ -1758,20 +1779,27 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("reap", flag.ExitOnError)
 	ttl := fs.Duration("ttl", 24*time.Hour, "idle duration before reaping finished runs")
 	dryRun := fs.Bool("dry-run", false, "report decisions, paths to remove, and bytes freed without modifying anything")
+	includeActive := fs.Bool("include-active", false, "also consider active runs idle past the TTL")
+	stopHeld := fs.Bool("stop-held", false, "allow closing windows and stopping processes holding eligible folders")
 	limit := fs.Int("limit", 0, "maximum eligible runs to evaluate in this sweep (0 = unlimited)")
 	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		return errors.New("reap takes no positional arguments; use --flag=false to disable a flag")
+	}
 
 	if !*dryRun {
 		reconcilePending(ctx, cfg)
 	}
 	rc := rex.NewClient(cfg.RexBinary)
 	decisions, err := reaper.Sweep(ctx, reaper.Options{
-		Remote:      remoteReaper(cfg),
-		RunsDir:     cfg.RunsDir,
-		TTL:         *ttl,
-		DryRun:      *dryRun,
-		MaxRuns:     *limit,
-		CloseWindow: rc.CloseWindow,
+		Remote:        remoteReaper(cfg),
+		RunsDir:       cfg.RunsDir,
+		TTL:           *ttl,
+		DryRun:        *dryRun,
+		IncludeActive: *includeActive,
+		StopHeld:      *stopHeld,
+		MaxRuns:       *limit,
+		CloseWindow:   rc.CloseWindow,
 	})
 	if err != nil {
 		return err
@@ -2173,6 +2201,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	var issueBusy sync.Mutex
 	var syncReleasesBusy sync.Mutex
 	var reapBusy, filingBusy sync.Mutex
+	var reapCursor string
 
 	if liveCfg.WorkerURL != "" && liveCfg.RunnerToken != "" {
 		_ = pushLiveStatus(ctx, liveCfg, rc, "idle", "idle", true)
@@ -2274,6 +2303,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 					RunsDir:     c.RunsDir,
 					TTL:         *reapTTL,
 					MaxRuns:     *reapMaxPerTick,
+					Cursor:      &reapCursor,
 					CloseWindow: rc.CloseWindow,
 				})
 				if err != nil {

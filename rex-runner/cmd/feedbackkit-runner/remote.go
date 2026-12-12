@@ -84,16 +84,38 @@ func probe(ctx context.Context, cmd []string) ([]byte, error) {
 }
 
 func chooseHost(ctx context.Context, cfg config.Config, host string, j spawnJob) (*remoteConfig, error) {
-	if host == "local" || host == "auto" && !j.eligible() {
-		return nil, nil
-	}
 	p, err := readPlacement(cfg)
 	if err != nil {
 		return nil, err
 	}
 	r := p.Remote
-	if host == "auto" {
-		if r == nil || r.LoadAbove <= 0 {
+	cs, err := activeCordons(ctx, cfg, r)
+	if err != nil {
+		return nil, err
+	}
+	if host != "auto" {
+		key, err := builderHost(cfg, r, host)
+		if err != nil {
+			return nil, err
+		}
+		if _, blocked := cs[key]; blocked {
+			return nil, fmt.Errorf("builder host %q is cordoned", key)
+		}
+		if key == "local" {
+			return nil, nil
+		}
+	} else if _, blocked := cs["local"]; blocked {
+		if r == nil || r.LoadAbove <= 0 || !j.eligible() {
+			return nil, errors.New("local host is cordoned and no remote builder is eligible")
+		}
+		if _, blocked := cs[r.SSH]; blocked {
+			return nil, errors.New("all builder hosts are cordoned")
+		}
+	} else {
+		if !j.eligible() || r == nil || r.LoadAbove <= 0 {
+			return nil, nil
+		}
+		if _, blocked := cs[r.SSH]; blocked {
 			return nil, nil
 		}
 		raw, err := probe(ctx, r.LoadCommand)
@@ -107,8 +129,6 @@ func chooseHost(ctx context.Context, cfg config.Config, host string, j spawnJob)
 		if load <= r.LoadAbove {
 			return nil, nil
 		}
-	} else if r == nil || host != r.SSH {
-		return nil, errors.New("unknown builder host")
 	}
 	if !j.eligible() {
 		return nil, errors.New("remote spawn requires --batch-c, Codex or Claude, an fb_ run ID and no --dir")
@@ -194,7 +214,10 @@ type workerRequest struct {
 	GateDigest string
 	Handoff    *runIdentity
 	Spawn      *spawnJob
-	Reap       *reapRequest
+	Load15     bool
+	// A legacy worker would ignore the new flags and stop held processes.
+	// Use a distinct operation so it refuses the request instead.
+	ReapV2 *reapRequest
 }
 
 func gateDigest(cfg config.Config) (string, error) {
@@ -393,8 +416,15 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 		}
 		return relinquishHere(m, dir)
 	}
-	if req.Reap != nil {
-		return reapHere(ctx, cfg, w, *req.Reap)
+	if req.ReapV2 != nil {
+		return reapHere(ctx, cfg, w, *req.ReapV2)
+	}
+	if req.Load15 {
+		load, err := workerLoad15(ctx, w.LoadCommand, localLoad15)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(load)
 	}
 	if req.Spawn == nil || !req.Spawn.eligible() {
 		return errors.New("only Batch C can run remotely")
@@ -442,18 +472,62 @@ func stillRunning(ctx context.Context, rc *rex.Client, m state.RunManifest) bool
 	return proc.LastExit == nil
 }
 
+type workerSample struct {
+	CPU      *float64        `json:"cpu_busy_30m"`
+	Swap     *float64        `json:"swap_gb"`
+	Pressure *float64        `json:"mem_pressure"`
+	Sampled  time.Time       `json:"sampled_at"`
+	Stale    bool            `json:"stale"`
+	Load15   json.RawMessage `json:"load_15m"`
+}
+
+func readWorkerSample(raw []byte, now time.Time) (workerSample, error) {
+	var s workerSample
+	if err := json.Unmarshal(raw, &s); err != nil || s.Stale || now.Sub(s.Sampled) > 15*time.Minute || s.Sampled.After(now.Add(time.Minute)) ||
+		s.CPU == nil || s.Swap == nil || s.Pressure == nil || *s.CPU < 0 || *s.Swap < 0 || *s.Pressure < 0 {
+		return workerSample{}, errors.New("missing, invalid or stale worker load")
+	}
+	return s, nil
+}
+
+func decodeLoad15(raw []byte) (float64, error) {
+	var load *float64
+	if err := json.Unmarshal(raw, &load); err != nil || load == nil || *load < 0 {
+		return 0, errors.New("invalid 15-minute worker load")
+	}
+	return *load, nil
+}
+
+func remoteLoad15(ctx context.Context, host string) (float64, error) {
+	raw, err := viaSSH(ctx, host, "", "_builder", workerRequest{Load15: true})
+	if err != nil {
+		return 0, err
+	}
+	return decodeLoad15(raw)
+}
+
+func workerLoad15(ctx context.Context, cmd []string, fallback func(context.Context) (float64, error)) (float64, error) {
+	raw, err := probe(ctx, cmd)
+	if err != nil {
+		return 0, err
+	}
+	sample, err := readWorkerSample(raw, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	if sample.Load15 == nil {
+		// Older probes omit the load average. Read it on this worker only.
+		return fallback(ctx)
+	}
+	return decodeLoad15(sample.Load15)
+}
+
 func admit(raw []byte, runs []state.RunManifest, now time.Time, live func(state.RunManifest) bool) error {
-	var sample struct {
-		CPU      *float64  `json:"cpu_busy_30m"`
-		Swap     *float64  `json:"swap_gb"`
-		Pressure *float64  `json:"mem_pressure"`
-		Sampled  time.Time `json:"sampled_at"`
-		Stale    bool      `json:"stale"`
+	sample, err := readWorkerSample(raw, now)
+	if err != nil {
+		return err
 	}
-	if err := json.Unmarshal(raw, &sample); err != nil || sample.Stale || now.Sub(sample.Sampled) > 15*time.Minute || sample.Sampled.After(now.Add(time.Minute)) || sample.CPU == nil || sample.Swap == nil || sample.Pressure == nil {
-		return errors.New("missing or stale worker load")
-	}
-	if *sample.CPU < 0 || *sample.Swap < 0 || *sample.Pressure < 0 || *sample.CPU > 90 || *sample.Swap > 4 || *sample.Pressure > 60 {
+	if *sample.CPU > 90 || *sample.Swap > 4 || *sample.Pressure > 60 {
 		return fmt.Errorf("worker load refused: CPU %.1f%%, swap %.1f GB, pressure %.1f%%", *sample.CPU, *sample.Swap, *sample.Pressure)
 	}
 	n := 0
@@ -499,18 +573,42 @@ func forwardReport(ctx context.Context, cfg config.Config, m state.RunManifest, 
 type runIdentity struct{ ChatID, Block string }
 type reapRequest struct {
 	runIdentity
-	Stuck  bool
-	DryRun bool
-	TTL    time.Duration
+	DryRun        bool
+	StopHeld      bool
+	IncludeActive bool
+	TTL           time.Duration
+}
+
+func remoteReapRequest(m state.RunManifest, opts reaper.Options) workerRequest {
+	return workerRequest{ReapV2: &reapRequest{
+		runIdentity:   runIdentity{m.ChatID, m.RexBlockID},
+		TTL:           opts.TTL,
+		DryRun:        opts.DryRun,
+		StopHeld:      opts.StopHeld,
+		IncludeActive: opts.IncludeActive,
+	}}
+}
+
+func (r reapRequest) options(cfg config.Config, w *workerConfig) reaper.Options {
+	return reaper.Options{
+		RunsDir:       cfg.RunsDir,
+		WorkerChat:    r.ChatID,
+		WorkerBlock:   r.Block,
+		TTL:           r.TTL,
+		DryRun:        r.DryRun,
+		StopHeld:      r.StopHeld,
+		IncludeActive: r.IncludeActive,
+		CloseWindow:   rex.NewClient(cfg.RexBinary).OnServer(w.Rex).CloseWindow,
+	}
 }
 
 func remoteReaper(cfg config.Config) reaper.RemoteSweep {
-	return func(ctx context.Context, m state.RunManifest, ttl time.Duration, dry bool) (reaper.Decision, error) {
+	return func(ctx context.Context, m state.RunManifest, opts reaper.Options) (reaper.Decision, error) {
 		var d reaper.Decision
 		if _, err := builderClient(cfg, rex.NewClient(cfg.RexBinary), m); err != nil {
 			return d, err
 		}
-		raw, err := viaSSH(ctx, m.Host, "", "_builder", workerRequest{Reap: &reapRequest{runIdentity{m.ChatID, m.RexBlockID}, m.StuckReason != "", dry, ttl}})
+		raw, err := viaSSH(ctx, m.Host, "", "_builder", remoteReapRequest(m, opts))
 		if err != nil {
 			return d, err
 		}
@@ -520,7 +618,8 @@ func remoteReaper(cfg config.Config) reaper.RemoteSweep {
 		if d.ChatID != m.ChatID {
 			return d, errors.New("worker returned the wrong run")
 		}
-		if !dry {
+		if !opts.DryRun {
+			before := m
 			switch d.Action {
 			case "kept":
 				m.Status, m.KeptReason = state.StatusKept, d.Reason
@@ -529,7 +628,7 @@ func remoteReaper(cfg config.Config) reaper.RemoteSweep {
 			default:
 				return d, nil
 			}
-			err = state.Save(m)
+			err = state.SaveIfUnchanged(before, m)
 		}
 		return d, err
 	}
@@ -539,8 +638,7 @@ func reapHere(ctx context.Context, cfg config.Config, w *workerConfig, r reapReq
 	if !runID.MatchString(r.ChatID) || r.Block == "" {
 		return errors.New("invalid remote run")
 	}
-	decisions, err := reaper.Sweep(ctx, reaper.Options{RunsDir: cfg.RunsDir, TTL: r.TTL, DryRun: r.DryRun, WorkerChat: r.ChatID, WorkerBlock: r.Block, WorkerStuck: r.Stuck,
-		CloseWindow: rex.NewClient(cfg.RexBinary).OnServer(w.Rex).CloseWindow})
+	decisions, err := reaper.Sweep(ctx, r.options(cfg, w))
 	if err != nil {
 		return err
 	}

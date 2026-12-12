@@ -48,6 +48,38 @@ func TestAdmissionBoundariesAndMissingData(t *testing.T) {
 	}
 }
 
+func TestWorkerLoad15RequiresFreshSample(t *testing.T) {
+	now := time.Now().UTC()
+	stamp := now.Format(time.RFC3339)
+	sample := `{"cpu_busy_30m":45,"swap_gb":1,"mem_pressure":20,"sampled_at":"` + stamp + `"`
+	legacy := sample + "}"
+	fresh := sample + `,"load_15m":3.75}`
+	for _, tc := range []struct {
+		raw  string
+		want float64
+	}{
+		{fresh, 3.75},
+		{legacy, 8},
+		{sample + `,"load_15m":0}`, 0},
+		{sample + `,"load_15m":null}`, -1},
+		{sample + `,"load_15m":-1}`, -1},
+		{sample + `,"stale":true}`, -1},
+		{strings.Replace(fresh, stamp, now.Add(-16*time.Minute).Format(time.RFC3339), 1), -1},
+		{strings.Replace(legacy, stamp, now.Add(2*time.Minute).Format(time.RFC3339), 1), -1},
+		{`{}`, -1},
+	} {
+		got, err := workerLoad15(context.Background(), []string{"echo", tc.raw}, func(context.Context) (float64, error) {
+			if tc.raw != legacy {
+				t.Fatalf("unexpected fallback for %s", tc.raw)
+			}
+			return 8, nil
+		})
+		if (err != nil) != (tc.want < 0) || err == nil && got != tc.want {
+			t.Fatalf("sample %s: load %v, error %v", tc.raw, got, err)
+		}
+	}
+}
+
 func TestPlacementAndRexRouting(t *testing.T) {
 	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
 	r := remoteConfig{SSH: "worker", Rex: "endpoint", LoadAbove: 80, LoadCommand: []string{"echo", "81"}}
@@ -118,10 +150,10 @@ func TestRemoteReapNeverTouchesControllerFiles(t *testing.T) {
 	}
 	called := false
 	opts := reaper.Options{RunsDir: root, Now: time.Now().Add(48 * time.Hour), CheckGit: func(context.Context, string) (bool, string) { t.Fatal("local inspection"); return false, "" },
-		Remote: func(_ context.Context, run state.RunManifest, ttl time.Duration, dry bool) (reaper.Decision, error) {
+		Remote: func(_ context.Context, run state.RunManifest, opts reaper.Options) (reaper.Decision, error) {
 			called = true
-			if run.Host != m.Host || dry || ttl != 24*time.Hour {
-				t.Fatal(run, dry, ttl)
+			if run.Host != m.Host || opts.DryRun || opts.TTL != 24*time.Hour || opts.StopHeld || opts.IncludeActive {
+				t.Fatal(run, opts)
 			}
 			return reaper.Decision{ChatID: m.ChatID, Action: "reaped"}, nil
 		}}
@@ -130,6 +162,33 @@ func TestRemoteReapNeverTouchesControllerFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRemoteReapPreservesExplicitFlags(t *testing.T) {
+	m := state.RunManifest{ChatID: "fb_demo", RexBlockID: "block", StuckReason: "idle"}
+	for _, opts := range []reaper.Options{
+		{TTL: 24 * time.Hour},
+		{TTL: 6 * time.Hour, DryRun: true, IncludeActive: true},
+		{TTL: time.Hour, StopHeld: true},
+	} {
+		raw, err := json.Marshal(remoteReapRequest(m, opts))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var legacy struct{ Reap *reapRequest }
+		if err := json.Unmarshal(raw, &legacy); err != nil || legacy.Reap != nil {
+			t.Fatalf("unsafe request for a legacy worker: %s (%v)", raw, err)
+		}
+		var req workerRequest
+		if err := json.Unmarshal(raw, &req); err != nil || req.ReapV2 == nil {
+			t.Fatalf("missing worker request: %s (%v)", raw, err)
+		}
+		got := req.ReapV2.options(config.Config{}, &workerConfig{})
+		if got.WorkerChat != m.ChatID || got.WorkerBlock != m.RexBlockID || got.TTL != opts.TTL ||
+			got.DryRun != opts.DryRun || got.IncludeActive != opts.IncludeActive || got.StopHeld != opts.StopHeld {
+			t.Fatalf("worker options %+v for %+v", got, opts)
+		}
 	}
 }
 

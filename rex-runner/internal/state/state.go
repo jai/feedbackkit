@@ -109,12 +109,24 @@ func WriteAtomic(path string, v any) error {
 
 // Save writes the manifest atomically to `<m.Dir>/run.json`.
 func Save(m RunManifest) error {
+	return save(m, nil)
+}
+
+// SaveIfUnchanged prevents a slow sweep from overwriting a newer builder
+// report. Compare the snapshot under the same directory lock as Save.
+func SaveIfUnchanged(before, after RunManifest) error {
+	return save(after, &before)
+}
+
+func save(m RunManifest, expected *RunManifest) error {
 	if m.Dir == "" {
 		return errors.New("run manifest dir is empty")
 	}
 	// A delayed watch or report must not restore runner ownership after handoff.
-	if err := os.MkdirAll(m.Dir, 0755); err != nil {
-		return err
+	if expected == nil {
+		if err := os.MkdirAll(m.Dir, 0755); err != nil {
+			return err
+		}
 	}
 	dir, err := os.Open(m.Dir)
 	if err != nil {
@@ -124,7 +136,11 @@ func Save(m RunManifest) error {
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	if old, err := Load(m.Dir); err == nil {
+	old, err := Load(m.Dir)
+	if expected != nil && (err != nil || old != *expected) {
+		return errors.New("run changed during inspection")
+	}
+	if err == nil {
 		if old.Status == StatusRelinquished {
 			return ErrRelinquished
 		}

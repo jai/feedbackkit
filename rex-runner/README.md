@@ -19,7 +19,21 @@ Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-r
 - **The live status stream triggers, it never holds back:** `serve` follows `rex events` to drain a tab the moment it comes to rest, update a builder's stage and show each tab's state. A missed event costs nothing: a drain runs every 5 seconds anyway and asks the tab itself whether the agent is at rest. A chat's builder stage changes at most every 15 seconds, however many builders share the chat; a blocked builder shows at once.
 - **A shell left running does not hold the inbox:** once Claude Code's turn is over, a shell it started keeps its status at `working` (`1 shell still running`). Drain reads that tab as at rest, and ignores background tasks' own records unless one is `blocked`.
 - **Attachments reach the builders:** a claim is the one time the Worker hands over a message's screenshots (inline) and names its videos. `serve` saves both under `<runs dir>/_shots/<chat>/` and lists the saved paths on the inbox event's `attached:` line.
-- **Deterministic reaper:** every 10 minutes `feedbackkit-runner serve` (or `feedbackkit-runner reap`) sweeps a bounded batch of runs (default `--reap-max-per-tick 8`, one sweep at a time in its own goroutine) idle past the TTL (24 h). Active runs (not marked stuck) and `kept` runs are never touched. For eligible finished/reaped runs, it checks every git checkout inside the run folder for uncommitted changes, stashes, and unpushed commits, and refuses deletion whenever a process holds the folder or any symlink resolves outside `RunsDir`. Clean runs get their Rex tab closed and their checkouts/worktrees/build directories removed while preserving `run.json` and proof media; dirty runs record the skip reason in `run.json`. Use `feedbackkit-runner reap --dry-run` to preview removable paths and bytes freed.
+
+## Safe cleanup
+
+Every 10 minutes, `serve` checks up to eight eligible runs by default, resuming after the last one checked.
+It considers `done`, `failed` and `stopped` runs idle for 24 hours and leftovers from earlier reaps.
+It preserves `run.json` and proof media. Uncommitted, stashed or unpushed work prevents cleanup.
+
+Use `feedbackkit-runner reap --dry-run` to preview the paths and bytes. Both modes skip folders held by
+processes or where the process check failed. Two independent options are available for manual sweeps.
+
+- `--include-active` also considers active runs past the TTL. A stuck marker alone never qualifies a run.
+- `--stop-held` permits closing the window and stopping processes in an eligible folder, including leftovers.
+
+Preview with the same options you plan to use. Neither option reclaims blocked, kept or relinquished runs.
+Upgrade both controller and worker for remote cleanup. Mixed versions refuse remote reaps.
 
 ## Remote builders
 
@@ -46,6 +60,19 @@ selection, Git identity and installed Git template. Never transfer login files o
   **worker** in the displayed directory when granting GO. Use `report` with the exact run ID on the worker.
   Reports return to the controller for normal checks and `drain`. Remote reports cannot upload local media.
   `reap` checks the exact run and block on the worker before it can close a window or remove files.
+
+### Pause new placements
+
+On the controller, run `feedbackkit-runner cordon --host local` or substitute the remote SSH alias.
+Use `status` or `status --json` to list cordons and `uncordon --host local` to lift one manually.
+Cordons persist in `cordons.json` in the state directory and leave running builders alone.
+Explicit placement on a cordoned host fails. Automatic placement uses another eligible host if available and enabled.
+If none is eligible, the spawn fails. Remote admission and Batch C restrictions still apply.
+
+Add `--until-load 60` to lift a cordon on the first spawn or status check that observes a 15-minute
+load average strictly below 60. The controller reads the third average from `sysctl -n vm.loadavg`.
+For a remote host, the worker reads `load_15m` from its configured load command's fresh JSON sample.
+If this field is absent, the worker reads its own system average. Failed or stale probes retain the cordon.
 
 ## Filing builder threads at spawn
 
