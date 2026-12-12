@@ -688,7 +688,7 @@ func findCoordSession(ctx context.Context, cfg config.Config, rc *rex.Client) (*
 // account, or the sign-in of its config dir. REX_SESSION_NAMING=false is read by the Rex
 // SessionStart hook in that home: builders share one Rex session, so they must not be told to name it.
 func builderCommand(agent, model, effort, sessionID, prompt string, launch claudeLaunch, resume bool) ([]string, error) {
-	effortArgs, err := builderEffortArgs(agent, effort)
+	effortArgs, err := builderEffortArgs(agent, model, effort)
 	if err != nil {
 		return nil, err
 	}
@@ -788,16 +788,15 @@ func resumeBuilderCommand(cfg config.Config, m state.RunManifest) ([]string, err
 			return nil, fmt.Errorf("Codex resume needs the configured account %q", m.CodexAccount)
 		}
 	}
-	effortArgs, err := builderEffortArgs(m.Agent, m.Effort)
+	effortArgs, err := builderEffortArgs(m.Agent, m.Model, m.Effort)
 	if err != nil {
 		return nil, err
 	}
 	return codexBuilderCommand(m.Model, effortArgs, m.SessionID, "", home, m.BuilderKind == "feature", true), nil
 }
 
-// BuilderEfforts are the reasoning efforts `spawn --effort` takes. Claude Code and Antigravity also know `max`;
-// Codex does not, so the runner offers the levels all three builders share.
-var BuilderEfforts = []string{"low", "medium", "high", "xhigh"}
+// BuilderEfforts are the reasoning efforts `spawn --effort` accepts across builders.
+var BuilderEfforts = []string{"low", "medium", "high", "xhigh", "persistent"}
 
 // builderEffortFlags is how each builder agent is given a reasoning effort on its command line:
 //   - claude: `--effort <level>` (Claude Code; the same flag the coordinator tab gets)
@@ -811,12 +810,15 @@ var builderEffortFlags = map[string]func(level string) []string{
 }
 
 // builderEffortArgs answers the arguments that give agent the effort; none for "" (the agent's own default).
-func builderEffortArgs(agent, effort string) ([]string, error) {
+func builderEffortArgs(agent, model, effort string) ([]string, error) {
 	if effort == "" {
 		return nil, nil
 	}
 	if !slices.Contains(BuilderEfforts, effort) {
 		return nil, fmt.Errorf("unsupported effort %q (expected %s)", effort, strings.Join(BuilderEfforts, ", "))
+	}
+	if effort == "persistent" && (agent != "codex" || model != codexFeatureModel) {
+		return nil, fmt.Errorf("effort %q requires Codex with %s", effort, codexFeatureModel)
 	}
 	flags, ok := builderEffortFlags[agent]
 	if !ok {
@@ -1066,7 +1068,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	dir := fs.String("dir", "", "working directory (defaults to <runs-dir>/<chat>)")
 	prompt := fs.String("prompt", "", "initial task prompt for builder")
 	activity := fs.String("activity", "", "optional initial working status line (<=80 chars)")
-	effort := fs.String("effort", "", "optional reasoning effort for the builder: "+strings.Join(BuilderEfforts, " | ")+"; none leaves the agent's default")
+	effort := fs.String("effort", "", "optional reasoning effort for the builder: "+strings.Join(BuilderEfforts, " | ")+"; persistent requires Codex with "+codexFeatureModel+"; none leaves the agent's default")
 	dryRun := fs.Bool("dry-run", false, "write no Rex tabs; print planned spawn")
 	_ = fs.Parse(args)
 
@@ -1144,11 +1146,17 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		if feature && !setFlags["effort"] {
 			actualEffort = "high"
 		}
-		effortArgs, err := builderEffortArgs(sel.ActualAgent, actualEffort)
+		effortArgs, err := builderEffortArgs(sel.ActualAgent, sel.ActualModel, actualEffort)
 		if err != nil {
 			return err
 		}
 		codexSelection = selectCodexLaunch(ctx, cfg, sel.ActualModel, sel.ModelFromDefault, *dryRun)
+		if codexSelection.Model != sel.ActualModel {
+			effortArgs, err = builderEffortArgs(sel.ActualAgent, codexSelection.Model, actualEffort)
+			if err != nil {
+				return err
+			}
+		}
 		sel.ActualModel = codexSelection.Model
 		cmdArgs = codexBuilderCommand(sel.ActualModel, effortArgs, "", *prompt, codexSelection.Home, feature, false)
 	} else {

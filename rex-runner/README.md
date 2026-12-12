@@ -154,7 +154,7 @@ Use `spawn --kind feature|fix|read-only` for task-specific defaults. Feedback tr
 caller leaves the kind out. Features default to Codex GPT-6.3 Astra, high reasoning, and the standard service tier.
 Fix and read-only tasks default to Codex GPT-6.2 Sol. Explicit agent, model, and effort overrides still apply.
 
-`spawn --effort low|medium|high|xhigh` sets the builder's reasoning effort. Outside Codex feature runs, omitting it leaves the agent’s default. Claude Code and Antigravity take `--effort <level>`; Codex has no effort flag, so it gets
+`spawn --effort low|medium|high|xhigh|persistent` sets the builder's reasoning effort. `persistent` requires a Codex builder using GPT-6.3 Astra. Outside Codex feature runs, omitting effort leaves the agent’s default. Claude Code and Antigravity take `--effort <level>`; Codex gets
 `-c model_reasoning_effort=<level>`, on `codex resume` too. `run.json` keeps `requested_effort` and `effort` (what the
 command line carries, also when the builder is resumed), and `eval-record` fills `requested_effort` / `actual_effort`
-from it.
+from it. The current evaluation schema accepts low, medium, high, and xhigh.

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/eval"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
@@ -24,7 +27,7 @@ func TestBuilderEffortTable(t *testing.T) {
 	}
 	for _, agent := range []string{"claude", "codex", "agy"} {
 		for _, resume := range []bool{false, true} {
-			plain, err := builderCommand(agent, "m", "", "sid", "go", claudeLaunch{}, resume)
+			plain, err := builderCommand(agent, codexFeatureModel, "", "sid", "go", claudeLaunch{}, resume)
 			if err != nil {
 				t.Fatalf("%s resume=%v without effort: %v", agent, resume, err)
 			}
@@ -32,7 +35,13 @@ func TestBuilderEffortTable(t *testing.T) {
 				t.Fatalf("%s resume=%v: no effort must add no effort argument: %q", agent, resume, plain)
 			}
 			for _, level := range BuilderEfforts {
-				got, err := builderCommand(agent, "m", level, "sid", "go", claudeLaunch{}, resume)
+				got, err := builderCommand(agent, codexFeatureModel, level, "sid", "go", claudeLaunch{}, resume)
+				if level == "persistent" && agent != "codex" {
+					if err == nil {
+						t.Fatalf("%s resume=%v: effort %q should be refused", agent, resume, level)
+					}
+					continue
+				}
 				if err != nil {
 					t.Fatalf("%s %s resume=%v: %v", agent, level, resume, err)
 				}
@@ -45,17 +54,37 @@ func TestBuilderEffortTable(t *testing.T) {
 				}
 			}
 			for _, bad := range []string{"max", "minimal", "HIGH", "extreme"} {
-				if _, err := builderCommand(agent, "m", bad, "sid", "go", claudeLaunch{}, resume); err == nil {
+				if _, err := builderCommand(agent, codexFeatureModel, bad, "sid", "go", claudeLaunch{}, resume); err == nil {
 					t.Fatalf("%s resume=%v: effort %q should be refused", agent, resume, bad)
 				}
 			}
 		}
 	}
-	if _, err := builderEffortArgs("gemini", "high"); err == nil {
+	if _, err := builderEffortArgs("gemini", "m", "high"); err == nil {
 		t.Fatal("an agent without an effort flag must refuse one")
 	}
 	if len(builderEffortFlags) != 3 {
 		t.Fatalf("every builder agent is in the table: %d", len(builderEffortFlags))
+	}
+}
+
+func TestPersistentEffortRejectsNonAstraAndModelFallback(t *testing.T) {
+	for _, model := range []string{"", codexDefaultModel} {
+		_, err := resumeBuilderCommand(config.Config{}, state.RunManifest{
+			Agent: "codex", Model: model, Effort: "persistent", CodexAccount: codexDefaultAccount,
+		})
+		if err == nil || !strings.Contains(err.Error(), "requires Codex with "+codexFeatureModel) {
+			t.Fatalf("resume with model %q returned %v", model, err)
+		}
+	}
+
+	t.Setenv("CODEX_HOME", t.TempDir())
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	err := cmdSpawn(context.Background(), cfg, []string{
+		"--chat", "fb_test", "--app", "demo", "--repo", "owner/repo", "--kind", "feature", "--effort", "persistent", "--dry-run",
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires Codex with "+codexFeatureModel) {
+		t.Fatalf("spawn that falls back from Astra returned %v", err)
 	}
 }
 
