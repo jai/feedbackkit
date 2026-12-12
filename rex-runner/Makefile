@@ -1,6 +1,7 @@
 BIN := feedbackkit-runner
 LEGACY_BIN := rex-runner
 INSTALL_DIR ?= $(HOME)/.local/bin
+GIT_TEMPLATE_DIR ?= $(HOME)/.local/share/$(BIN)/git-template
 OUT ?= bin/$(BIN)
 
 # What `feedbackkit-runner version` prints. An empty value shows as "unknown".
@@ -24,6 +25,9 @@ vet:
 	go vet ./...
 
 install: build
+	mkdir -p "$(GIT_TEMPLATE_DIR)/hooks"
+	install -m 0755 git-template/hooks/pre-push "$(GIT_TEMPLATE_DIR)/hooks/pre-push.tmp"
+	mv -f "$(GIT_TEMPLATE_DIR)/hooks/pre-push.tmp" "$(GIT_TEMPLATE_DIR)/hooks/pre-push"
 	mkdir -p $(INSTALL_DIR)
 	install -m 0755 $(OUT) $(INSTALL_DIR)/$(BIN).tmp
 	mv -f $(INSTALL_DIR)/$(BIN).tmp $(INSTALL_DIR)/$(BIN)

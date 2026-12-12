@@ -1055,9 +1055,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if sel.ActualAgent == "claude" {
 		sessionID = newUUIDv4()
 	}
-	if strings.TrimSpace(*prompt) != "" {
-		*prompt += issueBriefLine(cfg, *chatID) + builderRules
-	}
+	*prompt += issueBriefLine(cfg, *chatID) + builderRules
 	var launch claudeLaunch
 	if sel.ActualAgent == "claude" {
 		launch = newBuilderLaunch(ctx, cfg, sel.ActualModel)
@@ -1095,10 +1093,6 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	created, err := rc.NewWindow(ctx, coord.SessionID, *chatID, runDir, false, cmdArgs)
-	if err != nil {
-		return err
-	}
 	br := *branch
 	if br == "" {
 		br = *chatID
@@ -1126,12 +1120,31 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 		SessionID:       sessionID,
 		ClaudeAccount:   launch.Account,
 		RexSessionID:    coord.SessionID,
-		RexWindowID:     created.WindowID,
 		RexWindowLabel:  *chatID,
-		RexBlockID:      created.BlockID,
 		Status:          state.StatusActive,
 		Stage:           initialStage,
+		CreatedAt:       time.Now().UTC(),
 	}
+	// The pre-push hook identifies new runs through run.json, so write it before the builder starts.
+	createdManifest := false
+	if _, err := os.Stat(state.ManifestPath(runDir)); errors.Is(err, os.ErrNotExist) {
+		if err := state.Save(m); err != nil {
+			return err
+		}
+		createdManifest = true
+	} else if err != nil {
+		return err
+	}
+	created, err := rc.NewWindow(ctx, coord.SessionID, *chatID, runDir, false, cmdArgs)
+	if err != nil {
+		if createdManifest {
+			m.Status = state.StatusFailed
+			m.Stage = "Builder window failed to open"
+			return errors.Join(err, state.Save(m))
+		}
+		return err
+	}
+	m.RexWindowID, m.RexBlockID = created.WindowID, created.BlockID
 	if err := state.Save(m); err != nil {
 		return err
 	}

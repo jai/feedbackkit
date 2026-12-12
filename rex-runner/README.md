@@ -118,6 +118,18 @@ make test
 make install   # atomically installs ~/.local/bin/feedbackkit-runner and symlinks ~/.local/bin/rex-runner -> feedbackkit-runner
 ```
 
+To enable the builder push gate, set `git_template_dir` in the runner's `config.json` to the absolute path
+of the installed template (by default `$HOME/.local/share/feedbackkit-runner/git-template`, with `$HOME` expanded).
+Git copies the hook into new builder clones. It requires Python 3.
+
+Builders send READY TO PUSH with the diff and wait for the Orchestrator's GO.
+When giving GO, the Orchestrator creates an empty `PUSH-OK` file beside the builder's `run.json`.
+The hook checks for that file before updating remote `main` or `master` from inside a feedback run.
+
+- GitHub API commits bypass local Git hooks and are covered by the standing rule.
+- `git push --no-verify` skips the hook and is forbidden by the standing rule.
+- Clones made before the template was enabled retain their existing hooks.
+
 ## Commands
 
 ```sh
