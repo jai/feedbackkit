@@ -27,13 +27,14 @@ import (
 //     watchdog relaunches the agent;
 //   - a batch is typed only into an agent at rest (no turn in progress; a shell it left running is not one),
 //     and pager-hub checks the same foreground PID before pasting and before Enter;
-//   - after typing, the batch is acked only when the tab's OSC 7501 status moves to working, blocked
-//     or done after the send (the turn the batch started). Until then the batch stays pending, in a
+//   - after pager-hub confirms submission, the same agent must show a later OSC 7501 status of
+//     working, blocked or done before the batch is acked. Until then the batch stays pending, in a
 //     file next to the inbox: later drains, also from a restarted runner, look for that evidence again
 //     and re-send only after deliveryResendAfter. A file lock keeps two processes from delivering at once.
 
 var errAgentNotLive = errors.New("agent not live in tab")
 var errInboxDraft = errors.New("waiting for an empty agent input box")
+var errInboxRetry = errors.New("pager-hub inbox retry")
 
 var (
 	// deliveryWait is how long one drain waits for the agent to take a batch before leaving it pending.
@@ -81,9 +82,13 @@ type pendingDelivery struct {
 	SentAt   time.Time `json:"sent_at"`
 	Sends    int       `json:"sends"`
 	Alerted  bool      `json:"alerted,omitempty"`
-	// Entered means Enter may have been sent. Older runners could leave a
-	// paste without Enter, for which a later turn cannot count as a receipt.
+	// Entered means Enter was possible, so wait before retrying. Older
+	// records without Entered were paste-only and can retry immediately.
 	Entered bool `json:"entered,omitempty"`
+	// Only explicit hub confirmation allows a turn to count as a receipt.
+	Submitted bool   `json:"submitted,omitempty"`
+	SessionID string `json:"rex_session_id,omitempty"`
+	PID       int    `json:"foreground_pid,omitempty"`
 }
 
 func pendingPath(q *inbox.Queue) string {
@@ -220,11 +225,24 @@ func takenSince(records []rex.ProgramStatusRecord, since time.Time) bool {
 	return false
 }
 
-// waitTaken polls the tab's status until the agent takes the batch sent at since, or wait runs out.
-func waitTaken(ctx context.Context, rc *rex.Client, sessionID, blockID string, since time.Time, wait time.Duration) bool {
+// A status change can belong to an unrelated turn or a replacement process.
+// Check both the saved confirmation and the live recipient on every ack path.
+func (p *pendingDelivery) taken(ctx context.Context, rc *rex.Client, tab rex.CreatedWindow) bool {
+	if !p.Submitted || p.SessionID == "" || p.SessionID != tab.SessionID || p.BlockID != tab.BlockID || p.PID <= 0 {
+		return false
+	}
+	recs, err := rc.ProgramStatus(ctx, tab.SessionID, tab.BlockID)
+	if err != nil || !takenSince(recs, p.SentAt) {
+		return false
+	}
+	proc, err := rc.BlockProcess(ctx, tab.SessionID, tab.BlockID)
+	return err == nil && agentLiveReason(proc, "") == "" && proc.Foreground.PID == p.PID
+}
+
+func (p *pendingDelivery) waitTaken(ctx context.Context, rc *rex.Client, tab rex.CreatedWindow, wait time.Duration) bool {
 	deadline := deliveryNow().Add(wait)
 	for {
-		if recs, err := rc.ProgramStatus(ctx, sessionID, blockID); err == nil && takenSince(recs, since) {
+		if p.taken(ctx, rc, tab) {
 			return true
 		}
 		if !deliveryNow().Before(deadline) {
@@ -248,8 +266,8 @@ type inboxJob struct {
 	Text      string `json:"text"`
 }
 
-// mayHaveEntered stays true on ambiguous failures: the next drain must
-// allow for a late receipt instead of immediately submitting a duplicate.
+// mayHaveEntered prevents an immediate duplicate on ambiguous failures.
+// Only a successful response confirms submission.
 func submitInbox(ctx context.Context, run rex.ExecFunc, job inboxJob) (mayHaveEntered bool, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -284,8 +302,10 @@ func submitInbox(ctx context.Context, run rex.ExecFunc, job inboxJob) (mayHaveEn
 		return false, errInboxDraft
 	}
 	switch result.Status {
-	case "failed", "retry":
-		return false, fmt.Errorf("pager-hub inbox %s: %s", result.Status, result.Detail)
+	case "retry":
+		return false, fmt.Errorf("%w: %s", errInboxRetry, result.Detail)
+	case "failed":
+		return false, fmt.Errorf("pager-hub inbox failed: %s", result.Detail)
 	case "submitted":
 		return true, nil
 	default:
@@ -301,7 +321,7 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	// A batch typed earlier: ack it if the agent has taken it since; otherwise wait or re-send.
 	p := getPending(q)
 	if p != nil && p.BlockID == tab.BlockID && p.Entered {
-		if recs, err := rc.ProgramStatus(ctx, tab.SessionID, tab.BlockID); err == nil && takenSince(recs, p.SentAt) {
+		if p.taken(ctx, rc, tab) {
 			if err := q.Ack(p.NextLine); err != nil {
 				return 0, err
 			}
@@ -352,7 +372,10 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	sentAt := deliveryNow()
 	// Once the subprocess starts, even a timeout or a crash could follow
 	// Enter. Only a definite refusal lets us restore the previous attempt.
-	np := &pendingDelivery{BlockID: tab.BlockID, NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends, Entered: true}
+	np := &pendingDelivery{
+		SessionID: tab.SessionID, BlockID: tab.BlockID, PID: job.PID,
+		NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends, Entered: true,
+	}
 	if err := setPending(q, np); err != nil {
 		return 0, err
 	}
@@ -363,12 +386,19 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 			alertBlockedDrain(spec.Role, len(events), "Send your draft or save it and clear the Rex input box to resume delivery.")
 			return 0, restoreErr
 		}
-		return 0, errors.Join(err, restoreErr)
+		if errors.Is(err, errInboxRetry) && restoreErr == nil {
+			return 0, err
+		}
+		err = errors.Join(err, restoreErr)
+	} else if err == nil {
+		np.Submitted = true
+		err = setPending(q, np)
 	}
 	if err != nil {
+		alertBlockedDrain(spec.Role, len(events), "Inbox delivery could not be confirmed. Check that pager-hub is installed and responding.")
 		return 0, err
 	}
-	if !waitTaken(ctx, rc, tab.SessionID, tab.BlockID, sentAt, deliveryWait) {
+	if !np.waitTaken(ctx, rc, tab, deliveryWait) {
 		log.Printf("%s has not taken the batch of %d event(s) yet (send %d); kept queued", spec.Role, len(events), sends)
 		return 0, nil
 	}
