@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,7 +35,64 @@ func issue14Run(t *testing.T, root, suffix string, age time.Duration) state.RunM
 }
 
 func issue14Options(root string) reaper.Options {
-	return reaper.Options{RunsDir: root, CheckProcesses: func(context.Context, string) ([]int, error) { return nil, nil }}
+	return reaper.Options{
+		RunsDir: root,
+		CheckBuilder: func(_ context.Context, m state.RunManifest) error {
+			return checkBuilderPIDs(m, "1 init\n")
+		},
+		CheckProcesses: func(context.Context, string) ([]int, error) { return nil, nil },
+	}
+}
+
+func activeCleanupWorker(t *testing.T) config.Config {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"requests":[],"state":"active"}`))
+	}))
+	t.Cleanup(srv.Close)
+	return config.Config{WorkerURL: srv.URL, RunnerToken: "token"}
+}
+
+func TestIssue73BuilderLookupFailsDuringInspection(t *testing.T) {
+	root := t.TempDir()
+	m := issue14Run(t, root, "", 48*time.Hour)
+	opts := issue14Options(root)
+	checks := 0
+	opts.CheckBuilder = func(context.Context, state.RunManifest) error {
+		checks++
+		if checks == 1 {
+			return nil
+		}
+		return errors.New("builder lookup failed")
+	}
+	cfg := activeCleanupWorker(t)
+	ds, err := sweepRuns(t.Context(), cfg, opts, new(string))
+	if err != nil || checks != 2 || len(ds) != 1 || ds[0].Action != "skipped" || ds[0].Reason != "builder lookup failed" {
+		t.Fatalf("checks=%d decisions=%+v err=%v", checks, ds, err)
+	}
+	if _, err := os.Stat(filepath.Join(m.Dir, "repo")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIssue73DefaultGuardsRejectMissingIdentity(t *testing.T) {
+	root := t.TempDir()
+	m := issue14Run(t, root, "", 48*time.Hour)
+	m.SessionID = ""
+	if err := state.WriteAtomic(state.ManifestPath(m.Dir), m); err != nil {
+		t.Fatal(err)
+	}
+	cfg := activeCleanupWorker(t)
+	opts := issue14Options(root)
+	opts.CheckBuilder = nil
+	opts.DryRun = true
+	ds, err := sweepRuns(t.Context(), cfg, opts, new(string))
+	if err != nil || len(ds) != 1 || ds[0].Action != "skipped" || ds[0].Reason != "incomplete builder session identity" {
+		t.Fatalf("local guard: %+v %v", ds, err)
+	}
+	remote := remoteReapRequest(m, opts).ReapV3.options(cfg, &workerConfig{})
+	if remote.CheckBuilder == nil || remote.CheckBuilder(t.Context(), m) == nil {
+		t.Fatal("remote guard did not reject missing identity")
+	}
 }
 
 func TestIssue14UndoAndShipment(t *testing.T) {

@@ -44,7 +44,9 @@ func cleanupGuard(wc *worker.Client, req worker.CleanupRequest) func(context.Con
 }
 
 func sweepRuns(ctx context.Context, cfg config.Config, opts reaper.Options, after *string) ([]reaper.Decision, error) {
-	opts.CheckBuilder = builderGuard(rex.NewClient(cfg.RexBinary))
+	if opts.CheckBuilder == nil {
+		opts.CheckBuilder = builderGuard(rex.NewClient(cfg.RexBinary))
+	}
 	var wc *worker.Client
 	if cfg.RunnerToken != "" && cfg.WorkerURL != "" {
 		wc = worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
