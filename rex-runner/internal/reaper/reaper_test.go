@@ -104,6 +104,90 @@ func writeRun(t *testing.T, m state.RunManifest, updated time.Time, files ...str
 	}
 }
 
+func TestSweepManagedRunRoot(t *testing.T) {
+	const chat = "fixture-run"
+	for _, tc := range []struct {
+		name       string
+		wantAction string
+		wantReason string
+	}{
+		{"case variant", "reaped", "would remove payload"},
+		{"symlink alias", "reaped", "would remove payload"},
+		{"outside root", "skipped", "run folder is outside the configured runs root"},
+		{"missing parent", "skipped", "cannot inspect run parent"},
+		{"missing root", "skipped", "cannot inspect configured runs root"},
+		{"wrong basename", "skipped", "run folder name does not match the chat ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			root := filepath.Join(base, "runs")
+			dir := filepath.Join(root, chat)
+			now := time.Now().UTC()
+			writeRun(t, state.RunManifest{ChatID: chat, Dir: dir, Status: state.StatusDone, Summary: "reported"}, now.Add(-48*time.Hour), "payload")
+
+			sweepRoot := root
+			manifest := state.ManifestPath(dir)
+			m, err := state.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.name {
+			case "case variant":
+				sweepRoot = filepath.Join(base, "Runs")
+				if _, err := os.Stat(sweepRoot); os.IsNotExist(err) {
+					t.Skip("fixture filesystem is case-sensitive")
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			case "symlink alias":
+				sweepRoot = filepath.Join(base, "alias")
+				if err := os.Symlink(root, sweepRoot); err != nil {
+					t.Fatal(err)
+				}
+			case "outside root":
+				outside := filepath.Join(base, "outside")
+				if err := os.Mkdir(outside, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				m.Dir = filepath.Join(outside, chat)
+			case "missing parent":
+				m.Dir = filepath.Join(base, "missing", chat)
+			case "wrong basename":
+				m.Dir = filepath.Join(root, "another-run")
+			}
+			if err := state.WriteAtomic(manifest, m); err != nil {
+				t.Fatal(err)
+			}
+
+			decisions, err := Sweep(t.Context(), Options{
+				RunsDir: sweepRoot,
+				Now:     now,
+				DryRun:  true,
+				Match: func(state.RunManifest) bool {
+					if tc.name == "missing root" {
+						// ListAll already discovered the manifest.
+						if err := os.Rename(root, filepath.Join(base, "moved")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return true
+				},
+				Check: func(context.Context, state.RunManifest) (int64, error) {
+					if tc.wantAction == "skipped" {
+						t.Error("refused run reached the cleanup authorization check")
+					}
+					return 0, nil
+				},
+				CheckProcesses: func(context.Context, string) ([]int, error) { return nil, nil },
+			})
+			if err != nil || len(decisions) != 1 || decisions[0].ChatID != chat ||
+				decisions[0].Action != tc.wantAction || !strings.Contains(decisions[0].Reason, tc.wantReason) {
+				t.Fatalf("decisions = %+v, err = %v, want %s with reason containing %q", decisions, err, tc.wantAction, tc.wantReason)
+			}
+		})
+	}
+}
+
 func entryNames(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
