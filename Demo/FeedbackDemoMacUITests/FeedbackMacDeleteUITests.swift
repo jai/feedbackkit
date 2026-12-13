@@ -43,7 +43,8 @@ final class FeedbackMacDeleteUITests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.rightClick()
-        app.menuItems["Delete"].firstMatch.click()
+        // The row's menu item by its identifier: "Delete" also names the Edit menu's item (`delete:`).
+        app.menuItems["thread-delete"].firstMatch.click()
         let confirm = app.buttons["thread-confirm-delete"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.click()
