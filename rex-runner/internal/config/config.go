@@ -359,6 +359,24 @@ func LoadRuntimeOrchestratorWindow(stateDir, base string) string {
 	return loadRuntimeString(stateDir, "orchestrator_window", base)
 }
 
+// LoadRuntimeCoordDir returns the Tab 1 working directory: `FEEDBACK_COORD_DIR` wins,
+// else `coord_dir` in `<stateDir>/config.json`, else base.
+func LoadRuntimeCoordDir(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_COORD_DIR")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "coord_dir", base)
+}
+
+// LoadRuntimeRunsDir returns the builder runs directory: `FEEDBACK_RUNS_DIR` wins,
+// else `runs_dir` in `<stateDir>/config.json`, else base.
+func LoadRuntimeRunsDir(stateDir, base string) string {
+	if strings.TrimSpace(os.Getenv("FEEDBACK_RUNS_DIR")) != "" {
+		return base
+	}
+	return loadRuntimeString(stateDir, "runs_dir", base)
+}
+
 // LoadRuntimeOrchestratorDir returns the Tab 2 working directory: `FEEDBACK_ORCHESTRATOR_DIR` wins,
 // else `orchestrator_dir` in `<stateDir>/config.json`, else base.
 func LoadRuntimeOrchestratorDir(stateDir, base string) string {
@@ -431,6 +449,7 @@ func normalizeBaseURL(raw string) string {
 func ApplyRuntimeOverrides(cfg Config) Config {
 	cfg.OrchestratorAddressHost, cfg.OrchestratorAddressCommand = loadOrchestratorAddressSettings(cfg.StateDir)
 
+	cfg.CoordDir = LoadRuntimeCoordDir(cfg.StateDir, cfg.CoordDir)
 	cfg.CoordAgent = LoadRuntimeCoordAgent(cfg.StateDir, cfg.CoordAgent)
 	cfg.CoordLauncher = LoadRuntimeCoordLauncher(cfg.StateDir, cfg.CoordLauncher)
 	cfg.CoordModel = LoadRuntimeCoordModel(cfg.StateDir, cfg.CoordModel)
@@ -444,6 +463,7 @@ func ApplyRuntimeOverrides(cfg Config) Config {
 	cfg.OrchestratorEffort = LoadRuntimeOrchestratorEffort(cfg.StateDir, cfg.OrchestratorEffort)
 	cfg.BuilderAgent = LoadRuntimeBuilderAgent(cfg.StateDir, cfg.BuilderAgent)
 	cfg.BuilderModel = LoadRuntimeBuilderModel(cfg.StateDir, cfg.BuilderModel)
+	cfg.RunsDir = LoadRuntimeRunsDir(cfg.StateDir, cfg.RunsDir)
 	cfg.PublicBaseURL = LoadRuntimePublicBaseURL(cfg.StateDir, cfg.PublicBaseURL)
 	return cfg
 }

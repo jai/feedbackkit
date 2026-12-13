@@ -117,6 +117,36 @@ func TestLoadRuntimePublicBaseURL(t *testing.T) {
 	}
 }
 
+func TestLoadRuntimeCoordAndRunsDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FEEDBACK_COORD_DIR", "")
+	t.Setenv("FEEDBACK_RUNS_DIR", "")
+	if got := LoadRuntimeCoordDir(dir, "/default/coord"); got != "/default/coord" {
+		t.Fatalf("no file coord: got %q", got)
+	}
+	if got := LoadRuntimeRunsDir(dir, "/default/runs"); got != "/default/runs" {
+		t.Fatalf("no file runs: got %q", got)
+	}
+	raw := []byte(`{"coord_dir": "/custom/coord", "runs_dir": "/custom/runs"}`)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := Default()
+	base.StateDir = dir
+	got := ApplyRuntimeOverrides(base)
+	if got.CoordDir != "/custom/coord" || got.RunsDir != "/custom/runs" {
+		t.Fatalf("from config.json: coord=%q runs=%q", got.CoordDir, got.RunsDir)
+	}
+	t.Setenv("FEEDBACK_COORD_DIR", "/env/coord")
+	t.Setenv("FEEDBACK_RUNS_DIR", "/env/runs")
+	baseEnv := Default()
+	baseEnv.StateDir = dir
+	gotEnv := ApplyRuntimeOverrides(baseEnv)
+	if gotEnv.CoordDir != "/env/coord" || gotEnv.RunsDir != "/env/runs" {
+		t.Fatalf("env wins: coord=%q runs=%q", gotEnv.CoordDir, gotEnv.RunsDir)
+	}
+}
+
 func TestIssueJudgeDefaultsAndLegacyClaudeSettings(t *testing.T) {
 	dir := t.TempDir()
 	for _, old := range []string{`{}`, `{"issues":{"command":"claude","model":"claude-haiku-5-5","config_dir":"unused"}}`} {
