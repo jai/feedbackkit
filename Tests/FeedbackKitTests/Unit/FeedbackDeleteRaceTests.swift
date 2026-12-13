@@ -71,6 +71,21 @@ struct FeedbackDeleteRaceTests {
         #expect(worker.requests.last == "GET /feedback", "once read, the list's reads leave it alone")
     }
 
+    @Test func aPullReadsRecentlyDeletedAgain() async {
+        let worker = FeedbackHTTP()
+        let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await model.refresh()
+        await model.readDeleted()
+        // Deleted on another device while this screen stays open.
+        let other = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await other.refresh()
+        _ = await other.delete("sesn_1")
+
+        await model.pull()
+
+        #expect(model.deletedThreads.map(\.id) == ["sesn_1"])
+    }
+
     private static let twoRows = #"{"threads": [{"id": "sesn_1", "title": "Bigger clock", "#
         + #""createdAt": "2026-11-05T09:00:00Z"}, {"id": "sesn_2", "title": "Dark mode", "#
         + #""createdAt": "2026-11-04T09:00:00Z"}], "builderOnline": true}"#

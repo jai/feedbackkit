@@ -42,7 +42,7 @@ extension FeedbackListView {
                         .font(theme.font(.footnote))
                         .foregroundStyle(theme.toneBad)
                     Button("Try again") {
-                        Task { await model.refresh(applyingOrder: true) }
+                        Task { await model.pull() }
                     }
                     .buttonStyle(.borderless)
                     .chatTextStyle(.control)
@@ -171,7 +171,7 @@ extension FeedbackListView {
                 .foregroundStyle(theme.toneBad)
                 .accessibilityIdentifier("feedback-list-error")
             Button("Try again") {
-                Task { await model.refresh(applyingOrder: true) }
+                Task { await model.pull() }
             }
             .buttonStyle(.borderless)
             .chatTextStyle(.control)

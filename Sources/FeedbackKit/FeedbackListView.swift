@@ -195,7 +195,7 @@ struct FeedbackListView: View {
         } message: {
             Text(actionFailure?.message ?? "")
         }
-        .refreshable { await model.refresh(applyingOrder: true) }
+        .refreshable { await model.pull() }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top > 8
         } action: { _, scrolled in

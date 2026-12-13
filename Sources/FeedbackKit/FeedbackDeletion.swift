@@ -140,6 +140,12 @@ extension FeedbackRequestsModel {
         return .success(())
     }
 
+    /// A pull, or Try again: the list in its new order, and Recently deleted again (another device may have deleted).
+    func pull() async {
+        await refresh(applyingOrder: true)
+        await readDeleted()
+    }
+
     /// Recently deleted, as the Worker has it for this login. A read that failed, came too late or had no connection
     /// that deletes is left to the list's next read (`refresh(applyingOrder:)`).
     func readDeleted() async {

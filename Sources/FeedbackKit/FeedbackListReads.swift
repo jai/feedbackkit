@@ -137,8 +137,9 @@ extension FeedbackRequestsModel {
         if isNew, !applyingOrder, hadDisplayedRows {
             listContentRevision += 1
         }
-        // The inbox kept the answer; a keep of closures is copied to.
-        if isNew, keep?.copy != nil {
+        // The inbox kept the answer; a keep of closures is copied to. An answer that deletes and restores made here
+        // changed (begun before the Worker had them) is written over, so the next launch does not show it as it was.
+        if isNew && keep?.copy != nil || read != answered {
             keepList()
         }
     }
