@@ -138,8 +138,17 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		if opts.Match != nil && !opts.Match(m) {
 			continue
 		}
-		if opts.Check != nil && (filepath.Join(opts.RunsDir, m.ChatID) != m.Dir || filepath.Base(m.Dir) != m.ChatID) {
-			continue
+		current := opts
+		if opts.Check != nil {
+			root, err := managedRunRoot(opts.RunsDir, m.Dir, m.ChatID)
+			if err != nil {
+				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
+				continue
+			}
+			if m.Host == "" {
+				// Use the verified parent's spelling for the existing cleanup path checks.
+				current.RunsDir = root
+			}
 		}
 		if m.Status == state.StatusRelinquished {
 			continue
@@ -160,7 +169,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		var leftover cleanupPlan
 		if m.Status == state.StatusReaped && m.Host == "" {
 			var err error
-			leftover, err = planRunCleanup(opts.RunsDir, m.Dir)
+			leftover, err = planRunCleanup(current.RunsDir, m.Dir)
 			if err != nil {
 				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, folder refused: " + err.Error()})
 				continue
@@ -188,7 +197,6 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		if !take(m.Dir) {
 			break
 		}
-		current := opts
 		if opts.Check != nil {
 			shipped, err := opts.Check(ctx, m)
 			if err != nil {
@@ -228,7 +236,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		var plan cleanupPlan
 		if clean {
 			var planErr error
-			plan, planErr = planRunCleanup(opts.RunsDir, m.Dir)
+			plan, planErr = planRunCleanup(current.RunsDir, m.Dir)
 			if planErr != nil {
 				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "folder refused: " + planErr.Error()})
 				continue
@@ -301,7 +309,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			})
 			continue
 		}
-		if err := applyAndVerify(ctx, opts, m, plan); err != nil {
+		if err := applyAndVerify(ctx, current, m, plan); err != nil {
 			why += "; folder not emptied: " + err.Error()
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: why})
 			continue
@@ -321,6 +329,32 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		})
 	}
 	return decisions, nil
+}
+
+// managedRunRoot verifies the direct parent and returns its resolved spelling.
+func managedRunRoot(runsDir, dir, chatID string) (string, error) {
+	if filepath.Base(dir) != chatID {
+		return "", errors.New("run folder name does not match the chat ID")
+	}
+	if filepath.Clean(dir) != dir {
+		return "", errors.New("run folder path is not clean")
+	}
+	root, err := os.Stat(runsDir)
+	if err != nil {
+		return "", fmt.Errorf("cannot inspect configured runs root: %w", err)
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return "", fmt.Errorf("cannot inspect run parent: %w", err)
+	}
+	info, err := os.Stat(parent)
+	if err != nil {
+		return "", fmt.Errorf("cannot inspect run parent: %w", err)
+	}
+	if !root.IsDir() || !os.SameFile(root, info) {
+		return "", errors.New("run folder is outside the configured runs root")
+	}
+	return parent, nil
 }
 
 func (opts Options) processSkipReason(ctx context.Context, dir string) string {
