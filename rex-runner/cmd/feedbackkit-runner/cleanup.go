@@ -44,6 +44,10 @@ func cleanupGuard(wc *worker.Client, req worker.CleanupRequest) func(context.Con
 }
 
 func sweepRuns(ctx context.Context, cfg config.Config, opts reaper.Options, after *string) ([]reaper.Decision, error) {
+	inventory, err := reaper.ReadRemoteInventory(opts.RunsDir)
+	if err != nil {
+		return nil, err
+	}
 	if opts.CheckBuilder == nil {
 		opts.CheckBuilder = builderGuard(rex.NewClient(cfg.RexBinary))
 	}
@@ -55,7 +59,7 @@ func sweepRuns(ctx context.Context, cfg config.Config, opts reaper.Options, afte
 	var purged []reaper.Decision
 	if wc != nil {
 		var err error
-		purged, err = sweepPending(ctx, wc, opts, after)
+		purged, err = sweepPending(ctx, wc, opts, after, inventory)
 		if err != nil {
 			if opts.DryRun {
 				return nil, fmt.Errorf("cleanup preview incomplete: %w", err)
@@ -68,14 +72,33 @@ func sweepRuns(ctx context.Context, cfg config.Config, opts reaper.Options, afte
 		handled[d.ChatID] = true
 	}
 	opts.Match = func(m state.RunManifest) bool { return !handled[m.ChatID] }
-	opts.Check = cleanupGuard(wc, worker.CleanupRequest{})
+	guard := cleanupGuard(wc, worker.CleanupRequest{})
+	opts.Check = func(ctx context.Context, m state.RunManifest) (int64, error) {
+		if remoteInventoryOverlaps(inventory, m.App, m.ChatID, false) {
+			return 0, errors.New("overlapping remote inventory run is protected")
+		}
+		return guard(ctx, m)
+	}
 	decisions, err := reaper.Sweep(ctx, opts)
-	return append(purged, decisions...), err
+	return append(append(inventory.Decisions(), purged...), decisions...), err
+}
+
+func remoteInventoryOverlaps(inventory reaper.RemoteInventory, app, id string, wholeChat bool) bool {
+	base := baseFeedbackChatID(id)
+	for _, entry := range inventory.Entries {
+		m := entry.Source
+		runID := filepath.Base(filepath.Dir(m.Path))
+		if m.App == app && (m.Chat == id || runID == id ||
+			(wholeChat && base != "" && (baseFeedbackChatID(m.Chat) == base || baseFeedbackChatID(runID) == base))) {
+			return true
+		}
+	}
+	return false
 }
 
 // Process one owned chat per tick. Rotate past held runs and other controllers'
 // requests. A missing manifest is never evidence that a checkout is gone.
-func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, after *string) ([]reaper.Decision, error) {
+func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, after *string, inventory reaper.RemoteInventory) ([]reaper.Decision, error) {
 	// The manual preview covers every page, while an actual sweep retains
 	// the per-tick budget. Never present a partial listing as complete.
 	cursor := *after
@@ -114,6 +137,9 @@ func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, a
 			*after = req.Chat
 		}
 		if !feedbackChatIDRe.MatchString(req.Chat) || req.App == "" || req.Deleted <= 0 || req.Deleted >= time.Now().Add(-30*24*time.Hour).UnixMilli() {
+			continue
+		}
+		if remoteInventoryOverlaps(inventory, req.App, req.Chat, true) {
 			continue
 		}
 		matches := func(m state.RunManifest) bool { return baseFeedbackChatID(m.ChatID) == req.Chat && m.App == req.App }
@@ -229,6 +255,13 @@ func confirmReap(ctx context.Context, cfg config.Config) error {
 }
 
 func authorizeRemote(ctx context.Context, cfg config.Config, r reapRequest) error {
+	inventory, err := reaper.ReadRemoteInventory(cfg.RunsDir)
+	if err != nil {
+		return err
+	}
+	if remoteInventoryOverlaps(inventory, r.App, r.ChatID, r.PurgeAt != 0) {
+		return errors.New("overlapping remote inventory run is protected")
+	}
 	m, err := state.Load(filepath.Join(cfg.RunsDir, r.ChatID))
 	if err != nil || m.Host == "" || m.ChatID != r.ChatID || m.RexBlockID != r.Block || m.App != r.App || !m.UpdatedAt.Equal(r.ControllerUpdated) || m.Status == state.StatusRelinquished {
 		return errors.New("remote run changed")

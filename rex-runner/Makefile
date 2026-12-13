@@ -17,6 +17,7 @@ build:
 	go build -ldflags "$(LDFLAGS)" -o $(OUT) ./cmd/feedbackkit-runner
 
 test:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts
 	go test -race -count=1 ./...
 
 fmt:

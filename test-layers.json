@@ -38,7 +38,7 @@
       "component": "rex-runner",
       "layer": "unit",
       "runner": "make -C rex-runner test (rex-runner workflow)",
-      "include": ["rex-runner/**/*_test.go"]
+      "include": ["rex-runner/**/*_test.go", "rex-runner/scripts/test_*.py"]
     }
   ],
   "other": [

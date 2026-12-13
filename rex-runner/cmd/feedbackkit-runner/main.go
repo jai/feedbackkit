@@ -1858,7 +1858,11 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 				action = "empty"
 			}
 		}
-		fmt.Printf("%-14s %-8s %s\n", d.ChatID, action, d.Reason)
+		id := d.ChatID
+		if d.CheckoutHost != "" {
+			id = d.CheckoutHost + ":" + d.RunID
+		}
+		fmt.Printf("%-14s %-8s %s\n", id, action, d.Reason)
 		if (d.Action == "reaped" || d.Action == "wiped") && action != "empty" {
 			totalBytes += d.BytesFreed
 			reapedRuns++
