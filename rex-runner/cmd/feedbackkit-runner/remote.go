@@ -555,15 +555,11 @@ type reportRequest struct {
 	Args  []string
 }
 
-func forwardReport(ctx context.Context, cfg config.Config, m state.RunManifest, args []string, status, summary, stage, pr string) error {
-	p, err := readPlacement(cfg)
-	if err != nil {
-		return err
-	}
-	if p.Worker == nil || m.RexBlockID == "" {
+func forwardReport(ctx context.Context, w workerConfig, m state.RunManifest, args []string, status, summary, stage, pr string) error {
+	if m.RexBlockID == "" {
 		return errors.New("missing report controller")
 	}
-	out, err := viaSSH(ctx, p.Worker.Controller, p.Worker.ControllerRunner, "_report", reportRequest{m.RexBlockID, args})
+	out, err := viaSSH(ctx, w.Controller, w.ControllerRunner, "_report", reportRequest{m.RexBlockID, args})
 	if err != nil {
 		return err
 	}

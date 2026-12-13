@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +195,126 @@ func TestThreeLayerRoutingIsolationAndLifecycle(t *testing.T) {
 	}
 	if !strings.Contains(sent[len(sent)-1].prompt, "[orchestrator_report]") {
 		t.Fatalf("expected [orchestrator_report] delivered to Tab 1, got:\n%s", sent[len(sent)-1].prompt)
+	}
+}
+
+func TestReportWorkerManifestOnController(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		to     string
+		target inbox.Target
+		kind   string
+	}{
+		{"builder report", "auto", inbox.TargetOrchestrator, "builder_update"},
+		{"orchestrator handback", "main", inbox.TargetMain, "orchestrator_report"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REX_BLOCK", "")
+			root := t.TempDir()
+			cfg := config.Config{StateDir: root, RunsDir: filepath.Join(root, "runs"), OrchestratorEnabled: true}
+			if err := os.WriteFile(filepath.Join(cfg.StateDir, "config.json"), []byte(`{"orchestrator_enabled":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			const chatID, summary, pr = "fb_test", "Verified the fix", "owner/repo@abc1234"
+			runDir := filepath.Join(cfg.RunsDir, chatID)
+			if err := state.Save(state.RunManifest{
+				ChatID: chatID, Dir: runDir, Worker: true, RexBlockID: "block:builder",
+				Status: state.StatusActive, Stage: ActivityBuilderStarting,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := state.Load(runDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmdReport(context.Background(), cfg, []string{
+				"--chat", chatID, "--to", tc.to, "--status", "done", "--summary", summary, "--pr", pr,
+			}); err != nil {
+				t.Fatalf("cmdReport: %v", err)
+			}
+			for _, target := range []inbox.Target{inbox.TargetMain, inbox.TargetOrchestrator} {
+				events, _, err := inbox.ForTarget(cfg.StateDir, target).Pending()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if target != tc.target {
+					if len(events) != 0 {
+						t.Fatalf("unexpected events on %s inbox: %+v", target, events)
+					}
+					continue
+				}
+				if len(events) != 1 || events[0].Kind != tc.kind || events[0].ChatID != chatID ||
+					events[0].Status != "done" || events[0].Summary != summary || events[0].PR != pr {
+					t.Fatalf("wrong report on %s inbox: %+v", target, events)
+				}
+			}
+			after, err := state.Load(runDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.to == "main" {
+				if after != before {
+					t.Fatalf("handback changed builder manifest: %+v", after)
+				}
+			} else if !after.Worker || after.Status != state.StatusDone || after.Summary != summary || after.PR != pr ||
+				after.Stage != ActivityQueuedForVerification || after.ReportPending {
+				t.Fatalf("builder report did not update manifest as a local run: %+v", after)
+			}
+		})
+	}
+}
+
+func TestReportWithWorkerPlacementForwardsToController(t *testing.T) {
+	t.Setenv("REX_BLOCK", "")
+	root := t.TempDir()
+	cfg := config.Config{StateDir: root, RunsDir: filepath.Join(root, "runs"), OrchestratorEnabled: true}
+	if err := os.WriteFile(filepath.Join(cfg.StateDir, "config.json"), []byte(`{"builder_worker":{"controller":"controller","controller_runner":"test-runner"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	requestPath := filepath.Join(root, "request.json")
+	t.Setenv("TEST_REPORT_REQUEST", requestPath)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const ssh = `#!/bin/sh
+[ "$8" = 'controller' ] && [ "$9" = "\$SHELL -lc 'exec test-runner _report'" ] || exit 2
+cat > "$TEST_REPORT_REQUEST"
+`
+	if err := os.WriteFile(filepath.Join(root, "ssh"), []byte(ssh), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const chatID, block, summary, stage, pr = "fb_test", "block:builder", "Verified the fix", "Finished review", "owner/repo@abc1234"
+	runDir := filepath.Join(cfg.RunsDir, chatID)
+	if err := state.Save(state.RunManifest{
+		ChatID: chatID, Dir: runDir, Worker: true, RexBlockID: block,
+		Status: state.StatusActive, Stage: ActivityBuilderStarting,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--chat", chatID, "--status", "done", "--summary", summary, "--stage", stage, "--pr", pr}
+	if err := cmdReport(context.Background(), cfg, args); err != nil {
+		t.Fatalf("cmdReport: %v", err)
+	}
+	raw, err := os.ReadFile(requestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req reportRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Block != block || !slices.Equal(req.Args, args) {
+		t.Fatalf("wrong forwarded report: %+v", req)
+	}
+	for _, target := range []inbox.Target{inbox.TargetMain, inbox.TargetOrchestrator} {
+		if events, _, err := inbox.ForTarget(cfg.StateDir, target).Pending(); err != nil || len(events) != 0 {
+			t.Fatalf("unexpected events on %s inbox: %+v, err=%v", target, events, err)
+		}
+	}
+	after, err := state.Load(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Worker || after.Status != state.StatusDone || after.Summary != summary || after.Stage != stage || after.PR != pr {
+		t.Fatalf("forwarded report did not update worker manifest: %+v", after)
 	}
 }
 

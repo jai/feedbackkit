@@ -1467,6 +1467,8 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 	if m.Status == state.StatusRelinquished {
 		return state.ErrRelinquished
 	}
+	// A run can retain its worker flag after the host becomes a controller.
+	// Forward only when this runner still has a worker placement.
 	if remoteBlock != "" {
 		if !runID.MatchString(*chatID) || len(media) > 0 || strings.EqualFold(strings.TrimSpace(*to), "main") {
 			return errors.New("invalid remote builder report")
@@ -1475,7 +1477,12 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 		if err != nil || m.Host == "" || m.RexBlockID != remoteBlock || m.Status == state.StatusReaped || m.Status == state.StatusRelinquished {
 			return errors.New("no corresponding remote builder")
 		}
-	} else if m.Worker {
+	} else if p, placementErr := readPlacement(cfg); m.Worker && placementErr != nil {
+		return placementErr
+	} else if p.Worker != nil {
+		if !m.Worker {
+			return errors.New("worker reports require the exact run ID")
+		}
 		if m.Status == state.StatusReaped || m.ChatID != *chatID {
 			return errors.New("no matching live worker run")
 		}
@@ -1487,9 +1494,7 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 		if len(media) > 0 {
 			return errors.New("remote reports cannot reference controller-local media")
 		}
-		return forwardReport(ctx, cfg, m, args, *statusStr, *summary, *stage, *pr)
-	} else if p, _ := readPlacement(cfg); p.Worker != nil {
-		return errors.New("worker reports require the exact run ID")
+		return forwardReport(ctx, *p.Worker, m, args, *statusStr, *summary, *stage, *pr)
 	}
 	if *statusStr == string(state.StatusDone) {
 		if err := requireFix(cfg, *chatID, *noFixReason); err != nil {
