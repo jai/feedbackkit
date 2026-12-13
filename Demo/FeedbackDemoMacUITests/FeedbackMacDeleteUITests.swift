@@ -25,7 +25,9 @@ final class FeedbackMacDeleteUITests: XCTestCase {
         let why = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@",
                                                        "sender or an app owner", "sender or an app owner")).firstMatch
         XCTAssertTrue(why.waitForExistence(timeout: 5))
-        app.buttons["OK"].firstMatch.click()
+        // OK is the alert's default button; an "OK" query also finds the Touch Bar's copy, which can't be clicked.
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(why.waitForNonExistence(timeout: 5), "OK closed the alert")
         XCTAssertTrue(row.exists, "the refused chat stays in the list")
         XCTAssertFalse(app.buttons["feedback-show-deleted"].exists)
     }
