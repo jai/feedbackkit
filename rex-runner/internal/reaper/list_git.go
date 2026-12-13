@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -85,7 +86,7 @@ func inspectListingCheckout(ctx context.Context, dir string, gitDir bool) Checko
 	switch {
 	case err != nil:
 		r.Errors = append(r.Errors, err.Error())
-	case hasListingGitFilter(config):
+	case hasGitFilter(config, "clean", "process"):
 		r.Errors = append(r.Errors, "git status unavailable: configured external clean/process filter")
 	default:
 		r.Dirty = r.check(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty")
@@ -110,10 +111,10 @@ func (r *CheckoutEvidence) check(ctx context.Context, args ...string) *bool {
 	return &set
 }
 
-func hasListingGitFilter(config string) bool {
+func hasGitFilter(config string, operations ...string) bool {
 	for _, key := range strings.Split(config, "\x00") {
 		key = strings.ToLower(key)
-		if strings.HasPrefix(key, "filter.") && (strings.HasSuffix(key, ".clean") || strings.HasSuffix(key, ".process")) {
+		if strings.HasPrefix(key, "filter.") && slices.Contains(operations, key[strings.LastIndexByte(key, '.')+1:]) {
 			return true
 		}
 	}

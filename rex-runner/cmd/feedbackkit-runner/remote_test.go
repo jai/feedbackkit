@@ -326,12 +326,12 @@ func TestLostSSHResponse(t *testing.T) {
 		}
 		dir := filepath.Join(cfg.RunsDir, id)
 		t.Setenv("TEST_DISPATCH_OFFLINE", "1")
-		reconcilePending(ctx, cfg)
+		reconcilePending(ctx, cfg, t.Logf)
 		if _, err := os.Stat(filepath.Join(dir, pendingFile)); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("TEST_DISPATCH_OFFLINE", "")
-		reconcilePending(ctx, cfg)
+		reconcilePending(ctx, cfg, t.Logf)
 		if id == "fb_refused" {
 			if _, err := os.Stat(dir); !os.IsNotExist(err) {
 				t.Fatal("stale reservation", err)

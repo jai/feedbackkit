@@ -48,6 +48,13 @@ func (tips verifiedOrigins) inspect(ctx context.Context, dir string, localOnly b
 		if err != nil || strings.Count("\n"+worktrees, "\nworktree ") != 1 || !d.IsDir() {
 			return fmt.Errorf("linked or unreadable worktrees")
 		}
+		config, err := runGit(ctx, repo, "config", "--includes", "--null", "--name-only", "--list")
+		if err != nil {
+			return fmt.Errorf("unreadable git config: status not trustworthy")
+		}
+		if hasGitFilter(config, "clean", "smudge", "process") {
+			return fmt.Errorf("configured git filter: status not trustworthy")
+		}
 		status, err := runGit(ctx, repo, "status", "--porcelain", "--untracked-files=normal")
 		if err != nil || strings.TrimSpace(status) != "" {
 			return fmt.Errorf("uncommitted changes or unreadable status")

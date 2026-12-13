@@ -11,6 +11,40 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
+func TestStrictGitCheckProtectsConfiguredFilters(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	for _, driver := range []string{"clean", "smudge", "process", "conditional include"} {
+		t.Run(driver, func(t *testing.T) {
+			root := t.TempDir()
+			repo := newRunWithCheckout(t, root, "repo")
+			tips := make(verifiedOrigins)
+			if clean, reason := tips.inspect(t.Context(), root, false); !clean {
+				t.Fatalf("unfiltered checkout rejected: %s", reason)
+			}
+
+			if driver == "conditional include" {
+				physicalRepo, err := filepath.EvalSymlinks(repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				include := filepath.Join(t.TempDir(), "filters.gitconfig")
+				git(t, repo, "config", "--file", include, "filter.fixture.clean", "cat")
+				git(t, repo, "config", "includeIf.gitdir:"+physicalRepo+"/.path", include)
+			} else {
+				git(t, repo, "config", "filter.fixture."+driver, "cat")
+			}
+
+			for _, localOnly := range []bool{false, true} {
+				clean, reason := tips.inspect(t.Context(), root, localOnly)
+				if clean || reason != "configured git filter: status not trustworthy" {
+					t.Errorf("localOnly=%t: clean=%t, reason=%q", localOnly, clean, reason)
+				}
+			}
+		})
+	}
+}
+
 func TestIssue14ProtectAllLocalBranches(t *testing.T) {
 	root := t.TempDir()
 	m := state.RunManifest{Summary: "reported", SessionID: "fixture-session-14", ChatID: "fb_0000000000000001", Status: state.StatusDone}
