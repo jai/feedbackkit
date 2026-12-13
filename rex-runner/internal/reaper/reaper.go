@@ -22,6 +22,8 @@ import (
 type Decision struct {
 	Complete     bool // only after verifying that no cleanup targets remain
 	ChatID       string
+	CheckoutHost string // present for an imported remote inventory decision
+	RunID        string // physical folder ID when it differs from the stored chat ID
 	Action       string // skipped | kept | reaped | wiped
 	Reason       string
 	RemovedPaths []string // relative paths removed (or that would be removed under dry-run)

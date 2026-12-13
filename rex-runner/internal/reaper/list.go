@@ -33,6 +33,7 @@ type ListedRoot struct {
 }
 
 type ListedRun struct {
+	CheckoutHost    string             `json:"checkout_host,omitempty"`
 	Dir             string             `json:"dir"`
 	Decision        string             `json:"decision"`
 	Reasons         []string           `json:"reasons"`
@@ -44,10 +45,11 @@ type ListedRun struct {
 }
 
 type ListedManifest struct {
-	Path   string `json:"path"`
-	Role   string `json:"role"`
-	SHA256 string `json:"sha256,omitempty"`
-	Error  string `json:"error,omitempty"`
+	ObservedAt time.Time `json:"observed_at,omitzero"`
+	Path       string    `json:"path"`
+	Role       string    `json:"role"`
+	SHA256     string    `json:"sha256,omitempty"`
+	Error      string    `json:"error,omitempty"`
 
 	// Keep the decision inputs visible without printing report text or account metadata.
 	Chat    string    `json:"chat_id,omitempty"`
@@ -294,6 +296,11 @@ func readListedManifest(path string) ListedManifest {
 		}
 		return s
 	}
+	return decodeListedManifest(path, raw)
+}
+
+func decodeListedManifest(path string, raw []byte) ListedManifest {
+	s := ListedManifest{Path: path}
 	sum := sha256.Sum256(raw)
 	s.SHA256 = hex.EncodeToString(sum[:])
 	var m state.RunManifest
@@ -314,6 +321,10 @@ func readListedManifest(path string) ListedManifest {
 }
 
 func readListingFile(path string) ([]byte, error) {
+	return readListingFileLimit(path, maxManifestBytes)
+}
+
+func readListingFileLimit(path string, maxBytes int64) ([]byte, error) {
 	folder, err := os.Lstat(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -340,8 +351,8 @@ func readListingFile(path string) ([]byte, error) {
 	if !os.SameFile(info, opened) {
 		return nil, errors.New("manifest replaced during open")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
-	if len(raw) > maxManifestBytes {
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if int64(len(raw)) > maxBytes {
 		return nil, errors.New("manifest exceeds size limit")
 	}
 	return raw, err

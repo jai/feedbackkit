@@ -44,6 +44,19 @@ by agent session and path. Manual `--include-active` and `--stop-held` flags can
 The runner leaves blocked, kept and relinquished runs with their owners.
 Upgrade both controller and worker for remote cleanup. Mixed versions refuse remote reaps.
 
+For checkouts left on a former controller, store a protected inventory in
+`cleanup-remote-inventory.json` under the current controller's runs root.
+`cleanup-list --root <controller-runs-root>` shows remote paths and source hashes separately
+from local runs, even when the paths are identical. These records have no cleanup authority.
+The controller skips their exact app/run matches and leaves pending app/chat purges unacknowledged.
+A checkout-host evaluator must independently verify current placement and eligibility.
+
+Use `scripts/cleanup-inventory.py` to stage a reviewed listing, optionally supplement it with a
+load-gated, metadata-only capture, and prepare a hashed backup before applying or undoing an
+inventory installation. A source with a live builder or uncertain liveness stays a reference.
+The script leaves the original run folders and service lifecycle alone.
+
+
 ## Remote builders
 
 The controller keeps issue gates, workspace filing and both inboxes. A worker runs the same installed binary over

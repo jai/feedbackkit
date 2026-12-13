@@ -38,9 +38,26 @@ func cmdCleanupList(ctx context.Context, args []string, out io.Writer) error {
 	if len(roots) == 0 || fs.NArg() != 0 || *scanTimeout <= 0 {
 		return errors.New("supply one or more --root paths and a positive --scan-timeout")
 	}
+	var imported []reaper.ListedRun
+	seen := map[[2]string]bool{}
+	for _, root := range roots {
+		inventory, err := reaper.ReadRemoteInventory(root)
+		if err != nil {
+			return err
+		}
+		for _, run := range inventory.Listing() {
+			key := [2]string{run.CheckoutHost, run.Dir}
+			if seen[key] {
+				return errors.New("duplicate remote checkout in supplied inventories")
+			}
+			seen[key] = true
+			imported = append(imported, run)
+		}
+	}
 	scanCtx, cancel := context.WithTimeout(ctx, *scanTimeout)
 	defer cancel()
 	list := reaper.ListPaused(scanCtx, roots, *metadataOnly)
+	list.Runs = append(list.Runs, imported...)
 	result := struct {
 		reaper.PausedListing
 		WorkerEvidence      []cleanupListAppEvidence `json:"worker_evidence,omitempty"`
@@ -73,6 +90,9 @@ func cleanupListWorkerEvidence(ctx context.Context, list reaper.PausedListing, l
 	var out []cleanupListAppEvidence
 	seen := map[[3]string]bool{}
 	for _, run := range list.Runs {
+		if run.CheckoutHost != "" {
+			continue
+		}
 		for _, m := range run.Sources {
 			chat := baseFeedbackChatID(m.Chat)
 			if chat == "" || m.App == "" || m.Error != "" {
