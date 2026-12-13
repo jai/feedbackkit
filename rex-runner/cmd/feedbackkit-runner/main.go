@@ -1397,7 +1397,7 @@ func recordSpawn(ctx context.Context, cfg config.Config, rc *rex.Client, m state
 		}
 		host, dir = p.Remote.WorkspaceHost, m.RemoteDir
 	}
-	filingPath := queueFiling(cfg, m, host, dir)
+	filingPath := queueFiling(cfg, m, host, dir, log.Printf)
 	if err := updateSpawnActivity(ctx, cfg, m.ChatID, job.Activity); err != nil {
 		log.Printf("spawn activity %s: %v", m.ChatID, err)
 	}
@@ -1832,7 +1832,7 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	}
 
 	if !*dryRun {
-		reconcilePending(ctx, cfg)
+		reconcilePending(ctx, cfg, log.Printf)
 	}
 	rc := rex.NewClient(cfg.RexBinary)
 	decisions, err := sweepRuns(ctx, cfg, reaper.Options{
@@ -2348,37 +2348,19 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			// A sweep fetches from origin and waits for processes to stop, which can take
 			// minutes; it runs beside the loop so inbox drains and builder checks continue.
 			if !reapBusy.TryLock() {
+				logReapPass(log.Printf, nil, nil, "previous pass still running")
 				continue
 			}
 			go func(c config.Config) {
 				defer reapBusy.Unlock()
-				reconcilePending(ctx, c)
-				decisions, err := sweepRuns(ctx, c, reaper.Options{
+				serveReapPass(ctx, c, reaper.Options{
 					Remote:      remoteReaper(c),
 					RunsDir:     c.RunsDir,
 					TTL:         *reapTTL,
 					MaxRuns:     *reapMaxPerTick,
 					Cursor:      &reapCursor,
 					CloseWindow: rc.CloseWindow,
-				}, &cleanupCursor)
-				if err != nil {
-					log.Printf("reap error: %v", err)
-					return
-				}
-				var freed int64
-				cleaned := 0
-				for _, d := range decisions {
-					if d.Action != "skipped" {
-						log.Printf("reap %s: %s (%s)", d.ChatID, d.Action, d.Reason)
-					}
-					if d.Action == "reaped" || d.Action == "wiped" {
-						freed += d.BytesFreed
-						cleaned++
-					}
-				}
-				if cleaned > 0 {
-					log.Printf("reap summary: cleaned %d run(s), freed %s (%d bytes)", cleaned, reaper.FormatBytes(freed), freed)
-				}
+				}, &cleanupCursor, log.Printf)
 			}(getCfg())
 		}
 	}

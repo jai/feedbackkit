@@ -261,7 +261,7 @@ func spawnRemote(ctx context.Context, cfg config.Config, r remoteConfig, j spawn
 		}
 		return err
 	}
-	reconcilePending(ctx, cfg)
+	reconcilePending(ctx, cfg, log.Printf)
 	j.DispatchID = newUUIDv4()
 	pending := pendingDispatch{r.SSH, j.ChatID, j.DispatchID}
 	dir := filepath.Join(cfg.RunsDir, j.ChatID)
@@ -305,11 +305,11 @@ func indexDispatch(dir string, pending pendingDispatch, m *state.RunManifest) er
 
 // SSH can lose the response after the worker saved a live builder. Never replay
 // the brief. Look up the exact dispatch under the worker's admission lock.
-func reconcilePending(ctx context.Context, cfg config.Config) {
+func reconcilePending(ctx context.Context, cfg config.Config, logf func(string, ...any)) {
 	dirs, err := os.ReadDir(cfg.RunsDir)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			log.Printf("remote reservations: %v", err)
+			logf("remote reservations: %v", err)
 		}
 		return
 	}
@@ -361,13 +361,13 @@ func reconcilePending(ctx context.Context, cfg config.Config) {
 				return err
 			}
 			if !m.IsTerminal() {
-				queueFiling(cfg, *m, p.Remote.WorkspaceHost, m.RemoteDir)
+				queueFiling(cfg, *m, p.Remote.WorkspaceHost, m.RemoteDir, logf)
 			}
-			log.Printf("recovered remote dispatch %s (%s)", m.ChatID, m.RexBlockID)
+			logf("recovered remote dispatch %s (%s)", m.ChatID, m.RexBlockID)
 			return nil
 		})
 		if err != nil {
-			log.Printf("reconcile %s: %v", entry.Name(), err)
+			logf("reconcile %s: %v", entry.Name(), err)
 		}
 	}
 }

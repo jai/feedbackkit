@@ -18,7 +18,7 @@ func TestWorkspaceFilingWaitsForCorrectThreadAndRetries(t *testing.T) {
 	if err := state.Save(m); err != nil {
 		t.Fatal(err)
 	}
-	if queueFiling(cfg, m, "", m.Dir) != "" {
+	if queueFiling(cfg, m, "", m.Dir, t.Logf) != "" {
 		t.Fatal("unconfigured app")
 	}
 	script := filepath.Join(cfg.StateDir, "adapter")
@@ -37,7 +37,7 @@ esac
 	if err := state.WriteAtomic(filepath.Join(cfg.StateDir, "config.json"), map[string]any{"workspace_filing": w}); err != nil {
 		t.Fatal(err)
 	}
-	path := queueFiling(cfg, m, "", m.Dir)
+	path := queueFiling(cfg, m, "", m.Dir, t.Logf)
 	thread := workspaceThread{Host: w.Host, ID: "rex-codex:12345678-1234-1234-1234-123456789abc", Cwd: m.Dir, Started: m.CreatedAt}
 	old := thread
 	old.Started = old.Started.Add(-time.Hour)
@@ -68,7 +68,7 @@ esac
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("did not clear pending filing")
 	}
-	path = queueFiling(cfg, m, "", m.Dir)
+	path = queueFiling(cfg, m, "", m.Dir, t.Logf)
 	if err := cmdRelinquish([]string{"--run", m.Dir}); err != nil {
 		t.Fatal(err)
 	}

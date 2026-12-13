@@ -82,7 +82,7 @@ type filing struct {
 
 func pendingDir(cfg config.Config) string { return filepath.Join(cfg.StateDir, "pending-workspaces") }
 
-func queueFiling(cfg config.Config, m state.RunManifest, host, dir string) string {
+func queueFiling(cfg config.Config, m state.RunManifest, host, dir string, logf func(string, ...any)) string {
 	w := workspaceSettings(cfg.StateDir)
 	if w.Apps[m.App] == "" {
 		return ""
@@ -92,7 +92,7 @@ func queueFiling(cfg config.Config, m state.RunManifest, host, dir string) strin
 	}
 	path := filepath.Join(pendingDir(cfg), filepath.Base(m.Dir)+".json")
 	if err := state.WriteAtomic(path, filing{m.Dir, m.RexBlockID, host, dir}); err != nil {
-		log.Printf("queue workspace filing: %v", err)
+		logf("queue workspace filing: %v", err)
 		return ""
 	}
 	return path

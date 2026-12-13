@@ -124,7 +124,7 @@ func TestImportedCleanupRunPreventsAppChatPurgeAcknowledgment(t *testing.T) {
 		t.Error("an overlapping remote run must protect the purge group")
 		return false, ""
 	}
-	ds, err := sweepPending(t.Context(), worker.NewClient(srv.URL, "token"), opts, new(string), inventory)
+	ds, err := sweepPending(t.Context(), worker.NewClient(srv.URL, "token"), opts, new(string), inventory, t.Logf)
 	if err != nil || len(ds) != 0 || calls.Load() != 1 {
 		t.Fatalf("want one pending lookup and no ack; decisions=%+v calls=%d err=%v", ds, calls.Load(), err)
 	}

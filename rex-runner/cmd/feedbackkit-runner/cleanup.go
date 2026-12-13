@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +45,67 @@ func cleanupGuard(wc *worker.Client, req worker.CleanupRequest) func(context.Con
 }
 
 func sweepRuns(ctx context.Context, cfg config.Config, opts reaper.Options, after *string) ([]reaper.Decision, error) {
+	return sweepRunsWithLog(ctx, cfg, opts, after, log.Printf)
+}
+
+func serveReapPass(ctx context.Context, cfg config.Config, opts reaper.Options, after *string, logf func(string, ...any)) {
+	var notes []string
+	note := func(format string, args ...any) {
+		notes = append(notes, fmt.Sprintf(format, args...))
+	}
+	reconcilePending(ctx, cfg, note)
+	decisions, err := sweepRunsWithLog(ctx, cfg, opts, after, note)
+	logReapPass(logf, decisions, err, notes...)
+}
+
+func logReapPass(logf func(string, ...any), decisions []reaper.Decision, err error, notes ...string) {
+	var bytesFreed int64
+	var skipped, kept, cleaned, empty int
+	skipReasons := map[string]int{}
+	var outcomes []string
+	for _, d := range decisions {
+		switch d.Action {
+		case "skipped":
+			skipped++
+			skipReasons[d.Reason]++
+		case "kept", "reaped", "wiped":
+			if d.Action == "kept" {
+				kept++
+			} else {
+				cleaned++
+				bytesFreed += d.BytesFreed
+			}
+			outcomes = append(outcomes, fmt.Sprintf("%s: %s (%s)", d.ChatID, d.Action, d.Reason))
+		case "empty":
+			empty++
+		}
+	}
+	var reasonCounts []string
+	for reason, count := range skipReasons {
+		reasonCounts = append(reasonCounts, fmt.Sprintf("%q=%d", reason, count))
+	}
+	sort.Strings(reasonCounts)
+	var reasons, detail string
+	if len(reasonCounts) > 0 {
+		reasons = " (" + strings.Join(reasonCounts, ", ") + ")"
+	}
+	if empty > 0 {
+		detail += fmt.Sprintf(", %d already empty", empty)
+	}
+	if len(outcomes) > 0 {
+		detail += fmt.Sprintf(", outcomes=%q", outcomes)
+	}
+	if err != nil {
+		detail += fmt.Sprintf(", error=%q", err.Error())
+	}
+	if len(notes) > 0 {
+		detail += fmt.Sprintf(", notes=%q", notes)
+	}
+	logf("reap pass done: %d evaluated, %d skipped%s, %d kept, %d cleaned, %d bytes%s",
+		len(decisions), skipped, reasons, kept, cleaned, bytesFreed, detail)
+}
+
+func sweepRunsWithLog(ctx context.Context, cfg config.Config, opts reaper.Options, after *string, logf func(string, ...any)) ([]reaper.Decision, error) {
 	inventory, err := reaper.ReadRemoteInventory(opts.RunsDir)
 	if err != nil {
 		return nil, err
@@ -59,12 +121,12 @@ func sweepRuns(ctx context.Context, cfg config.Config, opts reaper.Options, afte
 	var purged []reaper.Decision
 	if wc != nil {
 		var err error
-		purged, err = sweepPending(ctx, wc, opts, after, inventory)
+		purged, err = sweepPending(ctx, wc, opts, after, inventory, logf)
 		if err != nil {
 			if opts.DryRun {
 				return nil, fmt.Errorf("cleanup preview incomplete: %w", err)
 			}
-			log.Printf("cleanup pending: %v", err)
+			logf("cleanup pending: %v", err)
 		}
 	}
 	handled := map[string]bool{}
@@ -98,7 +160,7 @@ func remoteInventoryOverlaps(inventory reaper.RemoteInventory, app, id string, w
 
 // Process one owned chat per tick. Rotate past held runs and other controllers'
 // requests. A missing manifest is never evidence that a checkout is gone.
-func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, after *string, inventory reaper.RemoteInventory) ([]reaper.Decision, error) {
+func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, after *string, inventory reaper.RemoteInventory, logf func(string, ...any)) ([]reaper.Decision, error) {
 	// The manual preview covers every page, while an actual sweep retains
 	// the per-tick budget. Never present a partial listing as complete.
 	cursor := *after
@@ -190,7 +252,7 @@ func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, a
 		if err := wc.AckCleanup(ctx, req); err != nil {
 			return decisions, err
 		}
-		log.Printf("cleanup acknowledged chat=%s runs=%d", req.Chat, len(group))
+		logf("cleanup acknowledged chat=%s runs=%d", req.Chat, len(group))
 		return decisions, nil
 	}
 	return preview, nil

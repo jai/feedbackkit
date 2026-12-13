@@ -206,7 +206,7 @@ func TestIssue14AckOnlyAfterAllRunsAndRetry(t *testing.T) {
 	}
 	sweep := func(want int32, fail bool) {
 		t.Helper()
-		ds, err := sweepPending(context.Background(), wc, opts, new(string), reaper.RemoteInventory{})
+		ds, err := sweepPending(context.Background(), wc, opts, new(string), reaper.RemoteInventory{}, t.Logf)
 		if (err != nil) != fail || acks.Load() != want {
 			t.Fatalf("acks=%d decisions=%v error=%v", acks.Load(), ds, err)
 		}
