@@ -40,10 +40,13 @@ func main() {
 		fmt.Println(currentVersion())
 		return
 	}
-	cfg := config.ApplyRuntimeOverrides(config.Default())
-	_ = cfg.LoadCredentials()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	if os.Args[1] == "cleanup-list" {
+		os.Exit(exitCleanupList(ctx, os.Args[2:], os.Stdout, os.Stderr))
+	}
+	cfg := config.ApplyRuntimeOverrides(config.Default())
+	_ = cfg.LoadCredentials()
 
 	var err error
 	switch os.Args[1] {
@@ -128,6 +131,7 @@ Commands:
   issue          Issues for bug chats: show | triage | open [--no-chat --from] | skip | link | unlink | audit | close-released (config.json issues.enabled)
   sync-releases  Promote on_main shipped commits to their GitHub Release tags across /board and /changelog
   drain          Deliver queued inbox events to coordinator/orchestrator Rex blocks and ack cursors
+  cleanup-list   List paused cleanup evidence across explicitly supplied roots (read-only)
   reap           Deterministically close/prune clean, pushed runs idle past TTL
   serve          Run the long-lived wake-up loop (boot + OSC 7501 drain + reap + optional opt-in Worker poll)
   version        Show the git commit, build time and dirty flag of this binary
