@@ -84,6 +84,9 @@ extension FeedbackRequestsModel {
             finish.finish()
         }
         for await _ in done {}
+        if deletedReadPending, !Task.isCancelled {
+            await readDeleted()
+        }
     }
 
     /// The inbox's answer, or why it brought none, into the list.
@@ -98,8 +101,10 @@ extension FeedbackRequestsModel {
         }
         guard listReads.appliedAt != readAt else { return }
         listReads.appliedAt = readAt
-        let (read, prepared) = await preparedWithLocalDeletions(answered)
-        guard inbox === listInbox else { return }
+        guard let reconciled = await preparedWithLocalDeletions(answered, current: {
+            inbox === listInbox && listReads.appliedAt == readAt
+        }) else { return }
+        let (read, prepared) = reconciled
         let applyingOrder = listReads.appliesOrder
         listReads.appliesOrder = false
         let hadDisplayedRows = hasDisplayedFeedbackRows

@@ -140,15 +140,21 @@ extension FeedbackRequestsModel {
         return .success(())
     }
 
-    /// Recently deleted, as the Worker has it for this login.
+    /// Recently deleted, as the Worker has it for this login. A read that failed, came too late or had no connection
+    /// that deletes is left to the list's next read (`refresh(applyingOrder:)`).
     func readDeleted() async {
+        guard client.samples == nil else {
+            return
+        }
+        deletedReadPending = true
         let revision = deletionRevision
-        guard client.samples == nil, client.connection.removes,
+        guard client.connection.removes,
               let threads = try? await client.deleted(),
               revision == deletionRevision
         else {
             return
         }
+        deletedReadPending = false
         deletedThreads = threads
     }
 
@@ -170,17 +176,21 @@ extension FeedbackRequestsModel {
         return kept
     }
 
-    /// `withLocalDeletions(read)` and search prepared for it. A delete or restore made here while search prepared is
-    /// held to too: then it prepares again.
-    func preparedWithLocalDeletions(_ read: FeedbackList) async -> (FeedbackList, FeedbackPreparedRefreshSearch) {
-        while true {
+    /// `withLocalDeletions(read)` and search prepared for it, while the read is `current`: nil once it is not (a newer
+    /// read was applied meanwhile), so a superseded read neither shows nor ends a hold. A delete or restore made here
+    /// while search prepared is held to too: then it prepares again.
+    func preparedWithLocalDeletions(
+        _ read: FeedbackList, current: () -> Bool
+    ) async -> (FeedbackList, FeedbackPreparedRefreshSearch)? {
+        while current() {
             let revision = deletionRevision
             let kept = withLocalDeletions(read)
             let prepared = await prepareSearchForRefresh(kept)
-            if revision == deletionRevision {
+            if revision == deletionRevision, current() {
                 return (kept, prepared)
             }
         }
+        return nil
     }
 
     /// The list with `change` made to its chats. Another delete, restore or list read can land while search prepares:

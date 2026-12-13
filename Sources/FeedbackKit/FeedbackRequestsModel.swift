@@ -172,6 +172,8 @@ public final class FeedbackRequestsModel {
     @ObservationIgnored var restoredMask: [String: (thread: FeedbackThread, index: Int)] = [:]
     /// Bumped by each delete and restore here: a Recently deleted read that began before one is stale.
     @ObservationIgnored var deletionRevision = 0
+    /// Recently deleted is still to be read: the list's next read reads it too.
+    @ObservationIgnored var deletedReadPending = false
     var expandedThreads: Set<String> = []
     var unreadState = FeedbackUnreadState()
     @ObservationIgnored let defaults: UserDefaults?
