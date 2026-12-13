@@ -11,10 +11,16 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
-func TestStrictGitCheckProtectsConfiguredFilters(t *testing.T) {
+func isolateStrictGitConfig(t *testing.T) {
+	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
-	for _, driver := range []string{"clean", "smudge", "process", "conditional include"} {
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+}
+
+func TestStrictGitCheckProtectsConfiguredFilters(t *testing.T) {
+	isolateStrictGitConfig(t)
+	for _, driver := range []string{"clean", "smudge", "process", "global", "conditional include"} {
 		t.Run(driver, func(t *testing.T) {
 			root := t.TempDir()
 			repo := newRunWithCheckout(t, root, "repo")
@@ -23,7 +29,12 @@ func TestStrictGitCheckProtectsConfiguredFilters(t *testing.T) {
 				t.Fatalf("unfiltered checkout rejected: %s", reason)
 			}
 
-			if driver == "conditional include" {
+			switch driver {
+			case "global":
+				global := filepath.Join(t.TempDir(), "global.gitconfig")
+				git(t, repo, "config", "--file", global, "filter.fixture.process", "cat")
+				t.Setenv("GIT_CONFIG_GLOBAL", global)
+			case "conditional include":
 				physicalRepo, err := filepath.EvalSymlinks(repo)
 				if err != nil {
 					t.Fatal(err)
@@ -31,7 +42,7 @@ func TestStrictGitCheckProtectsConfiguredFilters(t *testing.T) {
 				include := filepath.Join(t.TempDir(), "filters.gitconfig")
 				git(t, repo, "config", "--file", include, "filter.fixture.clean", "cat")
 				git(t, repo, "config", "includeIf.gitdir:"+physicalRepo+"/.path", include)
-			} else {
+			default:
 				git(t, repo, "config", "filter.fixture."+driver, "cat")
 			}
 
@@ -46,6 +57,7 @@ func TestStrictGitCheckProtectsConfiguredFilters(t *testing.T) {
 }
 
 func TestIssue14ProtectAllLocalBranches(t *testing.T) {
+	isolateStrictGitConfig(t)
 	root := t.TempDir()
 	m := state.RunManifest{Summary: "reported", SessionID: "fixture-session-14", ChatID: "fb_0000000000000001", Status: state.StatusDone}
 	m.Dir = filepath.Join(root, m.ChatID)
@@ -66,6 +78,7 @@ func TestIssue14ProtectAllLocalBranches(t *testing.T) {
 }
 
 func TestIssue14ProtectTagAndSharedWorktree(t *testing.T) {
+	isolateStrictGitConfig(t)
 	root := t.TempDir()
 	repo := newRunWithCheckout(t, root, "repo")
 	git(t, repo, "switch", "--detach")
@@ -91,6 +104,7 @@ func TestIssue14ProtectTagAndSharedWorktree(t *testing.T) {
 }
 
 func TestIssue14LateWorkPreventsRemoval(t *testing.T) {
+	isolateStrictGitConfig(t)
 	for _, status := range []state.RunStatus{state.StatusDone, state.StatusReaped} {
 		for _, commit := range []bool{false, true} {
 			root := t.TempDir()
