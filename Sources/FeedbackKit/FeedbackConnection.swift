@@ -12,6 +12,10 @@ public protocol FeedbackConnection: Sendable {
     func update<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
         _ path: String, _ body: Body, as type: Answer.Type
     ) async throws -> Answer
+    /// A DELETE (Delete). A connection without it refuses.
+    func remove(_ path: String) async throws
+    /// True when `remove` reaches the Worker: only then does the list offer its own Delete.
+    var removes: Bool { get }
 }
 
 extension FeedbackConnection {
@@ -20,12 +24,41 @@ extension FeedbackConnection {
     ) async throws -> Answer {
         throw FeedbackRefusal(status: 501, message: "Renaming isn’t available on this connection.")
     }
+
+    public func remove(_ path: String) async throws {
+        throw FeedbackRefusal(status: 501, message: "Deleting isn’t available on this connection.")
+    }
+
+    public var removes: Bool { false }
+}
+
+/// An answer that says only that it worked (`{ok}`).
+struct FeedbackDone: Decodable, Sendable {}
+
+extension URL {
+    /// The route's path, with its query when it has one (`feedback?deleted=true`): `appending(path:)` alone would
+    /// escape the `?`.
+    func feedbackRoute(_ route: String) -> URL {
+        let parts = route.split(separator: "?", maxSplits: 1)
+        let url = appending(path: String(parts.first ?? ""))
+        guard parts.count == 2, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        components.percentEncodedQuery = String(parts[1])
+        return components.url ?? url
+    }
 }
 
 /// A Worker refused a request: its status, and its own words when it gave some.
 public struct FeedbackRefusal: LocalizedError, Equatable, Sendable {
     public let status: Int
     public let message: String?
+
+    /// A host's connection throws one with the Worker's status: Delete and Restore read 403, 404 and 410 from it.
+    public init(status: Int, message: String?) {
+        self.status = status
+        self.message = message
+    }
 
     public var errorDescription: String? {
         message ?? "The Worker answered \(status)."
@@ -66,6 +99,14 @@ public struct URLFeedbackConnection: FeedbackConnection {
         try await json("PATCH", path, body, as: type)
     }
 
+    public func remove(_ path: String) async throws {
+        var request = try await request(path)
+        request.httpMethod = "DELETE"
+        _ = try await answer(request, as: FeedbackDone.self)
+    }
+
+    public var removes: Bool { true }
+
     private func json<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
         _ method: String, _ path: String, _ body: Body, as type: Answer.Type
     ) async throws -> Answer {
@@ -80,7 +121,7 @@ public struct URLFeedbackConnection: FeedbackConnection {
         guard let base = baseURL() else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: base.appending(path: path), timeoutInterval: 15)
+        var request = URLRequest(url: base.feedbackRoute(path), timeoutInterval: 15)
         request.setValue("Bearer \(try await bearer())", forHTTPHeaderField: "Authorization")
         return request
     }

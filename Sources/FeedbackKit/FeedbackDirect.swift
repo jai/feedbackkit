@@ -106,6 +106,14 @@ struct DirectFeedbackConnection: FeedbackConnection {
         try await json("PATCH", path, body, as: type)
     }
 
+    func remove(_ path: String) async throws {
+        var request = try request(path)
+        request.httpMethod = "DELETE"
+        _ = try await answer(request, as: FeedbackDone.self)
+    }
+
+    var removes: Bool { true }
+
     private func json<Body: Encodable & Sendable, Answer: Decodable & Sendable>(
         _ method: String, _ path: String, _ body: Body, as type: Answer.Type
     ) async throws -> Answer {
@@ -118,7 +126,7 @@ struct DirectFeedbackConnection: FeedbackConnection {
 
     private func request(_ path: String) throws -> URLRequest {
         guard configuration.baseURL.scheme?.lowercased() == "https" else { throw URLError(.unsupportedURL) }
-        return URLRequest(url: configuration.baseURL.appending(path: "v2").appending(path: path), timeoutInterval: 15)
+        return URLRequest(url: configuration.baseURL.appending(path: "v2").feedbackRoute(path), timeoutInterval: 15)
     }
 
     private func answer<Answer: Decodable>(_ request: URLRequest, as type: Answer.Type) async throws -> Answer {

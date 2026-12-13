@@ -8,15 +8,46 @@ public final class FeedbackHTTP: @unchecked Sendable {
     private var list: String?
     private var listStatus = 200
     private var chats: [String]
+    /// The chats deleted and not restored, newest first: out of `GET /feedback`, in `GET /feedback?deleted=true`.
+    private var deleted: [(id: String, title: String)] = []
+    private var deleteStatus = 200
+    private var restoreStatus = 200
     public var requests: [String] { lock.withLock { seen } }
 
     public func answer(_ request: URLRequest) -> (Data, URLResponse) {
-        let route = "\(request.httpMethod ?? "GET") \(request.url?.path() ?? "")"
+        let path = request.url?.path() ?? ""
+        let route = "\(request.httpMethod ?? "GET") \(path)" + (request.url?.query().map { "?\($0)" } ?? "")
         let (body, status): (String, Int) = lock.withLock {
             seen.append(route)
             if route == "GET /feedback" {
-                return (list ?? #"{"threads": [{"id": "sesn_1", "title": "Bigger clock", "#
-                    + #""createdAt": "2026-11-05T09:00:00Z"}], "builderOnline": true}"#, listStatus)
+                return (withoutDeleted(list ?? Self.oneRow), listStatus)
+            }
+            if route == "GET /feedback?deleted=true" {
+                let rows = deleted.map {
+                    #"{"id": "\#($0.id)", "title": "\#($0.title)", "sender": "sender", "#
+                        + #""createdAt": "2026-11-05T09:00:00Z", "deletedAt": "2026-12-12T09:00:00Z"}"#
+                }
+                return (#"{"threads": [\#(rows.joined(separator: ", "))]}"#, 200)
+            }
+            if request.httpMethod == "DELETE", path.hasPrefix("/feedback/") {
+                let id = String(path.dropFirst("/feedback/".count))
+                guard deleteStatus == 200 else { return (Self.refusal(deleteStatus), deleteStatus) }
+                // As the Worker: a repeated delete answers 200, a chat it has no row for 404.
+                if !deleted.contains(where: { $0.id == id }) {
+                    guard let title = title(of: id) else { return (Self.refusal(404), 404) }
+                    deleted.insert((id, title), at: 0)
+                }
+                return (#"{"ok": true}"#, 200)
+            }
+            if request.httpMethod == "POST", path.hasPrefix("/feedback/"), path.hasSuffix("/restore") {
+                let id = String(path.dropFirst("/feedback/".count).dropLast("/restore".count))
+                guard restoreStatus == 200 else { return (Self.refusal(restoreStatus), restoreStatus) }
+                // As the Worker: a chat not deleted answers 404, one it has no row for (purged) 410.
+                guard deleted.contains(where: { $0.id == id }) else {
+                    return title(of: id) == nil ? (Self.refusal(410), 410) : (Self.refusal(404), 404)
+                }
+                deleted.removeAll { $0.id == id }
+                return (#"{"ok": true}"#, 200)
             }
             let chat = chats.count > 1 ? chats.removeFirst() : chats.first
             return (chat ?? #"{"id": "sesn_1", "isWorking": true, "builderOnline": true, "messages": ["#
@@ -39,6 +70,46 @@ public final class FeedbackHTTP: @unchecked Sendable {
             self.list = list ?? self.list
             listStatus = status
         }
+    }
+
+    /// What `DELETE /feedback/{id}` and `POST /feedback/{id}/restore` answer from now on: 403 to someone neither the
+    /// chat's sender nor an app owner, 410 once the undo period has ended (docs/api.md).
+    public func refuses(delete: Int = 200, restore: Int = 200) {
+        lock.withLock {
+            deleteStatus = delete
+            restoreStatus = restore
+        }
+    }
+
+    private static let oneRow = #"{"threads": [{"id": "sesn_1", "title": "Bigger clock", "#
+        + #""createdAt": "2026-11-05T09:00:00Z"}], "builderOnline": true}"#
+
+    private static func refusal(_ status: Int) -> String {
+        switch status {
+        case 403: #"{"error": "Only the sender or an app owner can do that."}"#
+        case 410: #"{"error": "The undo period has ended."}"#
+        default: #"{"error": "Not found"}"#
+        }
+    }
+
+    private static func object(_ list: String) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(list.utf8)) as? [String: Any]) ?? [:]
+    }
+
+    /// The listed chat's title; nil for a chat the Worker has no row for.
+    private func title(of id: String) -> String? {
+        let threads = Self.object(list ?? Self.oneRow)["threads"] as? [[String: Any]] ?? []
+        return threads.first { $0["id"] as? String == id }?["title"] as? String
+    }
+
+    private func withoutDeleted(_ list: String) -> String {
+        guard !deleted.isEmpty else { return list }
+        var object = Self.object(list)
+        let gone = Set(deleted.map(\.id))
+        let threads = object["threads"] as? [[String: Any]] ?? []
+        object["threads"] = threads.filter { !gone.contains($0["id"] as? String ?? "") }
+        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data(list.utf8)
+        return String(decoding: data, as: UTF8.self)
     }
 
     public var client: FeedbackClient {

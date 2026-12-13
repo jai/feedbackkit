@@ -8,6 +8,8 @@ actor DemoWorker: FeedbackConnection {
     private let script: DemoScript
     private var list: FeedbackList
     private var chats: [String: FeedbackChat]
+    /// The chats deleted and not restored, newest first, with where each stood in the list.
+    private var deleted: [(thread: FeedbackThread, index: Int, at: Date)] = []
     /// The next build, pull request or issue number the agent answers with.
     private var number: Int
     /// How long each of the agent's steps takes.
@@ -28,6 +30,13 @@ actor DemoWorker: FeedbackConnection {
 
     func read<Answer: Decodable & Sendable>(_ path: String, as type: Answer.Type) async throws -> Answer {
         try await Task.sleep(for: .milliseconds(150))
+        if path.hasSuffix("?deleted=true") {
+            let threads = deleted.map {
+                ["id": $0.thread.id, "title": $0.thread.title, "sender": "demo", "createdAt": $0.thread.createdAt,
+                 "deletedAt": $0.at.ISO8601Format()]
+            }
+            return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: ["threads": threads]))
+        }
         switch Route(path) {
         case .list:
             return try cast(list)
@@ -43,6 +52,9 @@ actor DemoWorker: FeedbackConnection {
         // so a slow CI simulator still finds it, screenshots it and taps it before the send lands.
         let slow = ProcessInfo.processInfo.arguments.contains("-DemoSlowSend")
         try await Task.sleep(for: slow ? .seconds(10) : .milliseconds(300))
+        if path.hasSuffix("/restore") {
+            return try JSONDecoder().decode(type, from: Data(try restore(path).utf8))
+        }
         let message = try JSONDecoder().decode(Sent.self, from: JSONEncoder().encode(body))
         let id = try targetThread(for: path, message: message)
         let isFirst = chats[id]?.messages.isEmpty ?? true
@@ -82,6 +94,39 @@ actor DemoWorker: FeedbackConnection {
         let answered = chats[id]
         Task { await work(on: id, message: sent, isFirst: isFirst) }
         return try cast(answered)
+    }
+
+    /// Delete (docs/api.md): out of the list, restorable for 30 days. `-DemoDeleteRefused` answers as the Worker does
+    /// to someone who is neither the chat's sender nor an app owner.
+    func remove(_ path: String) async throws {
+        try await Task.sleep(for: .milliseconds(300))
+        if ProcessInfo.processInfo.arguments.contains("-DemoDeleteRefused") {
+            throw FeedbackRefusal(status: 403, message: "Only the sender or an app owner can do that.")
+        }
+        guard case .chat(let id) = Route(path) else {
+            throw FeedbackRefusal(status: 404, message: nil)
+        }
+        // As the Worker: a repeated delete answers 200, a chat it has no row for 404.
+        guard !deleted.contains(where: { $0.thread.id == id }) else { return }
+        guard let index = list.threads.firstIndex(where: { $0.id == id }) else {
+            throw FeedbackRefusal(status: 404, message: nil)
+        }
+        deleted.insert((list.threads.remove(at: index), index, .now), at: 0)
+    }
+
+    nonisolated var removes: Bool { true }
+
+    private func restore(_ path: String) throws -> String {
+        guard case .chat(let id) = Route(path), let at = deleted.firstIndex(where: { $0.thread.id == id }) else {
+            // As the Worker: a chat not deleted answers 404, one it has no row for (purged) 410.
+            if case .chat(let id) = Route(path), list.threads.contains(where: { $0.id == id }) {
+                throw FeedbackRefusal(status: 404, message: nil)
+            }
+            throw FeedbackRefusal(status: 410, message: "The undo period has ended.")
+        }
+        let restored = deleted.remove(at: at)
+        list.threads.insert(restored.thread, at: min(restored.index, list.threads.count))
+        return #"{"ok":true}"#
     }
 
     private func targetThread(for path: String, message: Sent) throws -> String {
