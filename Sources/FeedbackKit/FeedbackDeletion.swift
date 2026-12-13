@@ -94,7 +94,7 @@ extension FeedbackRequestsModel {
         deletedThreads.insert(FeedbackDeletedThread(id: id, title: thread.title, deletedAt: now()), at: 0)
         listPresentation.remove(id)
         listOrderResetRevision += 1
-        await replaceThreads(list.threads.filter { $0.id != id })
+        await replaceThreads { $0.filter { $0.id != id } }
         return .success(())
     }
 
@@ -121,13 +121,21 @@ extension FeedbackRequestsModel {
         removedThreads[id] = nil
         if let removed, !list.threads.contains(where: { $0.id == id }) {
             restoredMask[id] = removed
-            var threads = list.threads
-            threads.insert(removed.thread, at: min(removed.index, threads.count))
             applyPendingListOrder()
-            await replaceThreads(threads)
+            await replaceThreads { threads in
+                guard !threads.contains(where: { $0.id == id }) else { return threads }
+                var next = threads
+                next.insert(removed.thread, at: min(removed.index, next.count))
+                return next
+            }
         }
         if client.samples == nil {
             await refresh(applyingOrder: true)
+            // With no row held here (Recently deleted came from the Worker), a read begun before the restore that the
+            // first one joined answers without the chat, and nothing puts it back: read once more.
+            if removed == nil, !list.threads.contains(where: { $0.id == id }) {
+                await refresh(applyingOrder: false)
+            }
         }
         return .success(())
     }
@@ -162,13 +170,33 @@ extension FeedbackRequestsModel {
         return kept
     }
 
-    private func replaceThreads(_ threads: [FeedbackThread]) async {
-        var next = list
-        next.threads = threads
-        let prepared = await prepareSearchForRefresh(next)
-        applyRead(next, prepared: prepared)
-        listContentRevision += 1
-        keepList()
+    /// `withLocalDeletions(read)` and search prepared for it. A delete or restore made here while search prepared is
+    /// held to too: then it prepares again.
+    func preparedWithLocalDeletions(_ read: FeedbackList) async -> (FeedbackList, FeedbackPreparedRefreshSearch) {
+        while true {
+            let revision = deletionRevision
+            let kept = withLocalDeletions(read)
+            let prepared = await prepareSearchForRefresh(kept)
+            if revision == deletionRevision {
+                return (kept, prepared)
+            }
+        }
+    }
+
+    /// The list with `change` made to its chats. Another delete, restore or list read can land while search prepares:
+    /// then the change is made again to the list it left, so neither undoes the other.
+    private func replaceThreads(_ change: ([FeedbackThread]) -> [FeedbackThread]) async {
+        while true {
+            let base = list
+            var next = base
+            next.threads = change(base.threads)
+            let prepared = await prepareSearchForRefresh(next)
+            guard list == base else { continue }
+            applyRead(next, prepared: prepared)
+            listContentRevision += 1
+            keepList()
+            return
+        }
     }
 
     private func deletionProblem(_ error: any Error) -> ChatActionError {

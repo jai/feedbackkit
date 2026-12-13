@@ -167,6 +167,52 @@ struct FeedbackDeleteTests {
         #expect(model.visibleThreads.map(\.id) == ["sesn_1"])
     }
 
+    @Test func twoDeletesAtOnceBothLeaveTheList() async {
+        let worker = FeedbackHTTP(list: Self.twoRows)
+        let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await model.refresh()
+
+        async let first = model.delete("sesn_1")
+        async let second = model.delete("sesn_2")
+        _ = await (first, second)
+
+        #expect(model.visibleThreads.isEmpty, "neither delete puts back the chat the other took away")
+        #expect(Set(model.deletedThreads.map(\.id)) == ["sesn_1", "sesn_2"])
+    }
+
+    @Test func aDeleteDuringAListReadIsNotUndoneByIt() async {
+        for _ in 0 ..< 10 {
+            let worker = FeedbackHTTP(list: Self.twoRows)
+            let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
+            await model.refresh()
+
+            async let read: Void = model.refresh(applyingOrder: false)
+            async let deleted = model.delete("sesn_1")
+            _ = await (read, deleted)
+
+            #expect(model.visibleThreads.map(\.id) == ["sesn_2"])
+        }
+    }
+
+    @Test func aRestoreWithNoRowHeldHereReadsAgainUntilTheListHasIt() async {
+        let worker = FeedbackHTTP()
+        let first = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await first.refresh()
+        _ = await first.delete("sesn_1")
+        // Another launch: Recently deleted comes from the Worker, and this device holds no row to put back.
+        let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await model.refresh()
+        await model.readDeleted()
+        // The read that the restore's own read joins was begun before the Worker had the restore.
+        worker.lists(#"{"threads": [], "builderOnline": true}"#)
+        let reads = worker.requests.filter { $0 == "GET /feedback" }.count
+
+        _ = await model.restore("sesn_1")
+
+        #expect(worker.requests.filter { $0 == "GET /feedback" }.count == reads + 2,
+                "a read without the restored chat is followed by one more")
+    }
+
     @Test func theCoordinatorAndAConnectionWithoutDeleteOfferNoDelete() async throws {
         let older = FeedbackRequestsModel(client: FeedbackClient(connection: OlderConnection()), defaults: nil)
         let row = Self.row("sesn_1")
@@ -230,6 +276,10 @@ struct FeedbackDeleteTests {
         var urls: [URL] = []
         func add(_ url: URL) { urls.append(url) }
     }
+
+    private static let twoRows = #"{"threads": [{"id": "sesn_1", "title": "Bigger clock", "#
+        + #""createdAt": "2026-11-05T09:00:00Z"}, {"id": "sesn_2", "title": "Dark mode", "#
+        + #""createdAt": "2026-11-04T09:00:00Z"}], "builderOnline": true}"#
 
     private static func row(_ id: String, isCoordinator: Bool = false) -> FeedbackThread {
         FeedbackThread(id: id, title: "Bigger clock", createdAt: "2026-11-05T09:00:00Z", isCoordinator: isCoordinator,

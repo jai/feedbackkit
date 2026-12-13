@@ -98,8 +98,7 @@ extension FeedbackRequestsModel {
         }
         guard listReads.appliedAt != readAt else { return }
         listReads.appliedAt = readAt
-        let read = withLocalDeletions(answered)
-        let prepared = await prepareSearchForRefresh(read)
+        let (read, prepared) = await preparedWithLocalDeletions(answered)
         guard inbox === listInbox else { return }
         let applyingOrder = listReads.appliesOrder
         listReads.appliesOrder = false
