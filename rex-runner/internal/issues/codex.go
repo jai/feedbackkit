@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,11 @@ const diagLimit = 64 << 10
 
 // judgeWaitDelay is how long a judge's output pipes may stay open after its CLI exits or is killed.
 const judgeWaitDelay = 2 * time.Second
+
+// exitedCleanly says a run whose CLI exited 0 failed only because a child held its pipes past WaitDelay.
+func exitedCleanly(cmd *exec.Cmd, err error) bool {
+	return errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success()
+}
 
 // CodexJudge uses the default local sign-in, independent of builder rotation.
 type CodexJudge struct {
@@ -50,7 +56,7 @@ func (c CodexJudge) Ask(ctx context.Context, prompt string) (string, error) {
 	cmd.Stderr = diag
 	// A child that outlives a killed CLI keeps the pipe open; stop waiting for it so the timeout holds.
 	cmd.WaitDelay = judgeWaitDelay
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !exitedCleanly(cmd, err) {
 		return "", ClassifyFailure("codex", err, ctx.Err(), diag.String(), prompt)
 	}
 	raw, err := os.ReadFile(answer)

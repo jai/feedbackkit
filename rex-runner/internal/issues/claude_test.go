@@ -62,3 +62,14 @@ exit 1
 		t.Fatal(err)
 	}
 }
+
+func TestJudgeKeepsAnAnswerWhenAChildHoldsThePipe(t *testing.T) {
+	bin := fakeBin(t, "claude", `cat >/dev/null
+echo '{"kind":"request","confidence":0.9,"reason":"r","fields":{}}'
+sleep 5 &
+`)
+	out, err := ClaudeJudge{Bin: bin}.Ask(context.Background(), "x")
+	if err != nil || !strings.Contains(out, `"request"`) {
+		t.Fatal(out, err)
+	}
+}

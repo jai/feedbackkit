@@ -57,7 +57,7 @@ func (c ClaudeJudge) Ask(ctx context.Context, prompt string) (string, error) {
 	diag := &tailBuffer{max: diagLimit}
 	cmd.Stdout, cmd.Stderr = out, diag
 	cmd.WaitDelay = judgeWaitDelay
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !exitedCleanly(cmd, err) {
 		return "", ClassifyFailure("claude", err, ctx.Err(), diag.String()+"\n"+out.String(), prompt)
 	}
 	answer := strings.TrimSpace(out.String())
