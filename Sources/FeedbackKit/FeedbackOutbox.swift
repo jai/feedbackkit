@@ -178,7 +178,7 @@ extension FeedbackRequestsModel {
         }
         switch refusal.status {
         case 408, 425, 429, 500...599: return .retry(reason ?? "send failed")
-        // The outbox's rejection hook takes a string. Carry the status, without the server's message.
+        // The outbox's rejection hook takes a string. Carry a status or a known-safe refusal.
         default: return .rejected(safeServerRefusal(refusal.message) ?? String(refusal.status))
         }
     }
