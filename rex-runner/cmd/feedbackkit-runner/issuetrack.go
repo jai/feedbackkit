@@ -220,6 +220,8 @@ func triageNote(chatID string, t issues.Triage) string {
 		return fmt.Sprintf(" | Issue triage pending (%s): delegate and spawn wait until `feedbackkit-runner issue triage --chat %s` succeeds, or `issue open` / `issue skip --reason` decides it.", t.Error, chatID)
 	case t.Kind == issues.KindBug && t.Issue != 0:
 		return fmt.Sprintf(" | Bug %s as %s. Fix commits must say `Refs %s` and change a test; `report --status done` checks this.", t.Action, t.IssueRef(), t.IssueRef())
+	case t.SkipReason != "":
+		return fmt.Sprintf(" | Triage: %s, skipped (%s), no issue (wrong? `feedbackkit-runner issue open --chat %s`).", t.Kind, t.SkipReason, chatID)
 	default:
 		return fmt.Sprintf(" | Triage: %s, no issue (wrong? `feedbackkit-runner issue open --chat %s`).", t.Kind, chatID)
 	}

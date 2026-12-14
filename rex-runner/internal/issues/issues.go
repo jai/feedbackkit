@@ -165,6 +165,28 @@ func Precheck(text string) (string, bool) {
 	return "", false
 }
 
+// The release clock's FYI copy, as the release clock service writes it (its item filer and its feedback message
+// formatter): a first line naming the workspace and its note, the alarm's "[Release Clock]" title, and a
+// last line saying there is nothing to start. Only all three together make an FYI copy.
+var (
+	fyiFirstLine = regexp.MustCompile(`^FYI copy: the (.+) workspace already has this item \(note (n_[A-Za-z0-9_-]+)\)\.$`)
+	fyiLastLine  = "Nothing to start here: the workspace works on it."
+)
+
+// FYICopy says whether the text is the release clock's FYI copy of an item a workspace already holds, and names that
+// workspace's note. Anything short of the exact template is not one.
+func FYICopy(text string) (note string, ok bool) {
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")), "\n")
+	if len(lines) < 3 {
+		return "", false
+	}
+	m := fyiFirstLine.FindStringSubmatch(lines[0])
+	if m == nil || !strings.HasPrefix(lines[1], "[Release Clock] ") || lines[len(lines)-1] != fyiLastLine {
+		return "", false
+	}
+	return m[2], true
+}
+
 // Classification is the judge's answer about one chat.
 type Classification struct {
 	Kind       string  `json:"kind"`
