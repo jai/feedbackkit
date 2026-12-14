@@ -84,6 +84,13 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 		return out
 	}
 	if !opt.ForceBug {
+		// The workspace that holds the note owns the item: this chat is only its copy, so no issue and no judge.
+		if note, ok := FYICopy(r.Text); ok {
+			t.Kind, t.Confidence, t.Action = KindAlarm, 1, ActionSkipped
+			t.Reason = "FYI copy; workspace note " + note + " owns it"
+			t.SkipReason = t.Reason
+			return done()
+		}
 		if kind, ok := Precheck(r.Text); ok {
 			t.Kind, t.Confidence, t.Reason = kind, 1, "matched the "+kind+" rule"
 			return done()

@@ -47,6 +47,73 @@ func TestAlarmsAndTestPingsNeedNoModel(t *testing.T) {
 	}
 }
 
+// fyiCopy is the release clock's FYI copy of an item a workspace already has, as the release clock service writes it.
+const fyiCopy = "FYI copy: the Example CI workspace already has this item (note n_0123456789abcdef01234567).\n" +
+	"[Release Clock] Red main: owner/app\n" +
+	"Kind: Red main\n" +
+	"Repo: owner/app\n" +
+	"Commit: 0123456\n" +
+	"Workflow run: https://example.com/runs/1\n" +
+	"\n" +
+	"Nothing to start here: the workspace works on it."
+
+func TestAnFYICopyIsSkippedForItsWorkspaceWithNoModel(t *testing.T) {
+	for name, text := range map[string]string{"LF": fyiCopy, "CRLF": strings.ReplaceAll(fyiCopy, "\n", "\r\n")} {
+		gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+		tr, j := tracker(t, gh, issuestest.Bug("Main is red", "CI fails on main.", "CI"), issuestest.MatchAnswer(0, 0))
+		out := tr.Triage(context.Background(), report(text), "owner/app", nil, issues.Options{})
+		tg := out.Triage
+		if tg.Status != issues.StatusDone || tg.Action != issues.ActionSkipped || tg.Issue != 0 || len(gh.Writes) != 0 {
+			t.Fatalf("%s: %+v writes=%v", name, tg, gh.Writes)
+		}
+		if want := "FYI copy; workspace note n_0123456789abcdef01234567 owns it"; tg.SkipReason != want || tg.Reason != want {
+			t.Errorf("%s: reason %q, skip reason %q", name, tg.Reason, tg.SkipReason)
+		}
+		if len(j.Prompts) != 0 {
+			t.Errorf("%s: the judge was asked: %v", name, j.Prompts)
+		}
+	}
+}
+
+func TestAnFYICopyMarkedABugByHandStillGetsAnIssue(t *testing.T) {
+	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+	tr, _ := tracker(t, gh, issuestest.Bug("Main is red", "CI fails on main.", "CI"), issuestest.MatchAnswer(0, 0))
+	out := tr.Triage(context.Background(), report(fyiCopy), "owner/app", nil, issues.Options{ForceBug: true})
+	if out.Triage.Action != issues.ActionOpened || out.Triage.Issue == 0 || out.Triage.SkipReason != "" {
+		t.Fatalf("%+v", out.Triage)
+	}
+}
+
+func TestOnlyTheExactFYITemplateIsSkipped(t *testing.T) {
+	first, rest, _ := strings.Cut(fyiCopy, "\n")
+	cases := map[string]string{
+		"a Release Clock alarm with no FYI line": rest,
+		"a person quoting it mid-text":           "Saw this in the app: " + first + " and then Save broke. Please fix.",
+		"the FYI line not first":                 "Heads up\n" + fyiCopy,
+		"no note id":                             strings.Replace(fyiCopy, "(note n_0123456789abcdef01234567)", "(note)", 1),
+		"no Release Clock title":                 first + "\nSave does nothing\n\nNothing to start here: the workspace works on it.",
+		"no closing line":                        strings.TrimSuffix(fyiCopy, "Nothing to start here: the workspace works on it.") + "Please look.",
+	}
+	for name, text := range cases {
+		gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+		tr, j := tracker(t, gh, issuestest.Bug("Save does nothing", "Tapping Save leaves the form open.", "Settings"), issuestest.MatchAnswer(0, 0))
+		out := tr.Triage(context.Background(), report(text), "owner/app", nil, issues.Options{})
+		if out.Triage.Action == issues.ActionSkipped || out.Triage.SkipReason != "" {
+			t.Errorf("%s: skipped as an FYI copy: %+v", name, out.Triage)
+			continue
+		}
+		if name == "a Release Clock alarm with no FYI line" {
+			if out.Triage.Kind != issues.KindAlarm || len(j.Prompts) != 0 {
+				t.Errorf("%s: not the alarm rule: %+v", name, out.Triage)
+			}
+			continue
+		}
+		if out.Triage.Kind != issues.KindBug || out.Triage.Issue == 0 || len(j.Prompts) == 0 {
+			t.Errorf("%s: not triaged by the judge: %+v", name, out.Triage)
+		}
+	}
+}
+
 func TestARequestGetsNoIssue(t *testing.T) {
 	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
 	tr, _ := tracker(t, gh, issuestest.Request())

@@ -1156,3 +1156,28 @@ func TestIssueAuditAcceptsReleaseClosingCommentsAndSkipsNotPlanned(t *testing.T)
 		})
 	}
 }
+
+func TestAReleaseClockFYICopyIsSkippedAtClaimWithNoModelAndHoldsNothing(t *testing.T) {
+	s := &claimServer{text: "FYI copy: the Example CI workspace already has this item (note n_0123456789abcdef01234567).\n" +
+		"[Release Clock] Red main: owner/repo\nKind: Red main\nRepo: owner/repo\n\n" +
+		"Nothing to start here: the workspace works on it."}
+	cfg, wc := s.start(t)
+	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})
+	j := &issuestest.Judge{Answers: []issuestest.Answer{issuestest.Bug("Main is red", "CI fails on main.", "CI"), issuestest.MatchAnswer(0, 0)}}
+	withIssueTracking(t, cfg, gh, j, time.Now().UTC())
+
+	ev := deliver(t, cfg, wc, "m1", true)
+	tg := triageOf(t, cfg, "fb_1")
+	if tg.Status != issues.StatusDone || tg.Action != issues.ActionSkipped || tg.Issue != 0 || len(gh.Writes) != 0 {
+		t.Fatalf("%+v writes=%v", tg, gh.Writes)
+	}
+	if len(j.Prompts) != 0 {
+		t.Errorf("the judge was asked: %v", j.Prompts)
+	}
+	if !strings.Contains(ev.Summary, "FYI copy; workspace note n_0123456789abcdef01234567 owns it") {
+		t.Errorf("event does not name the note: %s", ev.Summary)
+	}
+	if err := requireTriaged(cfg, "fb_1"); err != nil {
+		t.Errorf("an FYI copy holds delegate and spawn: %v", err)
+	}
+}
