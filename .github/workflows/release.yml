@@ -41,7 +41,8 @@ jobs:
           version=${GITHUB_REF_NAME#rc-kit-v}
           version=${version%-*}
           tag="v$version"
-          npx --yes git-cliff@2.14.2 --unreleased --tag "$tag" --strip all > "$RUNNER_TEMP/notes.md"
+          # The notes list the kit's commits only, as the candidate's version counts them (scripts/kit-release.sh).
+          bash scripts/kit-release.sh notes "$tag" > "$RUNNER_TEMP/notes.md"
           git -c user.name='jai-agents[bot]' -c user.email='356602356+jai-agents[bot]@users.noreply.github.com' tag -a "$tag" -F "$RUNNER_TEMP/notes.md"
           git push origin "refs/tags/$tag"
           # A 5xx can still have created the release: after each failed try, look for it, and try again only if it is missing.
