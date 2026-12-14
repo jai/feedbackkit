@@ -71,8 +71,8 @@ func TestClassifyFailure(t *testing.T) {
 
 func TestTailBufferKeepsTheEnd(t *testing.T) {
 	b := &tailBuffer{max: 8}
-	fmt.Fprint(b, "0123456789")
-	fmt.Fprint(b, "ab")
+	_, _ = fmt.Fprint(b, "0123456789")
+	_, _ = fmt.Fprint(b, "ab")
 	if b.String() != "456789ab" {
 		t.Fatal(b.String())
 	}

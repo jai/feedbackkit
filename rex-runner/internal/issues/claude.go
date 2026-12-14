@@ -34,7 +34,7 @@ func (c ClaudeJudge) Ask(ctx context.Context, prompt string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	cmd := exec.CommandContext(ctx, bin, ClaudeArgs(c.Model)...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
