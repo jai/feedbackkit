@@ -61,8 +61,9 @@ struct FeedbackListErrorTests {
         let route = model.compose(reusing: nil)
         model.drafts[route.box] = "One message"
         await model.send(route)
-        #expect(model.error == FeedbackRequestsModel.waitingToSend, "an unknown failure leaves it queued (#38)")
+        let reason = "A network error interrupted the feedback request. Feedback is queued and will retry automatically."
+        #expect(model.error == reason)
         await model.refresh()
-        #expect(model.error == FeedbackRequestsModel.waitingToSend)
+        #expect(model.error == reason)
     }
 }

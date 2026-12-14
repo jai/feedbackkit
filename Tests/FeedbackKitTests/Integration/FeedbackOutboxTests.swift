@@ -47,7 +47,7 @@ struct FeedbackOutboxTests {
         #expect(again.error == nil)
     }
 
-    /// An unknown failure is no refusal: the message stays queued, not back in the box, and goes again with the
+    /// A lost connection is no refusal: the message stays queued, not back in the box, and goes again with the
     /// same body, so its `client_ref` makes it land once.
     @Test func aSendThatFailedGoesAgainByItselfWithTheSameIdempotencyKey() async throws {
         let rest = DirectHTTP(fails: true)
@@ -60,11 +60,15 @@ struct FeedbackOutboxTests {
         await model.send(route)
 
         #expect(model.draft(for: route.box).isEmpty && model.isSending(route.box))
-        #expect(model.error == FeedbackRequestsModel.waitingToSend)
+        #expect(model.error == "A network error interrupted the feedback request. Feedback is queued and will retry automatically.")
+        await rest.setFails(false)
         await model.outbox.kick()
-        try await eventually { await rest.requests.count >= 2 }
-        let bodies = try await rest.requests.map { try JSONValue.decode(#require($0.httpBody)) }
+        try await eventually { model.pending[route.box] == nil && !model.isSending(route.box) }
+        let requests = await rest.requests("POST", "/v2/feedback")
+        let bodies = try requests.map { try JSONValue.decode(#require($0.httpBody)) }
+        #expect(requests.count >= 2)
         #expect(Set(bodies).count == 1, "every try carries the same message and client_ref")
+        #expect(model.error == nil, "the retry succeeded, so the failure explanation clears")
     }
 
     private func eventually(_ condition: @MainActor () async -> Bool) async throws {
