@@ -13,9 +13,9 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         app.launch()
     }
 
-    func testMidScrollLiveStatusChangeUpdatesInPlaceWithoutScrollJump() throws {
+    func testMidScrollLiveStatusChangeUpdatesInPlaceWithoutScrollJump() async {
         let anchorTitle = "Refine keyboard shortcut hints"
-        let anchor = scrollUntilCentered(title: anchorTitle)
+        let anchor = await scrollUntilCentered(title: anchorTitle)
         let beforeFrame = anchor.frame
         let needsYouFilter = app.buttons["feedback-filter-needs_you"].firstMatch
         XCTAssertEqual(needsYouFilter.label, "Needs you, 1")
@@ -51,9 +51,9 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         screenshot("scroll-stability-after-apply-pill")
     }
 
-    func testPopBackAfterBackgroundStatusChangesPreservesScrollPosition() throws {
+    func testPopBackAfterBackgroundStatusChangesPreservesScrollPosition() async {
         let anchorTitle = "Refine keyboard shortcut hints"
-        let anchor = scrollUntilCentered(title: anchorTitle)
+        let anchor = await scrollUntilCentered(title: anchorTitle)
         let beforePushFrame = anchor.frame
         screenshot("scroll-stability-before-push")
 
@@ -65,17 +65,19 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         )
 
         // While inside the conversation, trigger a live background refresh mutating statuses, heights, and sort order.
-        app.buttons["demo-trigger-live-update"].firstMatch.tap()
         let liveTrigger = app.buttons["demo-trigger-live-update"].firstMatch
-        XCTAssertTrue(liveTrigger.waitForExistence(timeout: 2))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertEqual(liveTrigger.value as? String, "1")
+        liveTrigger.tap()
+        let refreshed = await waitForUICondition(timeout: 5) { liveTrigger.value as? String == "2" }
+        XCTAssertTrue(refreshed, "the list count changes while the conversation is still open")
         screenshot("scroll-stability-inside-chat-after-bg-update")
 
         // Pop back to the list: scroll position must stay locked on the anchor row with 0 unexpected jump.
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         XCTAssertTrue(anchor.waitForExistence(timeout: 5), "anchor row is immediately visible on pop-back")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        let settled = await anchor.waitForStableFrame(timeout: 5)
+        XCTAssertTrue(settled, "the anchor frame settles after pop-back")
         let afterPopFrame = anchor.frame
         XCTAssertTrue(anchor.isHittable, "anchor row remains hittable after pop-back")
         XCTAssertEqual(
@@ -89,13 +91,13 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         screenshot("scroll-stability-after-pop-back")
     }
 
-    func testGroupedByAreaKeepsSectionsSteadyWhenActiveBuildersFlip() throws {
+    func testGroupedByAreaKeepsSectionsSteadyWhenActiveBuildersFlip() async {
         let groupToggle = app.buttons["feedback-group-by-area"].firstMatch
         XCTAssertTrue(groupToggle.waitForExistence(timeout: 10))
         groupToggle.tap()
 
         let anchorTitle = "Refine keyboard shortcut hints"
-        let anchor = scrollUntilCentered(title: anchorTitle)
+        let anchor = await scrollUntilCentered(title: anchorTitle)
         let beforeFrame = anchor.frame
         screenshot("scroll-stability-grouped-before")
 
@@ -118,10 +120,9 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
         // section header disappears above the viewport while stab-04 returns to Alerts; anchor row must stay steady.
         app.buttons["demo-trigger-live-update"].firstMatch.tap()
         let needsYouFilter = app.buttons["feedback-filter-needs_you"].firstMatch
-        let cleared = NSPredicate(format: "label == %@", "Needs you, 0")
-        let clearedExpectation = XCTNSPredicateExpectation(predicate: cleared, object: needsYouFilter)
-        XCTAssertEqual(XCTWaiter.wait(for: [clearedExpectation], timeout: 5), .completed)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertTrue(needsYouFilter.wait(for: \.label, toEqual: "Needs you, 0", timeout: 5))
+        let settled = await anchor.waitForStableFrame(timeout: 5)
+        XCTAssertTrue(settled, "the anchor frame settles after the section changes")
 
         let afterDemoteFrame = anchor.frame
         NSLog("scroll-stability grouped demote frames: before=%.2f after=%.2f", beforeFrame.minY, afterDemoteFrame.minY)
@@ -135,7 +136,7 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
 
     /// Scrolls the feedback list until `title` sits comfortably in the middle half of the screen so both rows above
     /// and rows below exist to test viewport stability.
-    private func scrollUntilCentered(title: String) -> XCUIElement {
+    private func scrollUntilCentered(title: String) async -> XCUIElement {
         let screen = app.windows.firstMatch.frame
         let target = row(title)
         XCTAssertTrue(app.buttons["feedback-filter-all"].firstMatch.waitForExistence(timeout: 10))
@@ -160,9 +161,8 @@ final class FeedbackListScrollStabilityUITests: XCTestCase {
                 dragList(fromY: 0.76, toY: 0.44, velocity: .default)
             }
         }
-        XCTAssertTrue(target.waitForExistence(timeout: 5), "expected anchor row '\(title)' to be visible mid-list")
-        // Allow deceleration to settle completely before recording baseline frame.
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        let settled = await target.waitForStableFrame(timeout: 5)
+        XCTAssertTrue(settled, "expected anchor row '\(title)' to settle mid-list")
         return target
     }
 

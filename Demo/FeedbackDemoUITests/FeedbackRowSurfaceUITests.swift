@@ -26,13 +26,13 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
     /// Verifies that standard feedback rows render inside crisp inset rounded cards surrounded by page ground,
     /// that the warm "Needs you" top section stands out from both page and neutral cards, and that selected rows on
     /// regular-width split views stand out cleanly from both page ground and unselected cards in Light and Dark modes.
-    func testInsetCardsAndNeedsYouSurfaceRenderCleanlyInLightAndDarkMode() throws {
+    func testInsetCardsAndNeedsYouSurfaceRenderCleanlyInLightAndDarkMode() async throws {
         for appearance in ["light", "dark"] {
-            try verifySurfaces(appearance: appearance)
+            try await verifySurfaces(appearance: appearance)
         }
     }
 
-    private func verifySurfaces(appearance: String) throws {
+    private func verifySurfaces(appearance: String) async throws {
         launch(appearance: appearance)
         defer { app.terminate() }
 
@@ -54,9 +54,9 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         if isSplitLayout {
             // A wide layout opens the most recent chat, which is the regular row. With the Needs you row open instead,
             // the regular row shows the card of a row that is not selected.
-            open(
+            try await open(
                 row("Group daily digest notes cleanly"),
-                showing: "Should the digest group notes by folder or by date?", appearance: appearance
+                showing: "Should the digest group notes by folder or by date?", appearance: appearance, screen: screen
             )
         }
 
@@ -77,7 +77,7 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         XCTAssertFalse(same(waitingGround, cardGround), "\(appearance): Needs you warm card must differ from neutral card")
 
         if isSplitLayout {
-            try verifySplitSelectionSurfaces(
+            try await verifySplitSelectionSurfaces(
                 appearance: appearance,
                 initialShot: shot,
                 screen: screen,
@@ -95,7 +95,7 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         pageGround: [Int],
         unselectedCardGround: [Int],
         regularRow: XCUIElement
-    ) throws {
+    ) async throws {
         // The open Needs you row must stay distinct from both page and neutral card.
         let digestRow = row("Group daily digest notes cleanly")
         let selectedWaiting = try cardBackgroundColour(for: digestRow, in: initialShot, screen: screen)
@@ -103,7 +103,7 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         XCTAssertFalse(same(selectedWaiting, unselectedCardGround), "\(appearance): selected Needs you row must differ from neutral card")
 
         // Tapping a regular row selects it in the sidebar: selected fill must stand out from BOTH page and unselected card.
-        open(regularRow, showing: "Swiping a note to archive drops frames", appearance: appearance)
+        try await open(regularRow, showing: "Swiping a note to archive drops frames", appearance: appearance, screen: screen)
 
         let selectedShot = capture("rows-selected-\(appearance)")
         let selectedCard = try cardBackgroundColour(for: regularRow, in: selectedShot, screen: screen)
@@ -117,16 +117,27 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         )
     }
 
-    /// Taps a row and waits until its chat shows `message` beside the list.
-    private func open(_ row: XCUIElement, showing message: String, appearance: String) {
+    /// Taps a row, then waits for its detail and the rendered selection fill.
+    private func open(_ row: XCUIElement, showing message: String, appearance: String, screen: CGRect) async throws {
         XCTAssertTrue(row.waitForExistence(timeout: 5), "\(appearance): the row to open must be visible")
+        let unselected = try cardBackgroundColour(for: row, in: XCUIScreen.main.screenshot(), screen: screen)
         row.tap()
         let detailMessage = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@", message)
         ).firstMatch
         XCTAssertTrue(detailMessage.waitForExistence(timeout: 5), "\(appearance): tapping row opens detail pane")
-        // Allow ChatMotion.swap (~0.2s) to settle before sampling the selected surface pixels.
-        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        var previous: [Int]?
+        let fillSettled = await waitForUICondition(timeout: 5) {
+            guard let current = try? self.cardBackgroundColour(for: row, in: XCUIScreen.main.screenshot(), screen: screen),
+                  !self.same(current, unselected)
+            else {
+                previous = nil
+                return false
+            }
+            defer { previous = current }
+            return previous == current
+        }
+        XCTAssertTrue(fillSettled, "\(appearance): selection fill settles before sampling contrast")
     }
 
     /// Samples inside the row's 11 pt top card padding, centered horizontally so text, badges, and leading bars never interfere.

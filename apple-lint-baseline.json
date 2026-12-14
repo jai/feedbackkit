@@ -7,9 +7,5 @@
   },
   "no-raw-timeline-view": {
     "runner/MenuBar/Sources/FeedbackKitRunnerMenu/App.swift": 1
-  },
-  "system-callback-isolation": {
-    "Demo/FeedbackDemo/FeedbackDemoApp.swift": 1,
-    "Sources/FeedbackKit/FeedbackListView.swift": 1
   }
 }

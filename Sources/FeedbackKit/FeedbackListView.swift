@@ -196,7 +196,7 @@ struct FeedbackListView: View {
             Text(actionFailure?.message ?? "")
         }
         .refreshable { await model.pull() }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
+        .onScrollGeometryChange(for: Bool.self) { @Sendable geometry in
             geometry.contentOffset.y + geometry.contentInsets.top > 8
         } action: { _, scrolled in
             model.isListScrolledDown = scrolled

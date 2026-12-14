@@ -89,7 +89,7 @@ final class FeedbackDemoUITests: XCTestCase {
         XCTAssertTrue(text("Pull request 57, open, Checks running").exists, "an open pull request shows its checks")
     }
 
-    func testASendingMessageShowsItsScreenshotAndOpensIt() throws {
+    func testASendingMessageShowsItsScreenshotAndOpensIt() async throws {
         // A send that takes seconds, so the message is seen while it is on its way.
         launch(extraArguments: ["-DemoSlowSend"])
         // Put the picture on the clipboard before opening the composer so ClipboardWatch sees it on its first tick.
@@ -105,10 +105,12 @@ final class FeedbackDemoUITests: XCTestCase {
         // Keep the keyboard up (real user flow), waiting for keyboard/menu frames to settle before tapping.
         _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
         let attach = app.descendants(matching: .any)["composerAttach"].firstMatch
-        XCTAssertTrue(waitForStableFrame(attach, timeout: 20))
+        let attachSettled = await attach.waitForStableFrame(timeout: 20)
+        XCTAssertTrue(attachSettled)
         attach.tap()
         let paste = app.descendants(matching: .any)["composerAttachPaste"].firstMatch
-        XCTAssertTrue(waitForStableFrame(paste, timeout: 20))
+        let pasteSettled = await paste.waitForStableFrame(timeout: 20)
+        XCTAssertTrue(pasteSettled)
         paste.tap()
         XCTAssertTrue(app.descendants(matching: .any)["composerAttachment"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["sessionReplySend"].tap()
@@ -169,7 +171,7 @@ final class FeedbackDemoUITests: XCTestCase {
         XCTAssertTrue(text("didn't reach the builder Mac").waitForExistence(timeout: 5))
         back()
         send("Add a search field to the notes list")
-        XCTAssertTrue(text("build 58 is on TestFlight").waitForExistence(timeout: 60))
+        XCTAssertTrue(text("build 58 is on TestFlight").waitForExistence(timeout: 20))
         screenshot("owner-chat")
         back()
 
@@ -177,7 +179,7 @@ final class FeedbackDemoUITests: XCTestCase {
         role("Builder")
         XCTAssertTrue(text("opens a pull request for an owner to merge").waitForExistence(timeout: 5))
         send("Make the note title bold")
-        XCTAssertTrue(text("pull request #58").waitForExistence(timeout: 60))
+        XCTAssertTrue(text("pull request #58").waitForExistence(timeout: 20))
         back()
 
         // Everyone else: a public issue, with the owner's comment from GitHub.
@@ -322,30 +324,6 @@ private extension FeedbackDemoUITests {
 
     func text(_ part: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
-    }
-
-    /// Waits until `element` exists, is hittable, and keeps the same non-empty frame across two consecutive reads.
-    func waitForStableFrame(_ element: XCUIElement, timeout: TimeInterval = 20) -> Bool {
-        guard element.waitForExistence(timeout: timeout) else { return false }
-        let deadline = Date().addingTimeInterval(timeout)
-        var previous: CGRect?
-        while Date() < deadline {
-            guard let current = element.snapshotFrame, !current.isEmpty, element.isHittable else {
-                previous = nil
-                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-                continue
-            }
-            if let last = previous,
-               abs(current.minX - last.minX) < 0.5,
-               abs(current.minY - last.minY) < 0.5,
-               abs(current.width - last.width) < 0.5,
-               abs(current.height - last.height) < 0.5 {
-                return true
-            }
-            previous = current
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        }
-        return false
     }
 
     func screenshot(_ name: String) {

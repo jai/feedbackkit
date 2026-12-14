@@ -17,7 +17,7 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         ]
     }
 
-    func testNewFeedbackDismissesOverlaySidebarOnPortraitSplit() throws {
+    func testNewFeedbackDismissesOverlaySidebarOnPortraitSplit() async throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Split-view overlay test requires iPad")
         app.launch()
 
@@ -39,10 +39,7 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
             let mostRecent = row("Fix swipe-to-archive animation stutter")
             XCTAssertTrue(mostRecent.waitForExistence(timeout: 5))
             mostRecent.tap()
-            XCTAssertTrue(
-                waitForSidebarDismissed(newButton: newButton, timeout: 5),
-                "Overlay sidebar must dismiss when tapping the already-selected conversation"
-            )
+            await requireSidebarDismissed(newButton, "Overlay sidebar must dismiss when tapping the already-selected conversation")
             openSidebar()
             XCTAssertTrue(newButton.waitForExistence(timeout: 5) && newButton.isHittable)
         }
@@ -52,15 +49,14 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5), "New feedback composer should appear")
 
         if isOverlayWidth {
-            verifyOverlayDismissal(newButton: newButton, field: field)
+            await verifyOverlayDismissal(newButton: newButton, field: field)
         } else {
             verifySideBySidePersistence(newButton: newButton, field: field)
         }
     }
 
-    private func verifyOverlayDismissal(newButton: XCUIElement, field: XCUIElement) {
-        XCTAssertTrue(waitForSidebarDismissed(newButton: newButton, timeout: 5),
-                      "Overlay sidebar must dismiss after tapping New")
+    private func verifyOverlayDismissal(newButton: XCUIElement, field: XCUIElement) async {
+        await requireSidebarDismissed(newButton, "Overlay sidebar must dismiss after tapping New")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5),
                       "Composer keyboard should focus after the overlay sidebar dismisses")
         XCTAssertTrue(field.isHittable, "Composer field should be unobstructed and hittable")
@@ -77,16 +73,14 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         shippedRow.tap()
         XCTAssertTrue(app.descendants(matching: .any)["feedback-shipped-header"].firstMatch.waitForExistence(timeout: 5),
                       "Selected conversation should open in the detail pane")
-        XCTAssertTrue(waitForSidebarDismissed(newButton: newButton, timeout: 5),
-                      "Overlay sidebar must dismiss after selecting an existing conversation")
+        await requireSidebarDismissed(newButton, "Overlay sidebar must dismiss after selecting an existing conversation")
         screenshot("after-overlay-4-thread-dismissed")
 
         // Re-open sidebar again and tap New a second time (reusing the unsent draft).
         openSidebar()
         XCTAssertTrue(newButton.waitForExistence(timeout: 5) && newButton.isHittable)
         newButton.tap()
-        XCTAssertTrue(waitForSidebarDismissed(newButton: newButton, timeout: 5),
-                      "Overlay sidebar must dismiss when tapping New again to reuse an unsent draft")
+        await requireSidebarDismissed(newButton, "Overlay sidebar must dismiss when tapping New again to reuse an unsent draft")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5),
                       "Composer should focus again after reusing the unsent draft")
         screenshot("after-overlay-5-new-reused-dismissed")
@@ -103,8 +97,7 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         }
         XCTAssertTrue(coordinatorRow.waitForExistence(timeout: 5) && coordinatorRow.isHittable)
         coordinatorRow.tap()
-        XCTAssertTrue(waitForSidebarDismissed(newButton: newButton, timeout: 5),
-                      "Overlay sidebar must dismiss after tapping Coordinator")
+        await requireSidebarDismissed(newButton, "Overlay sidebar must dismiss after tapping Coordinator")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5),
                       "Coordinator composer should focus after the overlay sidebar dismisses")
         screenshot("after-overlay-6-coordinator-dismissed")
@@ -125,20 +118,17 @@ final class FeedbackSplitOverlayUITests: XCTestCase {
         screenshot("after-beside-3-thread")
     }
 
-    private func waitForSidebarDismissed(newButton: XCUIElement, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if isSidebarDismissed(newButton: newButton) {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    private func requireSidebarDismissed(
+        _ newButton: XCUIElement,
+        _ message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let dismissed = await waitForUICondition(timeout: 5) {
+            guard let frame = newButton.snapshotFrame else { return true }
+            return frame.isEmpty || frame.maxX <= 1 || !newButton.isHittable
         }
-        return isSidebarDismissed(newButton: newButton)
-    }
-
-    private func isSidebarDismissed(newButton: XCUIElement) -> Bool {
-        guard let frame = newButton.snapshotFrame else { return true }
-        return frame.isEmpty || frame.maxX <= 1 || !newButton.isHittable
+        XCTAssertTrue(dismissed, message, file: file, line: line)
     }
 
     private func openSidebar() {
