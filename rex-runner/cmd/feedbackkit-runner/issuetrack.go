@@ -623,7 +623,9 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 	}
 	releases := map[string][]ghRelease{}
 	branches := map[string]string{}
-	contains := map[string]bool{}
+	// delivered says whether a tag holds a commit's change: it contains the commit and no revert of it that stands.
+	delivered := map[string]bool{}
+	histories := map[string][]loggedCommit{}
 	files := map[string][]string{}
 	closed := 0
 	// Each repo's default branch is read once a sweep, from the earliest cycle any of its issues needs.
@@ -681,6 +683,8 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 		refs = withBranchRefs(*t, refs, branchLog[t.Repo])
 		var latest *ghRelease
 		waiting := false
+		var fixes []issues.CommitRef
+		infos := map[string]issues.CommitInfo{}
 		for _, r := range refs {
 			info, err := issueGitHub.Commit(r.Repo, r.SHA)
 			if err != nil {
@@ -688,6 +692,30 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 				break
 			}
 			if !issues.References(info.Message, r.Repo, t.Repo, t.Issue) || !t.InCycle(info.Date) {
+				continue
+			}
+			fixes = append(fixes, r)
+			infos[r.Repo+"@"+r.SHA] = info
+		}
+		if waiting {
+			continue
+		}
+		messages := map[string]map[string]string{} // repo → full SHA → message, of this issue's fixes
+		for _, r := range fixes {
+			if messages[r.Repo] == nil {
+				messages[r.Repo] = map[string]string{}
+			}
+			messages[r.Repo][strings.ToLower(r.SHA)] = infos[r.Repo+"@"+r.SHA].Message
+		}
+		branchRevs := branchHistory(branchLog[t.Repo])
+		for _, r := range fixes {
+			info := infos[r.Repo+"@"+r.SHA]
+			// A revert of another of the issue's fixes takes that fix out; it delivers nothing.
+			if undoesAFix(info.Message, messages[r.Repo]) {
+				continue
+			}
+			// A fix the default branch has reverted is no fix until a commit puts it back.
+			if r.Repo == t.Repo && !inEffect(r.SHA, branchRevs) {
 				continue
 			}
 			rels, ok := releases[r.Repo]
@@ -702,7 +730,12 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 			}
 			title, _, _ := strings.Cut(info.Message, "\n")
 			at := info.Date
-			if rel := findFirstReleaseForCommit(r.Repo, rels, worker.UnreleasedCommit{SHA: r.SHA, Title: title, At: &at}, contains, files); rel != nil {
+			rel, err := firstDeliveredRelease(r.Repo, rels, worker.UnreleasedCommit{SHA: r.SHA, Title: title, At: &at}, delivered, files, histories)
+			if err != nil {
+				waiting = true // a release history we cannot read may hold a revert
+				break
+			}
+			if rel != nil {
 				if latest == nil || rel.PublishedAt > latest.PublishedAt {
 					latest = rel
 				}
