@@ -110,6 +110,7 @@ final class FeedbackOutboxLink {
 extension FeedbackRequestsModel {
     /// What the composer says while a message waits in the outbox for a network.
     static let waitingToSend = "Not sent yet. It sends by itself when the connection is back."
+    static let sendRetryNotice = "Feedback is queued and will retry automatically."
 
     /// Saves the message in the outbox, then waits for its first try: sent, waiting to go again, or refused.
     func enqueue(_ message: FeedbackMessage, route: FeedbackRoute, thread: String?, text: String,
@@ -159,23 +160,26 @@ extension FeedbackRequestsModel {
             settle(item.id, lane: item.lane, .sent(chat))
             return .accepted(Data())
         } catch {
-            let verdict = Self.verdict(error)
+            let reason = Self.sendFailureReason(error)
+            let verdict = Self.verdict(error, reason: reason)
             // A refusal comes back through the outbox's `rejected`; a cancelled try is made again at once.
             if case .retry = verdict, !error.isCancellation {
-                settle(item.id, lane: item.lane, .waiting(Self.waitingToSend))
+                let notice = reason.map { "\($0) \(Self.sendRetryNotice)" } ?? Self.waitingToSend
+                settle(item.id, lane: item.lane, .waiting(notice))
             }
             return verdict
         }
     }
 
     /// A refusal the Worker would give again is final; anything else may pass, so it goes again.
-    nonisolated static func verdict(_ error: any Error) -> OutboxVerdict {
+    nonisolated static func verdict(_ error: any Error, reason: String?) -> OutboxVerdict {
         guard let refusal = error as? FeedbackRefusal else {
-            return .of(error: error)
+            return .retry(error.isCancellation ? "cancelled" : reason ?? "send failed")
         }
         switch refusal.status {
-        case 408, 425, 429, 500...599: return .retry(refusal.localizedDescription)
-        default: return .rejected(refusal.localizedDescription)
+        case 408, 425, 429, 500...599: return .retry(reason ?? "send failed")
+        // The outbox's rejection hook takes a string. Carry a status or a known-safe refusal.
+        default: return .rejected(safeServerRefusal(refusal.message) ?? String(refusal.status))
         }
     }
 
@@ -216,13 +220,50 @@ extension FeedbackRequestsModel {
         }
     }
 
-    /// Why the Worker refused a message, in words for the composer: the direct path's can carry signed URLs, so only a
-    /// video's own words show there.
+    /// Rebuild the error from a status or a fixed message. Outbox strings can also come from a saved video upload.
     func refusalWords(_ why: String) -> String {
-        client.direct == nil || FeedbackVideoProblem.isWords(why) ? why : Self.sendFailed
+        if let status = Int(why), (100 ... 599).contains(status) {
+            return Self.httpSendFailure(status)
+        }
+        if FeedbackVideoProblem.isWords(why) || why == "Not sent after 24 hours" {
+            return why
+        }
+        return Self.safeServerRefusal(why) ?? Self.sendFailed
     }
 
     static let sendFailed = "Could not send feedback. Try again."
+
+    nonisolated static func sendFailureReason(_ error: any Error) -> String? {
+        if let refusal = error as? FeedbackRefusal, (100 ... 599).contains(refusal.status) {
+            return safeServerRefusal(refusal.message) ?? httpSendFailure(refusal.status)
+        }
+        guard let code = (error as? URLError)?.code else { return nil }
+        switch code {
+        case .cancelled: return nil
+        case .notConnectedToInternet: return "You’re offline."
+        case .timedOut: return "The feedback request timed out."
+        default: return "A network error interrupted the feedback request."
+        }
+    }
+
+    /// The Worker sends these fixed refusals. Other response text may contain content or credentials.
+    private nonisolated static func safeServerRefusal(_ message: String?) -> String? {
+        guard let message else { return nil }
+        switch message {
+        case "Sign in again.", "Not found.", "Feedback is not open to you in this app.",
+             "That feedback can't be sent.", "A video on this message has not been uploaded.",
+             "Videos can't go on a public issue.", "Feedback issues are not set up.",
+             "You can open 10 feedback issues a day. Try again tomorrow.",
+             "Your feedback couldn't be kept. Try again.":
+            return message
+        default:
+            return nil
+        }
+    }
+
+    private nonisolated static func httpSendFailure(_ status: Int) -> String {
+        "The feedback server returned HTTP \(status)."
+    }
 
     private func recordQueued(_ queued: FeedbackQueuedSend, chat: FeedbackChat) async {
         endWaiting(queued.route.box)
@@ -255,7 +296,9 @@ extension FeedbackRequestsModel {
     func endWaiting(_ box: String) {
         sending.remove(box)
         pending[box] = nil
-        if error == Self.waitingToSend || error == Self.videoGoingUp { error = nil }
+        if error == Self.waitingToSend || error == Self.videoGoingUp || error?.hasSuffix(Self.sendRetryNotice) == true {
+            error = nil
+        }
     }
 
     /// At launch: what the outbox kept shows as on its way in its chat, then it starts sending. One refused before

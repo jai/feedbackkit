@@ -44,7 +44,7 @@ extension FeedbackRequestsModel {
         if let problem = error as? FeedbackVideoProblem {
             return problem.words
         }
-        return client.direct == nil ? error.localizedDescription : "Could not send feedback. Try again."
+        return Self.sendFailureReason(error) ?? Self.sendFailed
     }
 
     /// Each video made ready (`FeedbackVideoFile.prepared`) and put up, one at a time, before its message names it.

@@ -29,7 +29,7 @@ struct FeedbackOutboxTests {
             model.drafts[route.box] = "Bigger clock"
             await model.send(route)
 
-            #expect(model.error == FeedbackRequestsModel.waitingToSend, "it says the message waits to go")
+            #expect(model.error == "You’re offline. Feedback is queued and will retry automatically.")
             #expect(model.pending[route.box]?.text == "Bigger clock" && model.isSending(route.box))
             #expect(model.draft(for: route.box).isEmpty, "the words are on their way, not back in the box")
             #expect(await model.outbox.snapshot.map(\.lane) == [route.box])
@@ -47,7 +47,7 @@ struct FeedbackOutboxTests {
         #expect(again.error == nil)
     }
 
-    /// An unknown failure is no refusal: the message stays queued, not back in the box, and goes again with the
+    /// A lost connection is no refusal: the message stays queued, not back in the box, and goes again with the
     /// same body, so its `client_ref` makes it land once.
     @Test func aSendThatFailedGoesAgainByItselfWithTheSameIdempotencyKey() async throws {
         let rest = DirectHTTP(fails: true)
@@ -60,7 +60,7 @@ struct FeedbackOutboxTests {
         await model.send(route)
 
         #expect(model.draft(for: route.box).isEmpty && model.isSending(route.box))
-        #expect(model.error == FeedbackRequestsModel.waitingToSend)
+        #expect(model.error == "A network error interrupted the feedback request. Feedback is queued and will retry automatically.")
         await model.outbox.kick()
         try await eventually { await rest.requests.count >= 2 }
         let bodies = try await rest.requests.map { try JSONValue.decode(#require($0.httpBody)) }

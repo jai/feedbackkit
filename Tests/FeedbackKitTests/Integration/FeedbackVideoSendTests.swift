@@ -111,7 +111,7 @@ struct FeedbackVideoSendTests {
         model.drafts[route.box] = "Look at this"
         await model.attachments(for: route.box).add(video: url)
         await model.send(route)
-        #expect(model.error == FeedbackRequestsModel.waitingToSend)
+        #expect(model.error == "The feedback server returned HTTP 500. Feedback is queued and will retry automatically.")
         #expect(model.draft(for: route.box).isEmpty && model.isSending(route.box), "it waits to go, not in the box")
 
         await model.outbox.kick()
