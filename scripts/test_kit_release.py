@@ -24,6 +24,7 @@ class Repo:
             ("user.email", "fixture@example.com"),
             ("commit.gpgSign", "false"),
             ("tag.gpgSign", "false"),
+            ("core.hooksPath", "/dev/null"),
         ]:
             self.git("config", key, value)
         # git-cliff reads the cliff.toml beside the script; the fixture holds a copy as a kit path.

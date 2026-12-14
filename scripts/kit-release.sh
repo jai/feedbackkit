@@ -23,7 +23,7 @@ excluded=(.github/workflows/rex-runner.yml)
 mode=${1:-}
 read -ra cliff <<<"${GIT_CLIFF:-npx --yes git-cliff@2.14.2}"
 config="$(dirname "$0")/../cliff.toml"
-pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
+pattern='^v[0-9]+[.][0-9]+[.][0-9]+$'
 
 # A path names a file or, with everything under it, a folder: git-cliff matches globs against file paths.
 scope=()
