@@ -1,0 +1,171 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/lanes"
+)
+
+// ghLanesAPI is GitHub through `gh api`, as the jai-agents app for repo when `jai-agents-token` gives a token.
+type ghLanesAPI struct {
+	ctx  context.Context
+	repo string
+	tok  string
+}
+
+func newGHLanesAPI(ctx context.Context, repo string) *ghLanesAPI {
+	a := &ghLanesAPI{ctx: ctx, repo: repo}
+	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if tok, err := exec.CommandContext(tctx, "jai-agents-token", repo).Output(); err == nil {
+		a.tok = strings.TrimSpace(string(tok))
+	}
+	return a
+}
+
+func (a *ghLanesAPI) run(method, path, accept string, body []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
+	defer cancel()
+	gh := "/opt/homebrew/bin/gh"
+	if _, err := os.Stat(gh); err != nil {
+		gh = "gh"
+	}
+	if accept == "" {
+		accept = "application/vnd.github+json"
+	}
+	args := []string{"api", "-X", method, path, "-H", "Accept: " + accept, "-H", "X-GitHub-Api-Version: 2022-11-28"}
+	if body != nil {
+		args = append(args, "--input", "-")
+	}
+	cmd := exec.CommandContext(ctx, gh, args...)
+	cmd.Env = os.Environ()
+	if a.tok != "" {
+		cmd.Env = append(cmd.Env, "GH_TOKEN="+a.tok)
+	}
+	if body != nil {
+		cmd.Stdin = bytes.NewReader(body)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String() + " " + string(out))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return nil, fmt.Errorf("gh api %s %s: %w: %s", method, path, err, msg)
+	}
+	return out, nil
+}
+
+func (a *ghLanesAPI) Get(path, accept string) ([]byte, error) { return a.run("GET", path, accept, nil) }
+func (a *ghLanesAPI) Post(path string, body []byte) ([]byte, error) {
+	return a.run("POST", path, "", body)
+}
+
+// newLanesAPI is a variable so tests can serve GitHub from fixtures.
+var newLanesAPI = func(ctx context.Context, repo string) lanes.API { return newGHLanesAPI(ctx, repo) }
+
+func exitLanes(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if err := cmdLanes(ctx, args, stdout, stderr); err != nil {
+		fmt.Fprintf(stderr, "feedbackkit-runner lanes: %v\n", err)
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 1
+	}
+	return 0
+}
+
+const lanesUsage = "usage: feedbackkit-runner lanes --repo <owner/repo> --base <sha|ref> --head <sha|ref> [--dispatch --ref <branch>] [--json]"
+
+// cmdLanes prints every workflow a merge of --head into the repo's default branch starts, read from the workflows'
+// own push filters through the GitHub API, and with --dispatch runs them all on --ref.
+func cmdLanes(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("lanes", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, lanesUsage)
+		fmt.Fprintln(stderr, `
+Lists every workflow whose on.push filter matches the default branch and the base...head diff (a squash merge's
+files): what a merge to the default branch starts. Lanes without workflow_dispatch can't run before the merge and are
+flagged. --dispatch runs them all on --ref (a pushed branch at head) and prints the run ids, or starts none when any
+lane can't be dispatched or --ref isn't at --head; workflows named for side effects (release, deploy, publish, notify,
+upload, sync, cleanup) are never dispatched.`)
+		fs.PrintDefaults()
+	}
+	repo := fs.String("repo", "", "owner/repo")
+	base := fs.String("base", "", "base commit, branch or tag (accepts ^ and ~N), usually the default branch")
+	head := fs.String("head", "", "head commit, branch or tag (accepts ^ and ~N)")
+	dispatch := fs.Bool("dispatch", false, "run every lane on --ref with workflow_dispatch")
+	ref := fs.String("ref", "", "branch to dispatch on (with --dispatch)")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || !strings.Contains(*repo, "/") || *base == "" || *head == "" || *dispatch != (*ref != "") {
+		return errors.New(lanesUsage)
+	}
+	api := newLanesAPI(ctx, *repo)
+	result, err := lanes.Read(api, *repo, *base, *head)
+	if err != nil {
+		return err
+	}
+	var runs []lanes.Run
+	var dispatchErr error
+	if *dispatch {
+		runs, dispatchErr = lanes.Dispatch(api, *repo, *ref, result.Head, result.Lanes, time.Now, func() { time.Sleep(3 * time.Second) })
+	}
+	if *asJSON {
+		out := struct {
+			lanes.Result
+			Undispatchable []string    `json:"undispatchable"`
+			Ref            string      `json:"ref,omitempty"`
+			Runs           []lanes.Run `json:"runs,omitempty"`
+			Error          string      `json:"error,omitempty"`
+		}{Result: result, Undispatchable: lanes.Refused(result.Lanes), Ref: *ref, Runs: runs}
+		if out.Undispatchable == nil {
+			out.Undispatchable = []string{}
+		}
+		if dispatchErr != nil {
+			out.Error = dispatchErr.Error()
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
+			return err
+		}
+		return dispatchErr
+	}
+	for _, l := range result.Lanes {
+		switch {
+		case l.BaseOnly:
+			fmt.Fprintf(stdout, "%s\tonly in base: this diff removes it\n", l.File)
+		case !l.Dispatch:
+			fmt.Fprintf(stdout, "%s\tNO workflow_dispatch: can't run before the merge\n", l.File)
+		default:
+			fmt.Fprintln(stdout, l.File)
+		}
+	}
+	short := func(s string) string { return s[:12] }
+	fmt.Fprintf(stderr, "%d lane(s) a merge to %s starts: %s...%s (merge base %s), %d changed file(s)\n",
+		len(result.Lanes), result.DefaultBranch, short(result.Base), short(result.Head), short(result.MergeBase), result.Files)
+	for _, r := range runs {
+		if r.Error != "" {
+			fmt.Fprintf(stdout, "FAILED %s on %s: %s\n", r.File, *ref, r.Error)
+			continue
+		}
+		fmt.Fprintf(stdout, "dispatched %s on %s: run %d %s\n", r.File, *ref, r.ID, r.URL)
+	}
+	return dispatchErr
+}

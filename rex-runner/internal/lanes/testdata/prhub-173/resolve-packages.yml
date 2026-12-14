@@ -1,0 +1,6 @@
+# on: block of jai/prhub .github/workflows/resolve-packages.yml at 3baa436
+on:
+  push:
+    branches: ['renovate/**']
+    paths: ["Package.resolved", "app/Package.resolved"]
+

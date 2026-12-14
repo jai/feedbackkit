@@ -5,6 +5,7 @@ on:
     paths: [.github/workflows/**, .github/actionlint.yaml, scripts/kit-release.sh, scripts/test_kit_release.py, cliff.toml]
   pull_request:
     paths: [.github/workflows/**, .github/actionlint.yaml, scripts/kit-release.sh, scripts/test_kit_release.py, cliff.toml]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

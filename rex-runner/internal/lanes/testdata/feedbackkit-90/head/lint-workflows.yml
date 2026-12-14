@@ -1,0 +1,7 @@
+# on: block of jai/feedbackkit .github/workflows/lint-workflows.yml at 9bb1b4e
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/**, .github/actionlint.yaml, scripts/kit-release.sh, scripts/test_kit_release.py, cliff.toml]
+  pull_request:
+    paths: [.github/workflows/**, .github/actionlint.yaml, scripts/kit-release.sh, scripts/test_kit_release.py, cliff.toml]

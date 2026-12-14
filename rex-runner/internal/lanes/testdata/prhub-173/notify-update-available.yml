@@ -1,0 +1,4 @@
+# on: block of jai/prhub .github/workflows/notify-update-available.yml at 3baa436
+on:
+  workflow_dispatch:
+

@@ -1,0 +1,4 @@
+# on: block of jai/feedbackkit .github/workflows/release.yml at 3b0ef28
+on:
+  push:
+    tags: [rc-kit-v*]

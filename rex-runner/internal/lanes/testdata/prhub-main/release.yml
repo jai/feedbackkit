@@ -1,0 +1,5 @@
+# on: block of jai/prhub .github/workflows/release.yml at 557f844
+on:
+  push:
+    tags: ["rc-ios-v*", "rc-worker-v*", "rc-prkit-v*"]
+

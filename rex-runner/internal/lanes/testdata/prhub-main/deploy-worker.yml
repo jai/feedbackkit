@@ -1,0 +1,5 @@
+# on: block of jai/prhub .github/workflows/deploy-worker.yml at 557f844
+on:
+  push:
+    tags: ["worker-v*"]
+

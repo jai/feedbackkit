@@ -1,0 +1,8 @@
+# on: block of jai/prhub .github/workflows/test-ui-ios.yml at 3baa436
+on:
+  # A push to main that changes this component runs its UI tests on every device, as a release candidate does.
+  push:
+    branches: [main]
+    paths: ["app/**", "Makefile", ".github/workflows/test-ui-ios.yml"]
+  workflow_call:
+

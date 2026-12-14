@@ -1,0 +1,7 @@
+# on: block of jai/prhub .github/workflows/lint-workflows.yml at 3baa436
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/**", ".github/actionlint.yaml", "cliff.toml", "release/candidate-version.test.mjs"]
+  workflow_dispatch:
+

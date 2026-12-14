@@ -1,0 +1,8 @@
+# on: block of jai/prhub .github/workflows/lint-ios.yml at 557f844
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", "PRKit/**", "Package.swift", "Package.resolved", "DESIGN.md", ".swiftlint.yml", ".apple-lint.json", "apple-lint-baseline.json", "scripts/apple-lint.mjs", ".gitleaks.toml", "Makefile", ".github/workflows/lint-ios.yml"]
+  workflow_call:
+  workflow_dispatch:
+

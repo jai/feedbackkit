@@ -249,7 +249,18 @@ feedbackkit-runner drain --target auto
 feedbackkit-runner reap --dry-run
 feedbackkit-runner serve --claim-apps ""
 feedbackkit-runner version   # git commit, build time and dirty flag, also in `status`; "unknown" unless built with make
+feedbackkit-runner lanes --repo owner/repo --base origin-main-sha --head branch-head-sha [--dispatch --ref branch] [--json]
 ```
+
+`lanes` is the GO step's lane list for any repo: every workflow a merge to the default branch starts. It reads the
+workflows at base and head through the GitHub API (no clone) and applies each one's `on.push` filter (branches,
+tags, `paths` / `paths-ignore` with GitHub's `*`, `**` and `!` rules) to the base...head diff, renames counted as a
+delete and an add. A lane without `workflow_dispatch` can't run before the merge and is flagged; a filter it can't
+read fails the command instead of dropping a lane. `--dispatch` runs every lane on a pushed branch and prints the
+run ids. It starts none when any lane can't be dispatched or the branch isn't at `--head`. Workflows named for side
+effects (release, deploy, publish, notify, upload, sync, cleanup) are never dispatched; `release/pr-lanes.mjs` in
+jai/prhub, which this matches otherwise, dispatches only `test-*` and `lint-*`. Every push lane in this repo has
+`workflow_dispatch`, and a unit test keeps it that way.
 
 Use `spawn --kind feature|fix|read-only` for task-specific defaults. Feedback triage supplies feature or fix when the
 caller leaves the kind out. Features default to Codex GPT-6.3 Astra, high reasoning, and the standard service tier.

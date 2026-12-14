@@ -1,0 +1,11 @@
+# on: block of jai/prhub .github/workflows/generate-release-candidate.yml at 557f844
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Component to validate; the clock keeps the default all.
+        type: choice
+        required: true
+        default: all
+        options: [all, ios, worker, prkit]
+

@@ -1,0 +1,11 @@
+# on: block of jai/feedbackkit .github/workflows/deploy-kit.yml at 9bb1b4e
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The vX.Y.Z tag to deploy."
+        required: true
+        type: string
+

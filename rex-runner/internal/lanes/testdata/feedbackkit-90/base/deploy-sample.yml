@@ -1,0 +1,10 @@
+# on: block of jai/feedbackkit .github/workflows/deploy-sample.yml at 3b0ef28
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: deploy or teardown
+        required: true
+        type: choice
+        options: [deploy, teardown]
+

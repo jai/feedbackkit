@@ -1,0 +1,7 @@
+# on: block of jai/feedbackkit .github/workflows/lint-kit.yml at 3b0ef28
+on:
+  push:
+    branches: [main]
+    paths: ["Sources/**", "Tests/**", "Demo/**", "scripts/**", "worker/**", "sample-worker/**", "runner/**", "deploy/**", "Package.*", "Makefile", "mise.toml", "requirements-test.txt", "pytest.ini", "ruff.toml", ".swift*", ".apple-lint.json", "apple-lint-baseline.json", ".ox*", "cliff.toml", ".github/**"]
+  workflow_call:
+  workflow_dispatch:

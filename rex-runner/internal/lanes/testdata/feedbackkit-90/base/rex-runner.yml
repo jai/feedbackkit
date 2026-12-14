@@ -1,0 +1,7 @@
+# on: block of jai/feedbackkit .github/workflows/rex-runner.yml at 3b0ef28
+on:
+  push:
+    branches: [main]
+    paths: ["rex-runner/**", ".github/workflows/rex-runner.yml"]
+  pull_request:
+    paths: ["rex-runner/**", ".github/workflows/rex-runner.yml"]
