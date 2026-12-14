@@ -188,7 +188,7 @@ final class FeedbackFilterAndCoordinatorUITests: XCTestCase {
         field.tap()
         field.typeText("What is queued for the next release?")
         app.buttons["sessionReplySend"].tap()
-        XCTAssertTrue(text("build 58 is on TestFlight").waitForExistence(timeout: 60))
+        XCTAssertTrue(text("build 58 is on TestFlight").waitForExistence(timeout: 20))
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         XCTAssertTrue(pinned.waitForExistence(timeout: 5))

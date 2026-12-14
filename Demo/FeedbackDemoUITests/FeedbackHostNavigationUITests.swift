@@ -18,7 +18,7 @@ final class FeedbackHostNavigationUITests: XCTestCase {
         app.launch()
     }
 
-    func testANewConversationStaysUnderAnotherTabRemadeViewsAndAnotherConnection() {
+    func testANewConversationStaysUnderAnotherTabRemadeViewsAndAnotherConnection() async {
         let field = startNewFeedback()
         tab("Home").tap()
         for change in ["demo-remake", "demo-reconnect"] {
@@ -28,11 +28,13 @@ final class FeedbackHostNavigationUITests: XCTestCase {
         }
         tab("Feedback").tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5), "the conversation is still open")
-        let end = Date.now.addingTimeInterval(3)
-        while Date.now < end {
-            XCTAssertEqual(field.value as? String, Self.words, "with its unsent words")
-            RunLoop.current.run(until: .now + 0.25)
-        }
+        let draftLost = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == NO OR value != %@", Self.words),
+            object: field
+        )
+        draftLost.isInverted = true
+        let result = await XCTWaiter.fulfillment(of: [draftLost], timeout: 3)
+        XCTAssertEqual(result, .completed, "the conversation keeps its unsent words")
     }
 
     func testBackAndASecondTapOnTheTabGoToTheList() throws {

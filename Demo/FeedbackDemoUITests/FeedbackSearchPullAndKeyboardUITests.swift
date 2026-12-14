@@ -50,7 +50,7 @@ final class FeedbackSearchPullAndKeyboardUITests: XCTestCase {
         )
     }
 
-    func testSearchKeyboardDismissesOnScrollAndTapOutsideAndOpensRowOnFirstTap() throws {
+    func testSearchKeyboardDismissesOnScrollAndTapOutsideAndOpensRowOnFirstTap() async {
         let app = launchDemo(arguments: ["-DemoScrollStability"] + softwareKeyboardArgs)
 
         let searchField = app.searchFields.firstMatch
@@ -58,11 +58,11 @@ final class FeedbackSearchPullAndKeyboardUITests: XCTestCase {
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), "built-in search field should exist")
         XCTAssertTrue(list.waitForExistence(timeout: 5), "feedback list should exist")
 
-        verifyScrollDismissesSearchKeyboard(in: app, searchField: searchField, list: list)
-        verifyTapOutsideAndFirstTapRowOpen(in: app, searchField: searchField, list: list)
+        await verifyScrollDismissesSearchKeyboard(in: app, searchField: searchField, list: list)
+        await verifyTapOutsideAndFirstTapRowOpen(in: app, searchField: searchField, list: list)
     }
 
-    func testWindowTapRecognizerCleansUpOnDisappearAndIsolatesHostControls() throws {
+    func testWindowTapRecognizerCleansUpOnDisappearAndIsolatesHostControls() async {
         let app = launchDemo(arguments: ["-DemoSearchHostShell", "-DemoSearchExternal"] + softwareKeyboardArgs)
 
         let hostField = app.textFields["demo-host-search-field"].firstMatch
@@ -70,7 +70,8 @@ final class FeedbackSearchPullAndKeyboardUITests: XCTestCase {
 
         hostField.tap()
         hostField.typeText("dark mode")
-        XCTAssertTrue(waitForKeyboard(in: app, visible: true, timeout: 6))
+        let keyboardVisible = await waitForKeyboard(in: app, visible: true, timeout: 6)
+        XCTAssertTrue(keyboardVisible)
 
         let darkRow = row(in: app, title: "Settings should follow dark mode")
         let syncRow = row(in: app, title: "Increase sync button tap target")
@@ -85,7 +86,7 @@ final class FeedbackSearchPullAndKeyboardUITests: XCTestCase {
 
         // Dismiss the external host keyboard so the bottom tab bar is uncovered before switching tabs.
         hostField.typeText("\n")
-        _ = waitForKeyboard(in: app, visible: false, timeout: 4)
+        _ = await waitForKeyboard(in: app, visible: false, timeout: 4)
 
         // Leave Feedback tab (detaching the window recognizer on disappear) and verify Home screen works cleanly.
         app.tabBars.buttons["Home"].firstMatch.tap()
@@ -183,14 +184,13 @@ private extension FeedbackSearchPullAndKeyboardUITests {
         in app: XCUIApplication,
         searchField: XCUIElement,
         list: XCUIElement
-    ) {
+    ) async {
         searchField.tap()
         searchField.typeText("a")
-        XCTAssertTrue(
-            waitForKeyboard(in: app, visible: true, timeout: 6),
-            "tapping Search feedback must raise the software keyboard"
-        )
-        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let keyboardVisible = await waitForKeyboard(in: app, visible: true, timeout: 6)
+        XCTAssertTrue(keyboardVisible, "tapping Search feedback must raise the software keyboard")
+        let viewportSettled = await list.waitForStableFrame(timeout: 5)
+        XCTAssertTrue(viewportSettled, "the list viewport settles before calculating the drag")
         screenshot("search-keyboard-up")
 
         let topLimit = scrollableTopLimit(in: app, list: list)
@@ -207,10 +207,8 @@ private extension FeedbackSearchPullAndKeyboardUITests {
             .withOffset(CGVector(dx: list.frame.midX, dy: topLimit))
         dragFrom.press(forDuration: 0.05, thenDragTo: dragTo)
 
-        XCTAssertTrue(
-            waitForKeyboard(in: app, visible: false, timeout: 6),
-            "scrolling the Feedback list after searching must dismiss the keyboard"
-        )
+        let keyboardDismissed = await waitForKeyboard(in: app, visible: false, timeout: 6)
+        XCTAssertTrue(keyboardDismissed, "scrolling the Feedback list after searching must dismiss the keyboard")
         XCTAssertEqual(searchField.value as? String, "a", "scrolling to dismiss keyboard must preserve search query")
         screenshot("search-keyboard-dismissed")
     }
@@ -219,10 +217,11 @@ private extension FeedbackSearchPullAndKeyboardUITests {
         in app: XCUIApplication,
         searchField: XCUIElement,
         list: XCUIElement
-    ) {
+    ) async {
         searchField.tap()
-        XCTAssertTrue(waitForKeyboard(in: app, visible: true, timeout: 6))
-        clearAndType(in: app, searchField: searchField, text: "compact")
+        let keyboardVisible = await waitForKeyboard(in: app, visible: true, timeout: 6)
+        XCTAssertTrue(keyboardVisible)
+        await clearAndType(in: app, searchField: searchField, text: "compact")
 
         let targetRow = row(in: app, title: "Add compact density option for tablets")
         XCTAssertTrue(targetRow.waitForExistence(timeout: 5), "matching search result row should appear")
@@ -236,15 +235,14 @@ private extension FeedbackSearchPullAndKeyboardUITests {
             .withOffset(CGVector(dx: tapPoint.x, dy: tapPoint.y))
             .tap()
 
-        XCTAssertTrue(
-            waitForKeyboard(in: app, visible: false, timeout: 6),
-            "tapping non-interactive list space must dismiss the search keyboard"
-        )
+        let keyboardDismissed = await waitForKeyboard(in: app, visible: false, timeout: 6)
+        XCTAssertTrue(keyboardDismissed, "tapping non-interactive list space must dismiss the search keyboard")
         XCTAssertTrue(targetRow.exists, "tap-outside dismissal must preserve search results")
 
         // Re-focus search so keyboard is UP, then tap matching result row ONCE -> opens conversation on FIRST tap.
         searchField.tap()
-        XCTAssertTrue(waitForKeyboard(in: app, visible: true, timeout: 6))
+        let keyboardReopened = await waitForKeyboard(in: app, visible: true, timeout: 6)
+        XCTAssertTrue(keyboardReopened)
         XCTAssertTrue(targetRow.waitForExistence(timeout: 5) && targetRow.isHittable)
         targetRow.tap()
 
@@ -282,15 +280,8 @@ private extension FeedbackSearchPullAndKeyboardUITests {
         return CGPoint(x: list.frame.midX, y: emptyY)
     }
 
-    private func waitForKeyboard(in app: XCUIApplication, visible: Bool, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if isSoftwareKeyboardVisible(in: app) == visible {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-        }
-        return isSoftwareKeyboardVisible(in: app) == visible
+    private func waitForKeyboard(in app: XCUIApplication, visible: Bool, timeout: TimeInterval) async -> Bool {
+        await waitForUICondition(timeout: timeout) { self.isSoftwareKeyboardVisible(in: app) == visible }
     }
 
     private func isSoftwareKeyboardVisible(in app: XCUIApplication) -> Bool {
@@ -302,12 +293,12 @@ private extension FeedbackSearchPullAndKeyboardUITests {
         return frame.height > 120 && frame.minY < windowFrame.maxY - 20
     }
 
-    private func clearAndType(in app: XCUIApplication, searchField: XCUIElement, text: String) {
+    private func clearAndType(in app: XCUIApplication, searchField: XCUIElement, text: String) async {
         let clear = searchField.buttons["Clear text"].firstMatch
         if clear.exists, clear.isHittable {
             clear.tap()
             searchField.tap()
-            _ = waitForKeyboard(in: app, visible: true, timeout: 4)
+            _ = await waitForKeyboard(in: app, visible: true, timeout: 4)
         } else if let current = searchField.value as? String, !current.isEmpty {
             searchField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }

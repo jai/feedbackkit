@@ -69,7 +69,7 @@ struct DemoRootView: View {
         }
         .preferredColorScheme(captureScheme)
         .demoPullToRefreshProbeIfRequested()
-        .transformEnvironment(\.dynamicTypeSize) { size in
+        .transformEnvironment(\.dynamicTypeSize) { @Sendable size in
             if ProcessInfo.processInfo.environment["FEEDBACKKIT_DEMO_APPEARANCE"] == "large" { size = .accessibility3 }
         }
         .task(id: demo.live) { await demo.resolveDirect() }
@@ -283,7 +283,6 @@ private struct DemoDelayedHostShell: View {
 private struct DemoBar: View {
     @Bindable var demo: DemoState
     let openWorkerSetting: () -> Void
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -294,6 +293,7 @@ private struct DemoBar: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .accessibilityValue(String(demo.model.count(for: .needsYou)))
                     .accessibilityIdentifier("demo-trigger-live-update")
                     Spacer()
                 } else if demo.liveURL == nil {

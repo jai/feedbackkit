@@ -342,6 +342,7 @@ struct LogSection: View {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(lines.suffix(50).enumerated()), id: \.offset) { index, line in
                             Text(line)
+                                // apple-lint: allow no-fixed-text-size: This macOS-only log has no user Dynamic Type setting.
                                 .font(.system(size: 10, design: .monospaced))
                                 .textSelection(.enabled)
                                 .lineLimit(2)
