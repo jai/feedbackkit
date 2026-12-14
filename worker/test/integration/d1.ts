@@ -81,7 +81,12 @@ export function memoryD1(before?: string): D1Database & { sqlite: DatabaseSync }
 }
 
 /** An object in `memoryBucket`: text as it came, bytes (a video's) as bytes, with their type. */
-type MemoryObject = { body: string | Uint8Array; etag: string; contentType?: string };
+type MemoryObject = {
+  body: string | Uint8Array;
+  etag: string;
+  contentType?: string;
+  customMetadata?: Record<string, string>;
+};
 
 /** R2 as the Worker uses it: versions, a put over a moved version refused, prefix listing, text and byte bodies. */
 export function memoryBucket(): R2Bucket & { objects: Map<string, MemoryObject> } {
@@ -102,6 +107,7 @@ export function memoryBucket(): R2Bucket & { objects: Map<string, MemoryObject> 
       body,
       size: range?.length !== undefined ? Math.min(range.length, Math.max(0, total - (range.offset ?? 0))) : total,
       httpMetadata: { contentType: found.contentType },
+      customMetadata: found.customMetadata,
     };
   };
   return {
@@ -109,11 +115,7 @@ export function memoryBucket(): R2Bucket & { objects: Map<string, MemoryObject> 
     async get(key: string, options?: { range?: { offset?: number; length?: number } }) {
       return objects.has(key) ? object(key, options?.range) : null;
     },
-    async put(
-      key: string,
-      value: unknown,
-      options?: { onlyIf?: { etagMatches?: string } | Headers; httpMetadata?: { contentType?: string } },
-    ) {
+    async put(key: string, value: unknown, options?: R2PutOptions) {
       const onlyIf = options?.onlyIf;
       if (
         onlyIf instanceof Headers
@@ -130,7 +132,11 @@ export function memoryBucket(): R2Bucket & { objects: Map<string, MemoryObject> 
             : value instanceof Uint8Array
               ? value.slice()
               : "bytes";
-      objects.set(key, { body, etag: `v${++version}`, contentType: options?.httpMetadata?.contentType });
+      const contentType =
+        options?.httpMetadata instanceof Headers
+          ? (options.httpMetadata.get("Content-Type") ?? undefined)
+          : options?.httpMetadata?.contentType;
+      objects.set(key, { body, etag: `v${++version}`, contentType, customMetadata: options?.customMetadata });
       return object(key);
     },
     async list({ prefix, cursor }: { prefix: string; cursor?: string }) {

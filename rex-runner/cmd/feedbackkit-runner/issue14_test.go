@@ -228,6 +228,56 @@ func TestIssue14AckOnlyAfterAllRunsAndRetry(t *testing.T) {
 	}
 }
 
+func TestIssue72EarlyPurgeChecksForUnpushedWorkBeforeAcknowledging(t *testing.T) {
+	root := t.TempDir()
+	run := issue14Run(t, root, "", 48*time.Hour)
+	req := worker.CleanupRequest{App: run.App, Chat: run.ChatID, Deleted: time.Now().Add(-time.Minute).UnixMilli()}
+	var acks atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case body["pending"] == true:
+			_ = json.NewEncoder(w).Encode(map[string]any{"requests": []worker.CleanupRequest{req}})
+		case body["ack"] != nil:
+			if body["ack"] != float64(req.Deleted) || body["chat"] != req.Chat || body["app"] != req.App {
+				t.Error("wrong acknowledgement", body)
+			}
+			acks.Add(1)
+			_, _ = w.Write([]byte(`{"state":"acknowledged"}`))
+		default:
+			_ = json.NewEncoder(w).Encode(worker.CleanupState{State: "purged", Deleted: req.Deleted})
+		}
+	}))
+	defer srv.Close()
+
+	opts := issue14Options(root)
+	clean := false
+	opts.CheckGit = func(_ context.Context, dir string) (bool, string) {
+		if dir != run.Dir {
+			t.Fatalf("unexpected checkout inspection: %s", dir)
+		}
+		return clean, "unpushed work"
+	}
+	wc := worker.NewClient(srv.URL, "token")
+	decisions, err := sweepPending(context.Background(), wc, opts, new(string), reaper.RemoteInventory{}, t.Logf)
+	if err != nil || acks.Load() != 0 || len(decisions) != 1 || decisions[0].Reason != "unpushed work" {
+		t.Fatalf("unpushed checkout was not protected: decisions=%v acks=%d error=%v", decisions, acks.Load(), err)
+	}
+	checkout := filepath.Join(run.Dir, "repo")
+	if _, err := os.Stat(checkout); err != nil {
+		t.Fatal(err)
+	}
+	clean = true
+	decisions, err = sweepPending(context.Background(), wc, opts, new(string), reaper.RemoteInventory{}, t.Logf)
+	if err != nil || acks.Load() != 1 || len(decisions) != 1 || !decisions[0].Complete {
+		t.Fatalf("clean checkout was not reclaimed: decisions=%v acks=%d error=%v", decisions, acks.Load(), err)
+	}
+	if _, err := os.Stat(checkout); !os.IsNotExist(err) {
+		t.Fatalf("clean checkout still exists: %v", err)
+	}
+}
+
 func TestIssue14RefusePendingSibling(t *testing.T) {
 	root := t.TempDir()
 	m := issue14Run(t, root, "", 40*24*time.Hour)

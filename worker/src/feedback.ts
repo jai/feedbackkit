@@ -704,6 +704,29 @@ export async function addFeedback(
   return (await addMessage(store, chat, input, now, clientRef))?.chat ?? null;
 }
 
+/**
+ * Bind the chat id and creation time read before uploading. A missing or purging chat yields NULL for the
+ * NOT NULL parent column, rolling back the batch. Pending soft deletions continue to accept in-flight writes.
+ */
+export const writableChatId = "(SELECT id FROM chats WHERE id = ? AND created_at = ? AND purge_started_at IS NULL)";
+
+/** Reclaim this attempt's new byte keys if the message did not commit. */
+export async function recordMessage(
+  store: FeedbackStore,
+  writes: D1PreparedStatement[],
+  message: string,
+  keys: string[],
+): Promise<void> {
+  try {
+    await store.db.batch(writes);
+  } catch (error) {
+    if (keys.length && !(await store.db.prepare("SELECT 1 FROM messages WHERE id = ?").bind(message).first())) {
+      await store.bucket.delete(keys);
+    }
+    throw error;
+  }
+}
+
 /** As `addFeedback`, answering the message's id too; `clientRef` is the app's own id for it (the live protocol's). */
 export async function addMessage(
   store: FeedbackStore,
@@ -713,25 +736,28 @@ export async function addMessage(
   clientRef: string | null = null,
 ): Promise<{ chat: string; message: string } | null> {
   let target = chat;
+  let createdAt = now;
   let existingAgent: AgentSide | null = null;
   if (target) {
     const found = await chatRow(store, target);
     if (!found) {
       return null;
     }
+    createdAt = found.created_at;
     existingAgent = found.agent ? (JSON.parse(found.agent) as AgentSide) : null;
   }
   if (target === null && input.coordinator === true) {
     const existing = await store.db
       .prepare(
-        "SELECT id, agent FROM active_chats WHERE app = ? AND login = ? AND kind = 'agent' AND is_coordinator = 1" +
+        "SELECT id, agent, created_at FROM active_chats WHERE app = ? AND login = ? AND kind = 'agent' AND is_coordinator = 1" +
           " ORDER BY created_at DESC LIMIT 1",
       )
       .bind(store.app, store.login)
-      .first<{ id: string; agent: string | null }>();
+      .first<{ id: string; agent: string | null; created_at: number }>();
     const coordinatorAgent = existing?.agent ? (JSON.parse(existing.agent) as AgentSide) : null;
     if (existing && !coordinatorAgent?.ended) {
       target = existing.id;
+      createdAt = existing.created_at;
       existingAgent = coordinatorAgent;
     }
   }
@@ -801,11 +827,12 @@ export async function addMessage(
     store.db
       .prepare(
         "INSERT INTO messages (id, chat, at, text, build, images, first, status, seq, client_ref, preferred_agent, preferred_model)" +
-          " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', (SELECT seq FROM chats WHERE id = ?), ?, ?, ?)",
+          ` VALUES (?, ${writableChatId}, ?, ?, ?, ?, ?, 'pending', (SELECT seq FROM chats WHERE id = ?), ?, ?, ?)`,
       )
       .bind(
         message,
         id,
+        createdAt,
         now,
         input.text,
         input.build,
@@ -834,7 +861,7 @@ export async function addMessage(
         .bind(message, video.id, store.app, store.login),
     ),
   );
-  await store.db.batch(writes);
+  await recordMessage(store, writes, message, keys);
   return { chat: id, message };
 }
 

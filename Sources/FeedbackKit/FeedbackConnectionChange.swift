@@ -28,5 +28,8 @@ extension FeedbackRequestsModel {
         bootstrapped = []
         // Recently deleted stays (the same login); a read of it through the old connection answers too late to count.
         deletionRevision += 1
+        for index in deletedThreads.indices {
+            deletedThreads[index].canPurge = false
+        }
     }
 }

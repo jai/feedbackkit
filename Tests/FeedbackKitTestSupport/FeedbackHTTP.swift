@@ -12,6 +12,8 @@ public final class FeedbackHTTP: @unchecked Sendable {
     private var deleted: [(id: String, title: String)] = []
     private var deleteStatus = 200
     private var restoreStatus = 200
+    private let canPurge: Bool?
+    private var purged: Set<String> = []
     public var requests: [String] { lock.withLock { seen } }
 
     public func answer(_ request: URLRequest) -> (Data, URLResponse) {
@@ -23,9 +25,11 @@ public final class FeedbackHTTP: @unchecked Sendable {
                 return (withoutDeleted(list ?? Self.oneRow), listStatus)
             }
             if route == "GET /feedback?deleted=true" {
+                let permission = canPurge.map { #","canPurge":\#($0)"# } ?? ""
+                let stamp = canPurge == true ? "2026-12-12T09:00:00.123Z" : "2026-12-12T09:00:00Z"
                 let rows = deleted.map {
                     #"{"id": "\#($0.id)", "title": "\#($0.title)", "sender": "sender", "#
-                        + #""createdAt": "2026-11-05T09:00:00Z", "deletedAt": "2026-12-12T09:00:00Z"}"#
+                        + #""createdAt": "2026-11-05T09:00:00Z", "deletedAt": "\#(stamp)"\#(permission)}"#
                 }
                 return (#"{"threads": [\#(rows.joined(separator: ", "))]}"#, 200)
             }
@@ -49,6 +53,9 @@ public final class FeedbackHTTP: @unchecked Sendable {
                 deleted.removeAll { $0.id == id }
                 return (#"{"ok": true}"#, 200)
             }
+            if request.httpMethod == "POST", path.hasPrefix("/feedback/"), path.hasSuffix("/purge") {
+                return purgeAnswer(request, path: path)
+            }
             let chat = chats.count > 1 ? chats.removeFirst() : chats.first
             return (chat ?? #"{"id": "sesn_1", "isWorking": true, "builderOnline": true, "messages": ["#
                 + #"{"id": "e1", "role": "you", "text": "Bigger clock", "anchor": null}]}"#, 200)
@@ -59,9 +66,10 @@ public final class FeedbackHTTP: @unchecked Sendable {
 
     /// `list`: what `GET /feedback` answers, instead of one plain row. `chats`: what the chat routes answer, in turn;
     /// the last one from then on.
-    public init(list: String? = nil, chats: [String] = []) {
+    public init(list: String? = nil, chats: [String] = [], canPurge: Bool? = nil) {
         self.list = list
         self.chats = chats
+        self.canPurge = canPurge
     }
 
     /// What `GET /feedback` answers from now on, and with which status.
@@ -81,6 +89,20 @@ public final class FeedbackHTTP: @unchecked Sendable {
         }
     }
 
+    private func purgeAnswer(_ request: URLRequest, path: String) -> (String, Int) {
+        let id = String(path.dropFirst("/feedback/".count).dropLast("/purge".count))
+        guard canPurge == true else { return (Self.refusal(403), 403) }
+        guard let data = request.httpBody, Self.object(String(decoding: data, as: UTF8.self))["deletedAt"]
+            as? Int64 == 1_797_066_000_123,
+            deleted.contains(where: { $0.id == id })
+        else {
+            return (Self.refusal(404), 404)
+        }
+        deleted.removeAll { $0.id == id }
+        purged.insert(id)
+        return (#"{"ok": true}"#, 200)
+    }
+
     private static let oneRow = #"{"threads": [{"id": "sesn_1", "title": "Bigger clock", "#
         + #""createdAt": "2026-11-05T09:00:00Z"}], "builderOnline": true}"#
 
@@ -98,14 +120,15 @@ public final class FeedbackHTTP: @unchecked Sendable {
 
     /// The listed chat's title; nil for a chat the Worker has no row for.
     private func title(of id: String) -> String? {
+        guard !purged.contains(id) else { return nil }
         let threads = Self.object(list ?? Self.oneRow)["threads"] as? [[String: Any]] ?? []
         return threads.first { $0["id"] as? String == id }?["title"] as? String
     }
 
     private func withoutDeleted(_ list: String) -> String {
-        guard !deleted.isEmpty else { return list }
+        guard !deleted.isEmpty || !purged.isEmpty else { return list }
         var object = Self.object(list)
-        let gone = Set(deleted.map(\.id))
+        let gone = Set(deleted.map(\.id)).union(purged)
         let threads = object["threads"] as? [[String: Any]] ?? []
         object["threads"] = threads.filter { !gone.contains($0["id"] as? String ?? "") }
         let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data(list.utf8)

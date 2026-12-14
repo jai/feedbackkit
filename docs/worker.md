@@ -100,12 +100,13 @@ and each write goes through it:
 ## Storage
 
 Migration 0013 adds `deleted_at` (epoch milliseconds), `deleted_by` (login), `purge_started_at` and the `active_chats` view.
-The hourly cron removes up to 50 chats older than the 30-day undo window and logs the count in `chats_purged`.
-The cron marks expired chats before deleting R2 objects, blocking late restores. It removes rows last so retries retain the keys. Issue screenshots uploaded before key
-tracking have no stored chat association and cannot be identified by this sweep.
+The hourly cron purges up to 50 chats whose 30-day undo window has expired or whose purge was interrupted.
+An app owner can also purge a specific deletion from Recently deleted. Both paths mark the chat before deleting R2
+objects, blocking late restores. They remove rows last so retries retain the keys. Issue screenshots uploaded before
+key tracking have no stored chat association and cannot be identified by either path.
 
-Migration 0014 adds an empty `runner_cleanup` table. The same transaction that removes an expired agent chat
-records its app, chat ID and deletion time. Test-app deletes and issue chats create no request.
+Migration 0014 adds an empty `runner_cleanup` table. The same transaction that purges an agent chat records its app,
+chat ID and deletion time. Test-app deletes and issue chats create no request.
 The runner bearer can read up to 50 outstanding requests in chat ID order and pass the last ID as `after`.
 The runner sends the deletion time as `ack` only after verifying all matching runs. Repeating that acknowledgement
 is safe. A different deletion time or a recreated chat returns 409. An unknown chat never authorizes removal.

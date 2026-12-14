@@ -6,7 +6,7 @@ import type {
   FeedbackStore,
   FeedbackThread,
 } from "./feedback.ts";
-import { chatIdOfRef, issueThreadList, newId, titleOf } from "./feedback.ts";
+import { chatIdOfRef, issueThreadList, newId, recordMessage, titleOf, writableChatId } from "./feedback.ts";
 
 /**
  * Feedback as GitHub issues (docs/worker.md): for a sender an app does not let build, new feedback opens a public
@@ -26,6 +26,7 @@ export function issuesNotice(repo: string): string {
 const OURS = "<!-- prhub-feedback -->";
 /** An issue's comments, read 100 to a page: at most this many pages. */
 const MAX_COMMENT_PAGES = 10;
+export const ISSUE_IMAGE_METADATA = { feedbackIssueImage: "linked" };
 const IMAGE_NAME = /^[0-9a-f]{32}\.(jpg|png)$/;
 
 interface StoredIssueChat {
@@ -173,12 +174,15 @@ async function messagesOf(store: FeedbackStore, id: string): Promise<StoredMessa
 function insertMessage(
   store: FeedbackStore,
   chat: string,
+  createdAt: number,
   message: StoredMessage,
   clientRef: string | null,
 ): D1PreparedStatement {
   return store.db
-    .prepare("INSERT INTO messages (id, chat, at, text, images, status, client_ref) VALUES (?, ?, ?, ?, ?, NULL, ?)")
-    .bind(message.id, chat, message.at, message.text, message.images, clientRef);
+    .prepare(
+      `INSERT INTO messages (id, chat, at, text, images, status, client_ref) VALUES (?, ${writableChatId}, ?, ?, ?, NULL, ?)`,
+    )
+    .bind(message.id, chat, createdAt, message.at, message.text, message.images, clientRef);
 }
 
 /**
@@ -208,7 +212,12 @@ export async function addIssueFeedback(
   if (stored) {
     const body = [OURS, `**@${context.login}:** ${input.text}`, ...images].join("\n\n");
     await context.issues.comment(stored.issue.number, body);
-    await store.db.batch([insertMessage(store, stored.id, message, clientRef), ...attachments]);
+    await recordMessage(
+      store,
+      [insertMessage(store, stored.id, stored.createdAt, message, clientRef), ...attachments],
+      message.id,
+      uploaded.map(({ name }) => "images/" + name),
+    );
     return stored.id;
   }
   const id = clientRef ? await chatIdOfRef(context.store, clientRef) : newId("fb");
@@ -221,7 +230,7 @@ export async function addIssueFeedback(
           " VALUES (?, ?, ?, 'issue', ?, ?, ?, ?, ?)",
       )
       .bind(id, store.app, store.login, title, now, store.name ?? null, issue.number, issue.url),
-    insertMessage(store, id, message, clientRef),
+    insertMessage(store, id, now, message, clientRef),
     ...attachments,
   ]);
   return id;

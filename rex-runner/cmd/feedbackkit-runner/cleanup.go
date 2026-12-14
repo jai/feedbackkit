@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
@@ -198,7 +197,9 @@ func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, a
 		if !opts.DryRun {
 			*after = req.Chat
 		}
-		if !feedbackChatIDRe.MatchString(req.Chat) || req.App == "" || req.Deleted <= 0 || req.Deleted >= time.Now().Add(-30*24*time.Hour).UnixMilli() {
+		// The Worker queues this only after a purge commits. cleanupGuard rechecks
+		// that exact deletion, regardless of how long the chat was in undo.
+		if !feedbackChatIDRe.MatchString(req.Chat) || req.App == "" || req.Deleted <= 0 {
 			continue
 		}
 		if remoteInventoryOverlaps(inventory, req.App, req.Chat, true) {
@@ -230,7 +231,7 @@ func sweepPending(ctx context.Context, wc *worker.Client, opts reaper.Options, a
 		}
 		if opts.DryRun {
 			for i := range decisions {
-				decisions[i].Reason = "purged after 30 days, " + decisions[i].Reason
+				decisions[i].Reason = "chat purged, " + decisions[i].Reason
 			}
 			preview = append(preview, decisions...)
 			continue

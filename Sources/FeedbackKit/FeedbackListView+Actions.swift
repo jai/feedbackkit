@@ -58,9 +58,15 @@ extension FeedbackListView {
                 ForEach(deleted) { thread in
                     foldedRow(thread.title, detail: Self.daysLeft(thread.daysLeft(now: .now)),
                               id: "feedback-deleted-thread") {
-                        Button("Restore") { restore(thread) }
-                            .disabled(pendingActionIDs.contains(thread.id))
-                            .accessibilityIdentifier("feedback-restore")
+                        HStack(spacing: ChatSpace.sm) {
+                            Button("Restore") { actOnDeleted(thread) { await model.restore(thread.id) } }
+                                .accessibilityIdentifier("feedback-restore")
+                            if thread.canPurge {
+                                Button("Purge now", role: .destructive) { pendingPurgeThread = thread }
+                                    .accessibilityIdentifier("feedback-purge")
+                            }
+                        }
+                        .disabled(pendingActionIDs.contains(thread.id))
                     }
                 }
             }
@@ -71,11 +77,30 @@ extension FeedbackListView {
         days == 1 ? "1 day left" : "\(days) days left"
     }
 
-    private func restore(_ thread: FeedbackDeletedThread) {
+    func confirmingPurge(_ content: some View) -> some View {
+        content
+            .alert(
+                pendingPurgeThread.map { "Purge \($0.title)?" } ?? "",
+                isPresented: Binding(
+                    get: { pendingPurgeThread != nil },
+                    set: { if !$0 { pendingPurgeThread = nil } }
+                ),
+                presenting: pendingPurgeThread
+            ) { thread in
+                Button("Cancel", role: .cancel) {}
+                Button("Purge now", role: .destructive) { actOnDeleted(thread) { await model.purge(thread) } }
+            } message: { _ in
+                Text("This permanently deletes the chat. It can’t be undone.")
+            }
+    }
+
+    private func actOnDeleted(
+        _ thread: FeedbackDeletedThread, action: @escaping @MainActor () async -> Result<Void, ChatActionError>
+    ) {
         guard !pendingActionIDs.contains(thread.id) else { return }
         pendingActionIDs.insert(thread.id)
         Task {
-            let result = await model.restore(thread.id)
+            let result = await action()
             pendingActionIDs.remove(thread.id)
             if case let .failure(error) = result {
                 actionFailure = ActionFailure(title: thread.title, message: error.message)

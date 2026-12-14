@@ -16,13 +16,15 @@ App routes, on the app's backend with the app's own auth:
 | `POST /feedback/{id}` | as above | the chat, with the message added |
 | `PATCH /feedback/{id}` | `{title}`: 1–140 characters | the chat, renamed; the sender's name always wins over an agent's ([worker.md](worker.md#titles)). `400` a bad title, `403` an issue chat, `404` none |
 | `DELETE /feedback/{id}` | | `{ok}` hides the chat for 30 days before permanent removal. A [test app](#the-test-app) erases it immediately. |
-| `GET /feedback?deleted=true` | | `{threads: [{id, title, sender, createdAt, deletedAt}]}` lists chats available to restore, most recently deleted first |
+| `GET /feedback?deleted=true` | | `{threads: [{id, title, sender, createdAt, deletedAt, canPurge}]}` lists chats available to restore, most recently deleted first |
 | `POST /feedback/{id}/restore` | | `{ok}` returns the chat to its sender. Expired or missing undo targets return `410`, including after purge. |
+| `POST /feedback/{id}/purge` | `{deletedAt}` in epoch milliseconds, from the deleted row | `{ok}` permanently purges the confirmed deletion. `400` for a missing or invalid timestamp, `403` for a non-owner, `404` if the deletion is unavailable in this app. |
 
 The sender can delete and restore their own chats. Owners can do both for any chat in their app.
 The deleted list follows the same scope. Other users get `403` on delete and restore. Repeating a delete keeps
 the original deadline. Ordinary reads of a deleted chat return `404`. Deleting an issue chat leaves the public
-GitHub issue and comments in place.
+GitHub issue and comments in place. The deleted list advertises `canPurge` to app owners. Purge uses the same
+cleanup as expiry, including the worktree cleanup request and the runner’s checks for unpushed work.
 
 - A chat: `{id, messages: [{id, role: "you" \| "agent", text, anchor: null, images, status?}], isWorking, activity, problem,
   costCents: null, model: null, effort: null, builderOnline, thread, shipped, ended}`. `shipped`, also on each list row, is
@@ -94,6 +96,7 @@ and bodies are the ones above, under `/v2`:
 | `DELETE /v2/feedback/{id}` | | as `DELETE /feedback/{id}` |
 | `GET /v2/feedback?deleted=true` | | as `GET /feedback?deleted=true` |
 | `POST /v2/feedback/{id}/restore` | | as `POST /feedback/{id}/restore` |
+| `POST /v2/feedback/{id}/purge` | `{deletedAt}` in epoch milliseconds | as `POST /feedback/{id}/purge` |
 | `POST /v2/devices` | `{token, environment: "production" \| "sandbox"}`: the device's APNs token, in hex | `{ok}`; `400` |
 | `DELETE /v2/devices/{token}` | | `{ok}` |
 | `GET /v2/feedback/{id}/images/{message}/{n}` | | the message's `n`th screenshot or video (from 0), its bytes with their `Content-Type`; `404` |
