@@ -1,0 +1,9 @@
+# on: block of jai/feedbackkit .github/workflows/test-ui-kit.yml at 9bb1b4e
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      upload_screenshots:
+        description: Upload synthetic Demo UI test screenshots as a short-lived artifact
+        type: boolean
+        default: false

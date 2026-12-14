@@ -1,0 +1,7 @@
+# on: block of jai/prhub .github/workflows/test-integration-prkit.yml at 3baa436
+on:
+  push:
+    branches: [main]
+    paths: ["PRKit/**", "Package.swift", "Package.resolved", "Makefile", ".github/workflows/test-integration-prkit.yml"]
+  workflow_call:
+

@@ -1,0 +1,8 @@
+# on: block of jai/prhub .github/workflows/test-unit-worker.yml at 557f844
+on:
+  push:
+    branches: [main]
+    paths: ["worker/**", "agent/**", "deploy/hosted/**", "PRKit/Tests/PRContractFixtures/Fixtures/**", "Makefile", ".github/workflows/test-unit-worker.yml"]
+  workflow_call:
+  workflow_dispatch:
+

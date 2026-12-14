@@ -1,0 +1,5 @@
+# on: block of jai/feedbackkit .github/workflows/lint-workflows.yml at 3b0ef28
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/**]

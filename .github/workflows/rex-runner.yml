@@ -5,6 +5,7 @@ on:
     paths: ["rex-runner/**", ".github/workflows/rex-runner.yml"]
   pull_request:
     paths: ["rex-runner/**", ".github/workflows/rex-runner.yml"]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

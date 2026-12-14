@@ -1,0 +1,6 @@
+# on: block of jai/prhub .github/workflows/automerge-renovate.yml at 3baa436
+on:
+  workflow_run:
+    workflows: ["lint-ios", "test-unit-ios", "test-unit-prkit"]
+    types: [completed]
+

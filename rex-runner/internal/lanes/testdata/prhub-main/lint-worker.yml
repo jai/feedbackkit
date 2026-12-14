@@ -1,0 +1,8 @@
+# on: block of jai/prhub .github/workflows/lint-worker.yml at 557f844
+on:
+  push:
+    branches: [main]
+    paths: ["worker/**", "agent/**", "deploy/hosted/**", "scripts/ask-trace.sh", ".gitleaks.toml", "Makefile", ".github/workflows/lint-worker.yml"]
+  workflow_call:
+  workflow_dispatch:
+

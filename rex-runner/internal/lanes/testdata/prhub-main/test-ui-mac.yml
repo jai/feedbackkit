@@ -1,0 +1,9 @@
+# on: block of jai/prhub .github/workflows/test-ui-mac.yml at 557f844
+on:
+  # A push to main that changes this component runs its UI tests, as a release candidate does.
+  push:
+    branches: [main]
+    paths: ["app/**", "Makefile", ".github/workflows/test-ui-mac.yml"]
+  workflow_call:
+  workflow_dispatch:
+

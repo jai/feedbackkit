@@ -1,0 +1,3 @@
+# on: block of jai/feedbackkit .github/workflows/generate-release-candidate.yml at 9bb1b4e
+on:
+  workflow_dispatch:

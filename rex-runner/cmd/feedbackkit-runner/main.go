@@ -45,6 +45,9 @@ func main() {
 	if os.Args[1] == "cleanup-list" {
 		os.Exit(exitCleanupList(ctx, os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if os.Args[1] == "lanes" {
+		os.Exit(exitLanes(ctx, os.Args[2:], os.Stdout, os.Stderr))
+	}
 	cfg := config.ApplyRuntimeOverrides(config.Default())
 	_ = cfg.LoadCredentials()
 
@@ -131,6 +134,7 @@ Commands:
   issue          Issues for bug chats: show | triage | open [--no-chat --from] | skip | link | unlink | audit | close-released (config.json issues.enabled)
   sync-releases  Promote on_main shipped commits to their GitHub Release tags across /board and /changelog
   drain          Deliver queued inbox events to coordinator/orchestrator Rex blocks and ack cursors
+  lanes          List every workflow a merge to the default branch starts (--dispatch runs them on a branch)
   cleanup-list   List paused cleanup evidence across explicitly supplied roots (read-only)
   reap           Deterministically close/prune clean, pushed runs idle past TTL
   serve          Run the long-lived wake-up loop (boot + OSC 7501 drain + reap + optional opt-in Worker poll)
