@@ -28,8 +28,8 @@ import (
 // Variables so tests can stand in for GitHub, the judge and the clock.
 var (
 	issueGitHub issues.GitHub = issues.GH{Do: issues.GHDo}
-	issueJudge                = func(s config.IssueSettings) issues.Judge {
-		return issues.CodexJudge{Bin: s.Command, Model: s.Model}
+	issueJudge                = func(cfg config.Config, s config.IssueSettings) issues.Judge {
+		return judgeFor(cfg, s)
 	}
 	issueNow = func() time.Time { return time.Now().UTC() }
 )
@@ -43,6 +43,25 @@ const (
 	issueWatchDays = 90
 )
 
+// judgeFor is the configured judges in order (config.json `issues.judge_order`, default codex then claude). Codex runs
+// on the default local sign-in; Claude on `issues.config_dir`, else the builder account's config dir.
+func judgeFor(cfg config.Config, s config.IssueSettings) issues.FallbackJudge {
+	var f issues.FallbackJudge
+	for _, name := range s.JudgeOrder {
+		switch name {
+		case "codex":
+			f = append(f, issues.NamedJudge{Name: name, Judge: issues.CodexJudge{Bin: s.Command, Model: s.Model}})
+		case "claude":
+			dir := s.ConfigDir
+			if dir == "" {
+				dir = config.LoadRuntimeBuilderConfigDir(cfg.StateDir, cfg.BuilderConfigDir)
+			}
+			f = append(f, issues.NamedJudge{Name: name, Judge: issues.ClaudeJudge{Bin: s.ClaudeCommand, Model: s.ClaudeModel, ConfigDir: dir}})
+		}
+	}
+	return f
+}
+
 func issuesOn(cfg config.Config) bool {
 	return config.LoadIssueSettings(cfg.StateDir).Enabled
 }
@@ -53,7 +72,7 @@ func issueTracker(cfg config.Config) (issues.Tracker, error) {
 	if err != nil {
 		return issues.Tracker{}, err
 	}
-	return issues.Tracker{GH: issueGitHub, Judge: issueJudge(s), Gate: gate, Now: issueNow}, nil
+	return issues.Tracker{GH: issueGitHub, Judge: issueJudge(cfg, s), Gate: gate, Now: issueNow}, nil
 }
 
 // chatIDOf is the chat a builder or brief names: `fb_x_model` is fb_x.

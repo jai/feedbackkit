@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -156,5 +157,28 @@ func TestIssueJudgeDefaultsAndLegacyClaudeSettings(t *testing.T) {
 		if got := LoadIssueSettings(dir); got.Model != "gpt-6.2-sol" || got.Command != "" {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestIssueJudgeOrder(t *testing.T) {
+	dir := t.TempDir()
+	for raw, want := range map[string]string{
+		`{}`: "codex,claude",
+		`{"issues":{"judge_order":["Claude","codex","claude","gemini"]}}`: "claude,codex",
+		`{"issues":{"judge_order":["gemini"]}}`:                           "codex,claude",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got := LoadIssueSettings(dir)
+		if strings.Join(got.JudgeOrder, ",") != want || got.ClaudeModel != DefaultIssueClaudeModel {
+			t.Fatalf("%s: %+v", raw, got)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"issues":{"config_dir":" /judge ","claude_model":"claude-haiku-5-5"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadIssueSettings(dir); got.ConfigDir != "/judge" || got.ClaudeModel != "claude-haiku-5-5" {
+		t.Fatal(got)
 	}
 }

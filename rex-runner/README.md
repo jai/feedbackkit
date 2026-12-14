@@ -139,10 +139,16 @@ chat's repo, and the runner holds the work to it. Off by default; the setting ho
 roll back.
 
 - **Triage at claim.** A new chat's first message is sorted before the coordinator sees it. `[Release Clock]` alarms
-  and test pings need no model. Anything else goes to a temporary, read-only Codex session
-  on the default local account (`issues.model`, default `gpt-6.2-sol`). It reads the prompt from stdin with apps,
-  hooks and the shell disabled. Only the final message reaches the existing classification and matching parsers.
-  Requests get no issue. A failed or invalid answer leaves triage pending.
+  and test pings need no model. Anything else goes to the judges in `issues.judge_order` (default
+  `["codex", "claude"]`), each tried when the one before fails. Codex runs a temporary, read-only session on the
+  default local account (`issues.model`, default `gpt-6.2-sol`; `issues.command`), reading the prompt from stdin
+  with apps, hooks and the shell disabled. Claude runs `claude -p` with no tools, MCP servers, settings files, hooks,
+  slash commands or saved session (`issues.claude_model`, default `claude-sonnet-5-5`; `issues.claude_command`), on
+  the account in `issues.config_dir`, else the builder account's config dir; API keys in the runner's environment
+  are dropped. Only the final message reaches the existing classification and matching parsers. Requests get no
+  issue. A failed or invalid answer leaves triage pending, and its status names each judge's reason
+  (`usage limit until <time>`, `not signed in`, `not installed`, `timed out`, or the exit status), never the CLI's
+  output: Codex echoes the prompt, which is private feedback, to stderr.
 - **One issue per bug.** The model compares a bug with the repo's issues labeled `feedback` or `bug`, open and
   closed, from the last 180 days. At 0.8 or more the chat joins the matched issue: a closed one is reopened with the
   `regression` label. From 0.5 the new issue says `Possibly related: #N`. The chat is told which issue it has, and the

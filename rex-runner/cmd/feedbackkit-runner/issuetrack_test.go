@@ -32,7 +32,7 @@ func withIssueTracking(t *testing.T, cfg config.Config, gh *issuestest.GitHub, j
 	}
 	oldGH, oldJudge, oldNow := issueGitHub, issueJudge, issueNow
 	issueGitHub = gh
-	issueJudge = func(config.IssueSettings) issues.Judge { return j }
+	issueJudge = func(config.Config, config.IssueSettings) issues.Judge { return j }
 	issueNow = func() time.Time { return now }
 	t.Cleanup(func() { issueGitHub, issueJudge, issueNow = oldGH, oldJudge, oldNow })
 }

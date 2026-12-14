@@ -2,12 +2,18 @@ package issues
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+// diagLimit is how much of a judge's diagnostics is kept to classify a failure.
+const diagLimit = 64 << 10
+
+// judgeWaitDelay is how long a judge's output pipes may stay open after its CLI exits or is killed.
+const judgeWaitDelay = 2 * time.Second
 
 // CodexJudge uses the default local sign-in, independent of builder rotation.
 type CodexJudge struct {
@@ -38,13 +44,18 @@ func (c CodexJudge) Ask(ctx context.Context, prompt string) (string, error) {
 		}
 		cmd.Env = append(cmd.Env, v)
 	}
-	// Neither the progress stream nor diagnostics (which can echo private feedback) are answers.
+	// Neither the progress stream nor diagnostics (which echo the prompt, private feedback) are answers. Stderr is
+	// read only to name why a run failed, and only the reason code leaves this function.
+	diag := &tailBuffer{max: diagLimit}
+	cmd.Stderr = diag
+	// A child that outlives a killed CLI keeps the pipe open; stop waiting for it so the timeout holds.
+	cmd.WaitDelay = judgeWaitDelay
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("codex triage: %w", err)
+		return "", ClassifyFailure("codex", err, ctx.Err(), diag.String(), prompt)
 	}
 	raw, err := os.ReadFile(answer)
-	if err != nil {
-		return "", fmt.Errorf("codex final message: %w", err)
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		return "", &JudgeError{Judge: "codex", Reason: FailOther, Detail: "no final message"}
 	}
 	return strings.TrimSpace(string(raw)), nil
 }
