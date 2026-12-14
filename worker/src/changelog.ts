@@ -669,7 +669,9 @@ export async function runnerPutChangelogMedia(request: Request, env: FeatureKitE
     return Response.json({ error: "Changelog media exceeds maximum allowed size." }, { status: 413 });
   }
 
-  const chat = await env.DB.prepare("SELECT id FROM active_chats WHERE id = ?").bind(chatId).first<{ id: string }>();
+  const chat = await env.DB.prepare("SELECT created_at FROM active_chats WHERE id = ?")
+    .bind(chatId)
+    .first<{ created_at: number }>();
   if (!chat) {
     return Response.json({ error: "No such chat." }, { status: 404 });
   }
@@ -701,13 +703,33 @@ export async function runnerPutChangelogMedia(request: Request, env: FeatureKitE
   const mediaId = newId("cm");
   const r2Key = `changelog/${chatId}/${mediaId}.${typeSpec.ext}`;
   await env.FEEDBACK.put(r2Key, bytes, { httpMetadata: { contentType: rawType } });
-  await env.DB.prepare(
+  const result = await env.DB.prepare(
     "INSERT INTO changelog_media" +
       " (id, chat_id, side, kind, r2_key, media_type, size, width, height, duration_ms, caption, idx, created_at)" +
-      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      " SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
+      " FROM chats WHERE id = ? AND created_at = ? AND purge_started_at IS NULL",
   )
-    .bind(mediaId, chatId, side, kind, r2Key, rawType, bytes.byteLength, width, height, durationMs, caption, idx, now)
+    .bind(
+      mediaId,
+      side,
+      kind,
+      r2Key,
+      rawType,
+      bytes.byteLength,
+      width,
+      height,
+      durationMs,
+      caption,
+      idx,
+      now,
+      chatId,
+      chat.created_at,
+    )
     .run();
+  if (!result.meta.changes) {
+    await env.FEEDBACK.delete(r2Key);
+    return Response.json({ error: "No such chat." }, { status: 404 });
+  }
 
   return Response.json({
     ok: true,

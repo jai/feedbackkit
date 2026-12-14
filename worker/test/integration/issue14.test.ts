@@ -5,7 +5,7 @@ import { memoryBucket, memoryD1 } from "./d1.ts";
 import worker, { serveFeatureKit } from "../../src/featurekit.ts";
 import { issueToken } from "../../src/token.ts";
 import { purgeDeletedChats } from "../../src/deletion.ts";
-import { addIssueFeedback } from "../../src/feedback-issues.ts";
+import { addIssueFeedback, ISSUE_IMAGE_METADATA } from "../../src/feedback-issues.ts";
 import { senderStore } from "../../src/feedback.ts";
 import { migrate } from "../../src/migrate.ts";
 import { liveAdapter } from "../../src/live.ts";
@@ -426,4 +426,199 @@ test("issue14 only a shipped evaluation for the same run and active chat permits
   assert.deepEqual(await lookup(id), { state: "active" });
   await app("sender", "/" + id, "DELETE");
   assert.deepEqual(await lookup(run), { state: "hold" });
+});
+
+test("issue72 only an app owner can purge the confirmed deletion", async () => {
+  const { DB, FEEDBACK, app, call, create, list } = setup();
+  const { id } = await create();
+  const neighbor = await create();
+  const path = "/" + id;
+  const purge = path + "/purge";
+  assert.equal((await app("owner", purge, "POST", { deletedAt: Date.now() })).status, 404);
+  assert.equal((await app("sender", path, "DELETE")).status, 200);
+
+  const deleted = async (who: string) => (await (await app(who, "?deleted=true")).json()).threads[0];
+  const ownerRow = await deleted("owner");
+  assert.equal(ownerRow.id, id);
+  assert.equal(ownerRow.canPurge, true);
+  assert.equal((await deleted("sender")).canPurge, false);
+  const body = { deletedAt: Date.parse(ownerRow.deletedAt) };
+  const token = await issueToken(key, "demo", "Sender", null, Date.now());
+  const direct = "/v2/feedback" + purge;
+  assert.equal((await call(direct, "wrong-token", "POST", body)).status, 401);
+  assert.equal((await call(direct, token, "POST", body)).status, 403);
+  assert.equal((await app("other", purge, "POST", body)).status, 403);
+  assert.equal((await app("owner", purge, "POST", body, "second")).status, 404);
+  assert.equal((await app("owner", purge, "POST", {})).status, 400);
+  assert.equal((await app("owner", purge)).status, 404);
+  assert.equal((await app("owner", purge, "DELETE")).status, 404);
+  assert.equal((await app("owner", purge, "POST", { deletedAt: body.deletedAt - 1 })).status, 404);
+  assert.deepEqual(await list("sender"), [id]);
+  assert.equal(FEEDBACK.objects.size, 2);
+
+  const prefix = "apps/demo/users/sender/feedback/chats/" + id + "/";
+  await FEEDBACK.put(prefix + "m/old.json", "legacy message");
+  await FEEDBACK.put(prefix + "agent.json", "legacy agent");
+  const ownerToken = await issueToken(key, "demo", "Owner", null, Date.now());
+  assert.deepEqual(await (await call(direct, ownerToken, "POST", body)).json(), { ok: true });
+  assert.deepEqual(await list("owner"), []);
+  assert.equal((await app("sender", path + "/restore", "POST")).status, 410);
+  assert.equal((await app("owner", purge, "POST", body)).status, 404);
+  assert.equal(DB.sqlite.prepare("SELECT * FROM chats WHERE id=?").get(id), undefined);
+  assert.equal(DB.sqlite.prepare("SELECT * FROM messages WHERE chat=?").all(id).length, 0);
+  assert.equal(DB.sqlite.prepare("SELECT * FROM images").all().length, 1);
+  assert.equal(FEEDBACK.objects.size, 1);
+  assert.ok([...FEEDBACK.objects.keys()][0].includes(neighbor.id));
+  const cleanup = await call("/runner/cleanup", "runner", "POST", { pending: true });
+  assert.deepEqual(await cleanup.json(), { requests: [{ app: "demo", chat: id, deleted: body.deletedAt }] });
+});
+
+test("issue72 an interrupted early purge locks out restore and the next sweep finishes it", async (t) => {
+  const { DB, FEEDBACK, app, call, create } = setup();
+  const { id } = await create();
+  const path = "/" + id;
+  assert.equal((await app("sender", path, "DELETE")).status, 200);
+  const deletedAt = Number(DB.sqlite.prepare("SELECT deleted_at FROM chats WHERE id=?").get(id)?.deleted_at);
+  const errors = t.mock.method(console, "error", () => {});
+  const offline = t.mock.method(FEEDBACK, "delete", async () => {
+    assert.equal((await app("sender", path + "/restore", "POST")).status, 410);
+    throw new Error("storage offline");
+  });
+
+  assert.equal((await app("owner", path + "/purge", "POST", { deletedAt })).status, 502);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.equal(FEEDBACK.objects.size, 1);
+  const pending = async () => (await call("/runner/cleanup", "runner", "POST", { pending: true })).json();
+  assert.deepEqual(await pending(), { requests: [] });
+  offline.mock.restore();
+  assert.equal(await purgeDeletedChats(DB, FEEDBACK, deletedAt + day), 1);
+  assert.equal(FEEDBACK.objects.size, 0);
+  assert.deepEqual(await pending(), { requests: [{ app: "demo", chat: id, deleted: deletedAt }] });
+});
+
+test("issue72 in-flight agent and changelog uploads discard their bytes when purge wins", async (t) => {
+  for (const kind of ["agent", "changelog"]) {
+    await t.test(kind, async (t) => {
+      const { DB, FEEDBACK, env, app, create } = setup();
+      const { id } = await create();
+      const path = "/" + id;
+      const stored = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const put = FEEDBACK.put.bind(FEEDBACK);
+      t.mock.method(FEEDBACK, "put", async (...args: Parameters<R2Bucket["put"]>) => {
+        const result = await put(...args);
+        stored.resolve();
+        await resume.promise;
+        return result;
+      });
+      t.mock.method(console, "error", () => {});
+      const send =
+        kind === "agent"
+          ? app("sender", path, "POST", { text: "A late attachment", images: [picture] })
+          : serveFeatureKit(
+              new Request("https://kit.example/runner/changelog/media", {
+                method: "PUT",
+                headers: { Authorization: "Bearer runner", "X-Chat-Id": id, "Content-Type": "image/png" },
+                body: "picture",
+              }),
+              env,
+            );
+
+      try {
+        await stored.promise;
+        assert.equal((await app("sender", path, "DELETE")).status, 200);
+        const deletedAt = Number(DB.sqlite.prepare("SELECT deleted_at FROM chats WHERE id=?").get(id)?.deleted_at);
+        assert.equal((await app("owner", path + "/purge", "POST", { deletedAt })).status, 200);
+      } finally {
+        resume.resolve();
+      }
+      assert.equal((await send).status, kind === "agent" ? 502 : 404);
+      assert.equal(FEEDBACK.objects.size, 0);
+    });
+  }
+});
+
+test("issue72 an in-flight public issue screenshot stays inaccessible and is removed if purge wins", async () => {
+  const { DB, FEEDBACK, app, call } = setup();
+  const stored = Promise.withResolvers<string>();
+  const resume = Promise.withResolvers<void>();
+  let imageName = "";
+  const context = {
+    store: senderStore(DB, FEEDBACK, "demo", "guest"),
+    login: "guest",
+    repo: "example/demo",
+    now: Date.now,
+    origin: "https://kit.example",
+    imagePath: "/images/",
+    images: {
+      async put(name: string) {
+        imageName = name;
+        await FEEDBACK.put("images/" + name, "bytes", { customMetadata: ISSUE_IMAGE_METADATA });
+      },
+    },
+    issues: {
+      async open() {
+        return { number: 1, url: "https://example.org/1" };
+      },
+      async comment() {
+        stored.resolve(imageName);
+        await resume.promise;
+      },
+      async comments() {
+        return [];
+      },
+    },
+  };
+  const id = await addIssueFeedback(context, null, { text: "Issue", images: [], build: null });
+  const path = "/" + id;
+  const send = assert.rejects(
+    addIssueFeedback(context, id, { text: "A late attachment", images: [picture], build: null }),
+    /NOT NULL/,
+  );
+  try {
+    const name = await stored.promise;
+    assert.equal((await call("/images/" + name, "")).status, 404);
+    assert.equal((await app("guest", path, "DELETE")).status, 200);
+    const deletedAt = Number(DB.sqlite.prepare("SELECT deleted_at FROM chats WHERE id=?").get(id)?.deleted_at);
+    assert.equal((await app("owner", path + "/purge", "POST", { deletedAt })).status, 200);
+    const hidden = await call("/images/" + name, "");
+    assert.equal(hidden.status, 404);
+    assert.equal(hidden.headers.get("Cache-Control"), "no-store");
+  } finally {
+    resume.resolve();
+  }
+  await send;
+  assert.equal(FEEDBACK.objects.size, 0);
+});
+
+test("issue72 concurrent purges remove a video shared only by the two purging chats", async (t) => {
+  const { DB, FEEDBACK, create, app } = setup();
+  const chats = [await create(), await create()];
+  await FEEDBACK.put("shared", "video");
+  for (const chat of chats) {
+    DB.sqlite
+      .prepare("INSERT INTO images (message,idx,r2_key,media_type) VALUES (?,1,'shared','video/mp4')")
+      .run(chat.messages[0].id);
+    assert.equal((await app("sender", "/" + chat.id, "DELETE")).status, 200);
+  }
+  const bothReady = Promise.withResolvers<void>();
+  let deletions = 0;
+  const remove = FEEDBACK.delete.bind(FEEDBACK);
+  t.mock.method(FEEDBACK, "delete", async (keys: string | string[]) => {
+    if (++deletions === 2) bothReady.resolve();
+    await bothReady.promise;
+    await remove(keys);
+  });
+
+  const results = await Promise.all(
+    chats.map(({ id }) => {
+      const deletedAt = Number(DB.sqlite.prepare("SELECT deleted_at FROM chats WHERE id=?").get(id)?.deleted_at);
+      return app("owner", "/" + id + "/purge", "POST", { deletedAt });
+    }),
+  );
+  assert.deepEqual(
+    results.map((result) => result.status),
+    [200, 200],
+  );
+  assert.equal(FEEDBACK.objects.size, 0);
 });

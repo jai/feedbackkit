@@ -65,6 +65,39 @@ struct FeedbackDeleteTests {
         #expect(another.deletedThreads.first?.daysLeft(now: Self.date("2026-12-13T09:00:00Z")) == 29)
     }
 
+    @Test func ownerPurgesTheWorkerDeletionAndItStaysGone() async throws {
+        let worker = FeedbackHTTP(canPurge: true)
+        let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await model.refresh()
+        _ = await model.delete("sesn_1")
+        #expect(model.deletedThreads.first?.canPurge == false, "permission comes from the Worker's deleted row")
+        await model.readDeleted()
+        let deleted = try #require(model.deletedThreads.first)
+        #expect(deleted.canPurge)
+
+        try await model.purge(deleted).get()
+
+        #expect(worker.requests.contains("POST /feedback/sesn_1/purge"))
+        #expect(model.deletedThreads.isEmpty)
+        await model.pull()
+        #expect(model.deletedThreads.isEmpty)
+        #expect(model.visibleThreads.isEmpty)
+    }
+
+    @Test(arguments: [false, nil] as [Bool?])
+    func aSenderCannotPurgeWhenTheWorkerDeniesOrOmitsPermission(_ permission: Bool?) async throws {
+        let worker = FeedbackHTTP(canPurge: permission)
+        let model = FeedbackRequestsModel(client: worker.client, defaults: nil)
+        await model.refresh()
+        _ = await model.delete("sesn_1")
+        await model.readDeleted()
+        let deleted = try #require(model.deletedThreads.first)
+        #expect(!deleted.canPurge)
+        #expect((try? await model.purge(deleted).get()) == nil)
+        #expect(!worker.requests.contains("POST /feedback/sesn_1/purge"))
+        #expect(model.deletedThreads == [deleted])
+    }
+
     @Test func someoneNeitherSenderNorOwnerIsRefusedAndTheChatStays() async {
         let worker = FeedbackHTTP()
         worker.refuses(delete: 403)

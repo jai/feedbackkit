@@ -17,7 +17,7 @@ import {
   runnerUpsertChangelogEntry,
 } from "./changelog.ts";
 import { runnerCleanup } from "./runner-cleanup.ts";
-import { changeDeletion, deletedThreads, deleteTestChat, purgeDeletedChats } from "./deletion.ts";
+import { changeDeletion, deletedThreads, deleteTestChat, purgeDeletedChat, purgeDeletedChats } from "./deletion.ts";
 import { getEvalsResponse, postEvalResponse } from "./eval-store.ts";
 import { metricsHtmlResponse, metricsJsonResponse } from "./metrics.ts";
 import { modelsHtmlResponse } from "./models-dashboard.ts";
@@ -60,6 +60,7 @@ import {
   issuesNotice,
   issueThreads,
   isImageName,
+  ISSUE_IMAGE_METADATA,
 } from "./feedback-issues.ts";
 import { createLiveRoom, handleAcp, type LiveRooms, notifyChat } from "@jai/agentchat-live";
 import { liveAdapter, type LiveWho } from "./live.ts";
@@ -201,9 +202,9 @@ export async function takeIssue(store: FeedbackStore, now: number): Promise<bool
 
 const IMAGES = "images/";
 const IMAGE_PATH = /^\/images\/([^/]+)$/;
-const FEEDBACK_PATH = /^\/feedback(?:\/([^/]+)(\/restore)?)?$/;
+const FEEDBACK_PATH = /^\/feedback(?:\/([^/]+)(?:\/(restore|purge))?)?$/;
 /** The app's own routes on FeedbackKit's Worker, with a FeedbackKit token (docs/api.md#direct). */
-const DIRECT_FEEDBACK_PATH = /^\/v2\/feedback(?:\/([^/]+)(\/restore)?)?$/;
+const DIRECT_FEEDBACK_PATH = /^\/v2\/feedback(?:\/([^/]+)(?:\/(restore|purge))?)?$/;
 /** A screenshot of the sender's own, for the live protocol's `resource_link` (agentchatkit docs/live-protocol.md). */
 const IMAGE_OF_CHAT_PATH = /^\/v2\/feedback\/([^/]+)\/images\/([^/]+)\/(\d{1,2})$/;
 /** A video's room (`POST`), and its bytes (`PUT .../{id}`), before the message that names it (docs/api.md#videos). */
@@ -238,7 +239,7 @@ async function feedbackRoute(
   config: AppConfig,
   login: string,
   name: string | null,
-  restore: boolean,
+  action: string | undefined,
 ): Promise<Response> {
   if (id !== undefined && !isFeedbackId(id)) {
     return notFound();
@@ -249,6 +250,21 @@ async function feedbackRoute(
   }
   const store = senderStore(env.DB, env.FEEDBACK, app, login, name);
   const now = Date.now();
+  if (action === "purge") {
+    if (!id || request.method !== "POST" || config.echo) {
+      return notFound();
+    }
+    if (role !== "owner") {
+      return Response.json({ error: "Only an app owner can purge a chat." }, { status: 403 });
+    }
+    const body = (await bodyOf(request)) as { deletedAt?: unknown } | null;
+    const deletedAt = body?.deletedAt;
+    if (typeof deletedAt !== "number" || !Number.isSafeInteger(deletedAt)) {
+      return Response.json({ error: "A deletion timestamp is required." }, { status: 400 });
+    }
+    return (await purgeDeletedChat(store, env.FEEDBACK, id, deletedAt, now)) ? Response.json({ ok: true }) : notFound();
+  }
+  const restore = action === "restore";
   if (restore || request.method === "DELETE") {
     if (!id || (restore && (request.method !== "POST" || config.echo))) {
       return notFound();
@@ -319,7 +335,10 @@ async function feedbackRoute(
     images: {
       async put(name, image) {
         const bytes = Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0));
-        await env.FEEDBACK.put(`${IMAGES}${name}`, bytes, { httpMetadata: { contentType: image.media_type } });
+        await env.FEEDBACK.put(`${IMAGES}${name}`, bytes, {
+          httpMetadata: { contentType: image.media_type },
+          customMetadata: ISSUE_IMAGE_METADATA,
+        });
       },
     },
     issues: gitHubIssues(config.repo, env.ISSUES_TOKEN),
@@ -574,22 +593,27 @@ async function imageRoute(name: string, env: FeatureKitEnv): Promise<Response> {
     return notFound();
   }
   const key = IMAGES + name;
-  // Older public issue links predate storage of their image keys in D1.
-  const hidden = await env.DB.prepare(
-    "SELECT 1 FROM images i JOIN messages m ON m.id = i.message JOIN chats c ON c.id = m.chat" +
-      " WHERE i.r2_key = ? AND c.deleted_at IS NOT NULL",
+  const object = await env.FEEDBACK.get(key);
+  if (!object) {
+    return notFound();
+  }
+  const { results: links } = await env.DB.prepare(
+    "SELECT c.deleted_at FROM images i JOIN messages m ON m.id = i.message JOIN chats c ON c.id = m.chat" +
+      " WHERE i.r2_key = ?",
   )
     .bind(key)
-    .first();
-  const object = hidden ? null : await env.FEEDBACK.get(key);
-  return object
-    ? new Response(object.body, {
-        headers: {
-          "Content-Type": object.httpMetadata?.contentType ?? "image/jpeg",
-          "Cache-Control": "no-store",
-        },
-      })
-    : new Response("not found\n", { status: 404 });
+    .all<{ deleted_at: number | null }>();
+  // New images may already be in R2 while their message is still in flight. Untagged legacy links can predate D1.
+  const managed = object.customMetadata?.feedbackIssueImage === ISSUE_IMAGE_METADATA.feedbackIssueImage;
+  if (links.some((link) => link.deleted_at !== null) || (managed && !links.length)) {
+    return Response.json({ error: "Not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
+  return new Response(object.body, {
+    headers: {
+      "Content-Type": object.httpMetadata?.contentType ?? "image/jpeg",
+      "Cache-Control": "no-store",
+    },
+  });
 }
 
 /** Work that may finish after the answer: `waitUntil` in a Worker, awaited where there is none (tests). */
@@ -759,7 +783,7 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
         config,
         login,
         senderName(request.headers.get("X-FeedbackKit-Name")),
-        !!feedback[2],
+        feedback[2],
       ),
     );
   }
@@ -805,7 +829,7 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
       return guarded(() => devicesRoute(devices[1], request, env, sender.app, sender.login));
     }
     return guarded(() =>
-      feedbackRoute(direct![1], request, env, sender.app, sender.config, sender.login, sender.name, !!direct![2]),
+      feedbackRoute(direct![1], request, env, sender.app, sender.config, sender.login, sender.name, direct![2]),
     );
   }
   return new Response("not found\n", { status: 404 });

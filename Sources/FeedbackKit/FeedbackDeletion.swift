@@ -11,16 +11,18 @@ struct FeedbackDeletedThread: Decodable, Equatable, Identifiable, Sendable {
     /// Its sender's login: an app owner sees other senders' chats here too.
     let sender: String?
     let deletedAt: Date
+    var canPurge: Bool
 
     init(id: String, title: String, sender: String? = nil, deletedAt: Date) {
         self.id = id
         self.title = title
         self.sender = sender
         self.deletedAt = deletedAt
+        canPurge = false
     }
 
     init(from decoder: any Decoder) throws {
-        enum Keys: String, CodingKey { case id, title, sender, deletedAt }
+        enum Keys: String, CodingKey { case id, title, sender, deletedAt, canPurge }
         let container = try decoder.container(keyedBy: Keys.self)
         id = try container.decode(String.self, forKey: .id)
         title = try container.decode(String.self, forKey: .title)
@@ -33,6 +35,7 @@ struct FeedbackDeletedThread: Decodable, Equatable, Identifiable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .deletedAt, in: container, debugDescription: stamp)
         }
         deletedAt = date
+        canPurge = try container.decodeIfPresent(Bool.self, forKey: .canPurge) ?? false
     }
 
     /// Whole days, rounded up, before Restore stops working; 0 once they have passed.
@@ -52,6 +55,15 @@ extension FeedbackClient {
     func restore(_ thread: String) async throws {
         struct Nothing: Encodable {}
         _ = try await connection.send("\(Self.root)/\(thread)/restore", Nothing(), as: FeedbackDone.self)
+    }
+
+    /// Permanently removes the deletion confirmed by an app owner.
+    func purge(_ thread: FeedbackDeletedThread) async throws {
+        struct Request: Encodable { let deletedAt: Int64 }
+        let milliseconds = Int64((thread.deletedAt.timeIntervalSince1970 * 1_000).rounded())
+        _ = try await connection.send(
+            "\(Self.root)/\(thread.id)/purge", Request(deletedAt: milliseconds), as: FeedbackDone.self
+        )
     }
 
     /// The chats this login may restore, most recently deleted first.
@@ -137,6 +149,31 @@ extension FeedbackRequestsModel {
                 await refresh(applyingOrder: false)
             }
         }
+        return .success(())
+    }
+
+    func purge(_ thread: FeedbackDeletedThread) async -> Result<Void, ChatActionError> {
+        guard thread.canPurge, deletedThreads.contains(thread) else {
+            return .failure(.unavailable)
+        }
+        let expectedConnection = connection
+        do {
+            try await client.purge(thread)
+        } catch let refusal as FeedbackRefusal where refusal.status == 403 {
+            await readDeleted()
+            return .failure(ChatActionError("Only an app owner can purge a chat."))
+        } catch let refusal as FeedbackRefusal where refusal.status == 404 {
+            await readDeleted()
+            return .failure(ChatActionError("This deletion is no longer available."))
+        } catch {
+            return .failure(deletionProblem(error))
+        }
+        guard connection == expectedConnection else {
+            return .success(())
+        }
+        deletionRevision += 1
+        deletedThreads.removeAll { $0.id == thread.id && $0.deletedAt == thread.deletedAt }
+        removedThreads[thread.id] = nil
         return .success(())
     }
 

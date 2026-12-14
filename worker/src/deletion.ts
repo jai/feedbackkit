@@ -3,6 +3,14 @@ import { allKeys } from "./migrate.ts";
 
 const UNDO_MS = 30 * 86_400_000;
 
+interface PurgeTarget {
+  id: string;
+  app: string;
+  login: string;
+  kind: string;
+  deleted_at: number;
+}
+
 interface DeletedChat {
   id: string;
   login: string;
@@ -26,6 +34,7 @@ export async function deletedThreads(store: FeedbackStore, owner: boolean, now: 
     sender: row.login,
     createdAt: new Date(row.created_at).toISOString(),
     deletedAt: new Date(row.deleted_at).toISOString(),
+    canPurge: owner,
   }));
 }
 
@@ -67,14 +76,15 @@ export async function changeDeletion(
   return 200;
 }
 
-/** A video may be attached to another chat too. Only the last reference owns its removal. */
+/** A shared video stays while another chat can still use it or be restored. */
 async function mediaKeys(db: D1Database, chat: string, deletedAt: number | null) {
   const { results } = await db
     .prepare(
-      "WITH target AS (SELECT id FROM chats WHERE id = ? AND deleted_at IS ?)" +
+      "WITH target AS (SELECT id, deleted_at FROM chats WHERE id = ? AND deleted_at IS ?)" +
         " SELECT i.r2_key FROM images i JOIN messages m ON m.id = i.message JOIN target ON target.id = m.chat" +
         " WHERE NOT EXISTS (SELECT 1 FROM images other JOIN messages msg ON msg.id = other.message" +
-        " WHERE other.r2_key = i.r2_key AND msg.chat != m.chat)" +
+        " JOIN chats c ON c.id = msg.chat WHERE other.r2_key = i.r2_key AND c.id != m.chat" +
+        " AND (target.deleted_at IS NULL OR c.purge_started_at IS NULL))" +
         " UNION ALL SELECT r2_key FROM changelog_media JOIN target ON target.id = chat_id",
     )
     .bind(chat, deletedAt)
@@ -119,31 +129,59 @@ export async function deleteTestChat(store: FeedbackStore, chat: string): Promis
   return (await removeRows(store.db, chat, null)) ? keys : null;
 }
 
-/** Bound each hourly sweep. Delete R2 first so a failed sweep retains all keys for retry. */
+/** Delete R2 first so a failed purge retains all keys for retry. */
+async function purgeChat(db: D1Database, bucket: R2Bucket, row: PurgeTarget): Promise<boolean> {
+  // The legacy importer can recreate a chat from its pre-D1 messages. Only remove this chat's
+  // message and agent JSON here. Attachment ownership is checked separately in D1.
+  const folder = row.kind === "issue" ? "issues" : "chats";
+  const prefix = `apps/${row.app}/users/${row.login}/feedback/${folder}/${row.id}/`;
+  const legacy = await allKeys(bucket, prefix + "m/");
+  const keys = await mediaKeys(db, row.id, row.deleted_at);
+  keys.push(...legacy, prefix + (row.kind === "issue" ? "chat.json" : "agent.json"));
+  for (let i = 0; i < keys.length; i += 1000) {
+    await bucket.delete(keys.slice(i, i + 1000));
+  }
+  return removeRows(db, row.id, row.deleted_at);
+}
+
+/** Reserve the deletion the owner confirmed. Restore can win only before this update. */
+export async function purgeDeletedChat(
+  store: FeedbackStore,
+  bucket: R2Bucket,
+  chat: string,
+  deletedAt: number,
+  now: number,
+): Promise<boolean> {
+  const row = await store.db
+    .prepare(
+      "UPDATE chats SET purge_started_at = COALESCE(purge_started_at, ?)" +
+        " WHERE id = ? AND app = ? AND deleted_at = ? RETURNING id, app, login, kind, deleted_at",
+    )
+    .bind(now, chat, store.app, deletedAt)
+    .first<PurgeTarget>();
+  if (!row) {
+    return false;
+  }
+  await purgeChat(store.db, bucket, row);
+  return true;
+}
+
+/** Bound each hourly sweep. Resume started purges even when their original undo period has time left. */
 export async function purgeDeletedChats(db: D1Database, bucket: R2Bucket, now: number): Promise<number> {
   const { results } = await db
     .prepare(
       "UPDATE chats SET purge_started_at = COALESCE(purge_started_at, ?)" +
-        " WHERE id IN (SELECT id FROM chats WHERE deleted_at < ? ORDER BY deleted_at LIMIT 50)" +
+        " WHERE id IN (SELECT id FROM chats WHERE deleted_at IS NOT NULL" +
+        " AND (deleted_at < ? OR purge_started_at IS NOT NULL) ORDER BY deleted_at LIMIT 50)" +
         " RETURNING id, app, login, kind, deleted_at",
     )
     .bind(now, now - UNDO_MS)
-    .all<{ id: string; app: string; login: string; kind: string; deleted_at: number }>();
+    .all<PurgeTarget>();
   let purged = 0;
   const failures: unknown[] = [];
   for (const row of results) {
     try {
-      // The legacy importer can recreate a chat from its pre-D1 messages. Only remove this chat's
-      // message and agent JSON here. Attachment ownership is checked separately in D1.
-      const folder = row.kind === "issue" ? "issues" : "chats";
-      const prefix = `apps/${row.app}/users/${row.login}/feedback/${folder}/${row.id}/`;
-      const legacy = await allKeys(bucket, prefix + "m/");
-      const keys = await mediaKeys(db, row.id, row.deleted_at);
-      keys.push(...legacy, prefix + (row.kind === "issue" ? "chat.json" : "agent.json"));
-      for (let i = 0; i < keys.length; i += 1000) {
-        await bucket.delete(keys.slice(i, i + 1000));
-      }
-      if (await removeRows(db, row.id, row.deleted_at)) {
+      if (await purgeChat(db, bucket, row)) {
         purged++;
       }
     } catch (error) {

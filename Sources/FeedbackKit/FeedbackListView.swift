@@ -35,6 +35,7 @@ struct FeedbackListView: View {
     @State var showsDeleted = false
     @State var isScrolling = false
     @State var pendingDeleteThread: FeedbackThread?
+    @State var pendingPurgeThread: FeedbackDeletedThread?
     @State var actionFailure: ActionFailure?
     /// Rename…: the chat and the name being typed, while its prompt is up.
     @State var renaming: RenamePrompt?
@@ -91,7 +92,7 @@ struct FeedbackListView: View {
         // Do not animate the List container on background `model.list` mutations: implicit spring transactions over
         // UICollectionView trigger animated cell re-measurements that shift scroll position mid-read.
         listContainer
-            .task(id: ObjectIdentifier(model)) {
+            .task(id: model.connection) {
                 await model.ensureInitialLoad()
                 await model.readDeleted()
             }
@@ -156,13 +157,13 @@ struct FeedbackListView: View {
     }
 
     @ViewBuilder private var listContent: some View {
-        Group {
+        confirmingPurge(Group {
             if model.groupByArea {
                 groupedThreads
             } else {
                 threads
             }
-        }
+        })
         .confirmationDialog(
             pendingDeleteThread.map { "Delete \($0.title)?" } ?? "",
             isPresented: Binding(

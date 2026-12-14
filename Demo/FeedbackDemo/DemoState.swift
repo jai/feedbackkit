@@ -33,6 +33,9 @@ final class DemoState {
         })
         liveModel = Self.model(for: live)
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("-DemoStartAsBuilder") {
+            role = .builder
+        }
         if let scenario = ProcessInfo.processInfo.environment["FEEDBACKKIT_LIVE_FIXTURE"] {
             fixtureModel = DemoLiveFixture.model(scenario: scenario)
         } else if args.contains("-DemoDelayedFirstLoad") {
