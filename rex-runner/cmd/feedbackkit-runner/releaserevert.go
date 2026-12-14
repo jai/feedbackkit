@@ -137,21 +137,22 @@ func releaseHistory(repo, sha, tag string, cache map[string][]loggedCommit) ([]l
 
 // firstDeliveredRelease is the first release that delivers commit's change: its tag contains the commit and no revert
 // of it that stands. A release that also reverts it is marked in contains as not holding the commit, so the search
-// goes on to a later one with the same component rules.
-func firstDeliveredRelease(repo string, rels []ghRelease, commit worker.UnreleasedCommit, contains map[string]bool, files map[string][]string, histories map[string][]loggedCommit) (*ghRelease, error) {
+// goes on to a later one with the same component rules. reverted says a release held the commit but none delivered it.
+func firstDeliveredRelease(repo string, rels []ghRelease, commit worker.UnreleasedCommit, contains map[string]bool, files map[string][]string, histories map[string][]loggedCommit) (rel *ghRelease, reverted bool, err error) {
 	for range len(rels) + 1 {
 		rel := findFirstReleaseForCommit(repo, rels, commit, contains, files)
 		if rel == nil {
-			return nil, nil
+			return nil, reverted, nil
 		}
 		history, err := releaseHistory(repo, commit.SHA, rel.TagName, histories)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if inEffect(commit.SHA, history) {
-			return rel, nil
+			return rel, false, nil
 		}
+		reverted = true
 		contains[repo+"|"+commit.SHA+"|"+rel.TagName] = false
 	}
-	return nil, nil
+	return nil, reverted, nil
 }

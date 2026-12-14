@@ -730,8 +730,9 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 			}
 			title, _, _ := strings.Cut(info.Message, "\n")
 			at := info.Date
-			rel, err := firstDeliveredRelease(r.Repo, rels, worker.UnreleasedCommit{SHA: r.SHA, Title: title, At: &at}, delivered, files, histories)
+			rel, reverted, err := firstDeliveredRelease(r.Repo, rels, worker.UnreleasedCommit{SHA: r.SHA, Title: title, At: &at}, delivered, files, histories)
 			if err != nil {
+				log.Printf("issues: release history of %s@%s for %s: %v", r.Repo, shortSHA(r.SHA), t.IssueRef(), err)
 				waiting = true // a release history we cannot read may hold a revert
 				break
 			}
@@ -739,6 +740,10 @@ func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 				if latest == nil || rel.PublishedAt > latest.PublishedAt {
 					latest = rel
 				}
+				continue
+			}
+			// Released only with its revert: no fix until a later release delivers it, and nothing to wait on.
+			if reverted {
 				continue
 			}
 			branch, ok := branches[r.Repo]
