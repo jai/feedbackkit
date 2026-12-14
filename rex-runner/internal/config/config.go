@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -572,6 +573,13 @@ type IssueSettings struct {
 	// Optional Codex model and CLI overrides for issue judging.
 	Model   string `json:"model"`
 	Command string `json:"command"`
+	// ClaudeModel and ClaudeCommand configure the Claude judge; ConfigDir is the Claude config dir (account) it runs
+	// on, falling back to the builder's.
+	ClaudeModel   string `json:"claude_model"`
+	ClaudeCommand string `json:"claude_command"`
+	ConfigDir     string `json:"config_dir"`
+	// JudgeOrder lists the judges to try, first to last: "codex" and "claude". Default: codex, then claude.
+	JudgeOrder []string `json:"judge_order"`
 	// DenyPatterns (regular expressions) and DenyNames are added to the gate for public repos.
 	DenyPatterns []string `json:"deny_patterns"`
 	DenyNames    []string `json:"deny_names"`
@@ -585,6 +593,12 @@ const DefaultIssueAuditHour = 2
 
 // DefaultIssueModel is the judge's model when config.json names none.
 const DefaultIssueModel = "gpt-6.2-sol"
+
+// DefaultIssueClaudeModel is the Claude judge's model when config.json names none.
+const DefaultIssueClaudeModel = "claude-sonnet-5-5"
+
+// DefaultIssueJudgeOrder is the judges' order when config.json names none.
+var DefaultIssueJudgeOrder = []string{"codex", "claude"}
 
 // LoadIssueSettings reads config.json `issues` with its defaults.
 func LoadIssueSettings(stateDir string) IssueSettings {
@@ -613,7 +627,30 @@ func LoadIssueSettings(stateDir string) IssueSettings {
 	if filepath.Base(s.Command) == "claude" {
 		s.Command = ""
 	}
+	if strings.TrimSpace(s.ClaudeModel) == "" {
+		s.ClaudeModel = DefaultIssueClaudeModel
+	}
+	if filepath.Base(s.ClaudeCommand) == "codex" {
+		s.ClaudeCommand = ""
+	}
+	s.ConfigDir = strings.TrimSpace(s.ConfigDir)
+	s.JudgeOrder = issueJudgeOrder(s.JudgeOrder)
 	return s
+}
+
+// issueJudgeOrder keeps the known judges once each, in the order given; none known means the default.
+func issueJudgeOrder(order []string) []string {
+	var out []string
+	for _, j := range order {
+		j = strings.ToLower(strings.TrimSpace(j))
+		if (j == "codex" || j == "claude") && !slices.Contains(out, j) {
+			out = append(out, j)
+		}
+	}
+	if len(out) == 0 {
+		return append([]string(nil), DefaultIssueJudgeOrder...)
+	}
+	return out
 }
 
 var codexAccountID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
