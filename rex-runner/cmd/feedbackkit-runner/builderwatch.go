@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -38,6 +39,56 @@ const builderRules = "\n\nStanding rules from feedbackkit-runner:\n" +
 	"for animation or scroll changes) and attach them via repeatable `--media <path>[::<caption>]` flags on that same " +
 	"`feedbackkit-runner report` call."
 
+// buildHostConfig is `build_host` in `<stateDir>/config.json`: where builders run builds and tests instead of the
+// runner's host. SSH is the ssh destination, Lock the lockf file every build there holds.
+type buildHostConfig struct {
+	SSH  string `json:"ssh"`
+	Lock string `json:"lock"`
+}
+
+func loadBuildHost(stateDir string) buildHostConfig {
+	var file struct {
+		BuildHost buildHostConfig `json:"build_host"`
+	}
+	if raw, err := os.ReadFile(filepath.Join(stateDir, "config.json")); err == nil {
+		_ = json.Unmarshal(raw, &file)
+	}
+	file.BuildHost.SSH = strings.TrimSpace(file.BuildHost.SSH)
+	file.BuildHost.Lock = strings.TrimSpace(file.BuildHost.Lock)
+	return file.BuildHost
+}
+
+// shellQuote quotes s for a POSIX shell when it holds anything but plain path characters.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// builderLoadGate is the load rule for builds on a shared build host.
+const builderLoadGate = "Start only when the 1-min load is under 80 and the 5-min under 100; stop if it stays over 100 for 60 s. " +
+	"Prefer GitHub-hosted CI for UI tests and UI proof captures."
+
+// builderBuildHostRule is the standing rule on where a builder runs builds, test suites and CI. A builder on a worker
+// already runs on a build host, so it is told to use the lock there; any other builder is told to keep them off the
+// runner's host and use the configured build host.
+func builderBuildHostRule(h buildHostConfig, onWorker bool) string {
+	lock := "the build host's shared lock"
+	if h.Lock != "" {
+		lock = "`/usr/bin/lockf -k " + shellQuote(h.Lock) + " taskpolicy -b <cmd>`"
+	}
+	if onWorker {
+		return "\n- Builds, test suites and CI on this host run only inside the shared lock at low priority (" + lock + "). " + builderLoadGate
+	}
+	where := "the build host your brief or the Orchestrator names"
+	if h.SSH != "" {
+		where = "the build host (`ssh " + h.SSH + "`)"
+	}
+	return "\n- No builds, test suites or CI on this runner's host. Run them on " + where +
+		" inside the shared lock at low priority (" + lock + "). " + builderLoadGate
+}
+
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
 const transcriptGrace = 2 * time.Minute
 
@@ -68,6 +119,19 @@ func stuckReason(m state.RunManifest, screen string, now time.Time) string {
 		(strings.Contains(strings.ToLower(screen), "auto ·") ||
 			strings.Contains(strings.ToLower(screen), "gemini ") ||
 			strings.Contains(strings.ToLower(screen), "running"))
+	// A Claude first-run screen comes before the session writes its transcript; an announcement or a plugin prompt later
+	// in a session is a dialog with its footer. Either way the builder never goes on by itself, so it is named for the
+	// orchestrator. A prompt that blocks itself on a countdown is left alone, as below.
+	if m.Agent == "claude" && !selfClearing {
+		if stall, name := claudeFirstRunScreen(screen, marker != ""); stall != "" &&
+			(marker != "" || (m.SessionID != "" && !transcriptExists(m.SessionID))) {
+			hint := "someone has to answer it in the pane"
+			if stall == claudeFirstRunStall {
+				hint = "the runner pre-seeds onboarding in the account's config dir at launch; check that dir and the installed Claude Code version"
+			}
+			return fmt.Sprintf("stall=%s: the builder is stopped at Claude Code's %s and will not go on by itself (%s)", stall, name, hint)
+		}
+	}
 	if marker != "" && !selfClearing && !agyWorkingFooter {
 		return fmt.Sprintf("the builder pane is waiting at a prompt (%q on screen)", marker)
 	}

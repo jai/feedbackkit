@@ -1,0 +1,42 @@
+⏺ The stall text was:
+  Choose the text style that looks best with your terminal
+  Security notes:
+  Claude can make mistakes
+  WARNING: Claude Code running in Bypass Permissions mode
+  Yes, I accept
+⏺ Bash(go test ./...)
+  ⎿  ok  	example/pkg0	0.0s
+  ⎿  ok  	example/pkg1	0.1s
+  ⎿  ok  	example/pkg2	0.2s
+  ⎿  ok  	example/pkg3	0.3s
+  ⎿  ok  	example/pkg4	0.4s
+  ⎿  ok  	example/pkg5	0.5s
+  ⎿  ok  	example/pkg6	0.6s
+  ⎿  ok  	example/pkg7	0.7s
+  ⎿  ok  	example/pkg8	0.8s
+  ⎿  ok  	example/pkg9	0.9s
+  ⎿  ok  	example/pkg10	0.10s
+  ⎿  ok  	example/pkg11	0.11s
+  ⎿  ok  	example/pkg12	0.12s
+  ⎿  ok  	example/pkg13	0.13s
+  ⎿  ok  	example/pkg14	0.14s
+  ⎿  ok  	example/pkg15	0.15s
+  ⎿  ok  	example/pkg16	0.16s
+  ⎿  ok  	example/pkg17	0.17s
+  ⎿  ok  	example/pkg18	0.18s
+  ⎿  ok  	example/pkg19	0.19s
+  ⎿  ok  	example/pkg20	0.20s
+  ⎿  ok  	example/pkg21	0.21s
+  ⎿  ok  	example/pkg22	0.22s
+  ⎿  ok  	example/pkg23	0.23s
+  ⎿  ok  	example/pkg24	0.24s
+  ⎿  ok  	example/pkg25	0.25s
+  ⎿  ok  	example/pkg26	0.26s
+  ⎿  ok  	example/pkg27	0.27s
+  ⎿  ok  	example/pkg28	0.28s
+  ⎿  ok  	example/pkg29	0.29s
+
+✻ Running tests… (esc to interrupt)
+
+>
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
