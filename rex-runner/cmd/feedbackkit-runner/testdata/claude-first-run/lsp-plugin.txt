@@ -1,0 +1,16 @@
+⏺ Read(internal/sample/thing.go)
+  ⎿  Read 120 lines
+
+ ────────────────────────────────────────────────────────────────────────────────
+  LSP plugin recommendation
+
+  Install this LSP plugin?
+  LSP provides code intelligence like go-to-definition and error checking
+  Triggered by: .go
+
+  ❯ Yes
+    No
+    Never for this plugin
+    Disable all LSP recommendations
+
+  enter to confirm · esc to cancel

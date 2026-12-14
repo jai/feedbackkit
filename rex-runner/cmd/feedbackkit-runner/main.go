@@ -951,6 +951,12 @@ func cmdBoot(ctx context.Context, cfg config.Config, args []string) error {
 			log.Printf("skip resume %s: %v", m.ChatID, err)
 			continue
 		}
+		if m.Agent == "claude" {
+			launch := builderLaunch(cfg, m.ClaudeAccount)
+			if err := preseedClaudeOnboarding(launch.ConfigDir, installedClaudeVersion(ctx)); err != nil {
+				log.Printf("preseed claude onboarding %s: %v", launch.ConfigDir, err)
+			}
+		}
 		cmdArgs = withGitSettings(cmdArgs, config.LoadRuntimeGitIncludes(cfg.StateDir), config.LoadRuntimeGitTemplateDir(cfg.StateDir))
 		label := m.RexWindowLabel
 		if label == "" {
@@ -1209,7 +1215,7 @@ func cmdSpawn(ctx context.Context, cfg config.Config, args []string) error {
 
 func spawnHere(ctx context.Context, cfg config.Config, job spawnJob, worker *workerConfig) error {
 	sel := job.Selection
-	job.Prompt += builderRules
+	job.Prompt += builderRules + builderBuildHostRule(loadBuildHost(cfg.StateDir), worker != nil)
 	runDir := job.Dir
 	if runDir == "" {
 		runDir = filepath.Join(cfg.RunsDir, job.ChatID)
@@ -1285,6 +1291,9 @@ func spawnHere(ctx context.Context, cfg config.Config, job spawnJob, worker *wor
 		}
 	}
 	if sel.ActualAgent == "claude" {
+		if err := preseedClaudeOnboarding(launch.ConfigDir, installedClaudeVersion(ctx)); err != nil {
+			log.Printf("preseed claude onboarding %s: %v", launch.ConfigDir, err)
+		}
 		// Trust covers the folders below it, so the runs folder is marked once per account. A --dir outside it is
 		// left to the prompt.
 		if rel, relErr := filepath.Rel(cfg.RunsDir, runDir); relErr == nil && filepath.IsLocal(rel) {

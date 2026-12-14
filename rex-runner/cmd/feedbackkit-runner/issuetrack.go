@@ -804,8 +804,22 @@ func retryPendingTriage(ctx context.Context, cfg config.Config, wc *worker.Clien
 	}
 }
 
-// Release automation writes "Included in <tag>" and the runner writes "Fixed in <tag>: <URL>".
-var releaseCloseComment = regexp.MustCompile(`(?im)(?:^|[.!?][ \t]+)[ \t]*(?:included|fixed) in[ \t]+\[?\x60?(?:[a-z0-9][a-z0-9._-]*-)?v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9]+(?:[.-][a-z0-9]+)*)*(?:[\x60\]\s:]|[.!?](?:\s|$)|$)`)
+// releaseTagPattern is a release tag: `v1.2.3`, optionally with a component prefix (`ios-v1.2.3`) and a pre-release or
+// build suffix.
+const releaseTagPattern = `(?:[a-z0-9][a-z0-9._-]*-)?v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9]+(?:[.-][a-z0-9]+)*)*`
+
+// releaseTagEnd is what may follow a tag: the end of a word, a link or a sentence.
+const releaseTagEnd = `(?:[\x60\])>\s:,;]|[.!?](?:\s|$)|$)`
+
+// releaseCloseComment matches a release bot's closing comment that names the release a fix shipped in. Release
+// automation writes "Included in <tag>", "Released in <tag>", "It shipped in <tag>", "Release tags: <tag>" or "First
+// release tags containing it: <tag>", the runner writes "Fixed in <tag>: <URL>", and any of them may link the tag's
+// release page, which on its own names the release too.
+var releaseCloseComment = regexp.MustCompile(`(?im)` +
+	`(?:(?:^|[.!?][ \t]+)[ \t]*(?:included|fixed|released|(?:it )?shipped) in` +
+	`|(?:^|[^a-z])(?:first )?release tags(?: containing it)?[ \t]*:)` +
+	`[ \t]+\[?\x60?` + releaseTagPattern + releaseTagEnd +
+	`|/releases/tag/` + releaseTagPattern + releaseTagEnd)
 
 // issueAudit lists the gaps in issue tracking over the last days: one line each.
 func issueAudit(cfg config.Config, days int) []string {
