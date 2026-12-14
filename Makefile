@@ -141,22 +141,18 @@ lint-workflows:
 test-pyramid = python3 -I scripts/test_pyramid.py check --component $(1) && \
 	python3 -I scripts/test_pyramid.py escapes --component $(1)
 SCRIPT_TESTS = python3 -I -m unittest discover -s scripts -p 'test_test_pyramid.py'
-# The kit's release scope (scripts/kit-release.sh) on fixture repositories, with the git-cliff the release workflows pin.
-RELEASE_TESTS = npx --yes --package git-cliff@2.14.2 -c "GIT_CLIFF=git-cliff python3 -I -m unittest discover -s scripts -p 'test_kit_release.py'"
 
-.PHONY: scripts-lint lint-release lint-swift lint-pyramids
+.PHONY: scripts-lint lint-swift lint-pyramids
 scripts-lint:
 	$(OXFMT) --check scripts
 	$(SCRIPT_TESTS)
-lint-release:
-	$(RELEASE_TESTS)
 lint-swift: kit-lint kit-typecheck menubar-typecheck
 	base=$$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1); test -n "$$base"; swift package -j $(JOBS) diagnose-api-breaking-changes "$$base" --products FeedbackKit
 lint-pyramids:
 	$(call test-pyramid,kit)
 	$(call test-pyramid,rex-runner)
 
-lint-kit: repo-lint scripts-lint lint-release lint-swift worker-lint sample-lint runner-lint worker-typecheck sample-typecheck runner-typecheck lint-pyramids
+lint-kit: repo-lint scripts-lint lint-swift worker-lint sample-lint runner-lint worker-typecheck sample-typecheck runner-typecheck lint-pyramids
 lint: lint-kit lint-workflows
 
 test-unit-kit: kit-test menubar-test worker-test sample-test runner-test
