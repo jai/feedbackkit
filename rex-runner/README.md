@@ -258,7 +258,9 @@ tags, `paths` / `paths-ignore` with GitHub's `*`, `**` and `!` rules) to the bas
 delete and an add. A lane without `workflow_dispatch` can't run before the merge and is flagged; a filter it can't
 read fails the command instead of dropping a lane. `--dispatch` runs every lane on a pushed branch and prints the
 run ids. It starts none when any lane can't be dispatched or the branch isn't at `--head`. Workflows named for side
-effects (release, deploy, publish, notify, upload, sync, cleanup) are never dispatched; `release/pr-lanes.mjs` in
+effects (release, deploy, publish, notify, upload, sync, cleanup) are never dispatched, wherever the word appears
+(`generate-release-candidate.yml` too), unless the name starts with `test-` or `lint-`: a check lane such as
+`lint-release-clock.yml` is dispatched whatever part it checks. `release/pr-lanes.mjs` in
 jai/prhub, which this matches otherwise, dispatches only `test-*` and `lint-*`. Every push lane in this repo has
 `workflow_dispatch`, and a unit test keeps it that way.
 
