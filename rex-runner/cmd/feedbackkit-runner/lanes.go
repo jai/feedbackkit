@@ -101,7 +101,7 @@ Lists every workflow whose on.push filter matches the default branch and the bas
 files): what a merge to the default branch starts. Lanes without workflow_dispatch can't run before the merge and are
 flagged. --dispatch runs them all on --ref (a pushed branch at head) and prints the run ids, or starts none when any
 lane can't be dispatched or --ref isn't at --head; workflows named for side effects (release, deploy, publish, notify,
-upload, sync, cleanup) are never dispatched.`)
+upload, sync, cleanup) are never dispatched, unless the name starts with test- or lint- (lint-release-clock.yml runs).`)
 		fs.PrintDefaults()
 	}
 	repo := fs.String("repo", "", "owner/repo")

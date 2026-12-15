@@ -204,6 +204,35 @@ func TestResolveRefParents(t *testing.T) {
 		t.Error("a bare ^ is not a ref")
 	}
 }
+
+// A test-* or lint-* lane is a check even when the part it checks has a side-effect word in its name; any other
+// workflow with one stays refused. The names are the workflows of two real repos, the ones the issue reported and a
+// few near misses.
+func TestRefusedLetsCheckLanesThroughAndKeepsSideEffectWorkflows(t *testing.T) {
+	ok := []string{"lint-release-clock.yml", "test-unit-release-clock.yml", "test-integration-deploy.yml",
+		"lint-kit.yml", "lint-workflows.yml", "test-unit-kit.yml", "test-ui-mac.yml", "rex-runner.yml", "resolve-packages.yml"}
+	refused := []string{"release.yml", "deploy-worker.yml", "deploy-kit.yml", "deploy-sample.yml",
+		"notify-update-available.yml", "publish-sdk.yml", "publish-docs.yml", "generate-release-candidate.yml",
+		"automerge-renovate.yml", "testflight-release.yml", "linter-sync.yml", "Release.yml"}
+	for _, f := range ok {
+		if r := Refused([]Lane{{File: f, Dispatch: true}}); len(r) != 0 {
+			t.Errorf("%s refused: %v", f, r)
+		}
+	}
+	for _, f := range refused {
+		if r := Refused([]Lane{{File: f, Dispatch: true}}); len(r) != 1 || !strings.Contains(r[0], "release or deploy") {
+			t.Errorf("%s not refused: %v", f, r)
+		}
+	}
+	g := newFake("main")
+	h := g.commit("ci/x", map[string]string{"x": "1"})
+	runs, err := Dispatch(g, "o/r", "ci/x", h, []Lane{{File: "lint-release-clock.yml", Dispatch: true},
+		{File: "test-unit-release-clock.yml", Dispatch: true}}, time.Now, func() {})
+	if len(g.posts) != 2 || len(runs) != 2 {
+		t.Fatalf("release-clock lanes: runs %+v, err %v, posts %v", runs, err, g.posts)
+	}
+}
+
 func TestDispatchStartsEveryLaneOrNoneAndReturnsRunIDs(t *testing.T) {
 	f := newFake("main")
 	f.postResp = func(path string, body []byte) ([]byte, error) {
@@ -239,6 +268,7 @@ func TestDispatchStartsEveryLaneOrNoneAndReturnsRunIDs(t *testing.T) {
 		{{File: "release.yml", Dispatch: true}},
 		{{File: "deploy-worker.yml", Dispatch: true}},
 		{{File: "notify-update-available.yml", Dispatch: true}},
+		{{File: "lint-release-clock.yml", Dispatch: true}, {File: "publish-sdk.yml", Dispatch: true}},
 	} {
 		g := newFake("main")
 		h := g.commit("ci/x", map[string]string{"x": "1"})

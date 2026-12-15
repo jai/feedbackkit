@@ -278,8 +278,13 @@ type Run struct {
 
 // Workflow files whose names say they have side effects are never dispatched from here, even when a push to the default
 // branch starts them. pr-lanes.mjs dispatches only test-* and lint-*; this command runs any other push lane too
-// (FeedbackKit's rex-runner.yml), since a merge runs it anyway, and refuses the side-effect names instead.
-var neverDispatch = regexp.MustCompile(`(?i)(release|deploy|publish|notify|upload|sync|cleanup|automerge|renovate)`)
+// (FeedbackKit's rex-runner.yml), since a merge runs it anyway, and refuses the side-effect names instead. The word is
+// matched anywhere, so generate-release-candidate.yml stays refused, but a test-* or lint-* lane is a check whatever
+// part it checks: lint-release-clock.yml is dispatched.
+var (
+	neverDispatch = regexp.MustCompile(`(?i)(release|deploy|publish|notify|upload|sync|cleanup|automerge|renovate)`)
+	checkLane     = regexp.MustCompile(`^(test|lint)-`)
+)
 
 // Refused lists the lanes --dispatch can't start: no workflow_dispatch at head, only in base, or release-shaped.
 func Refused(found []Lane) []string {
@@ -290,7 +295,7 @@ func Refused(found []Lane) []string {
 			out = append(out, l.File+" (only in base)")
 		case !l.Dispatch:
 			out = append(out, l.File+" (no workflow_dispatch)")
-		case neverDispatch.MatchString(l.File):
+		case neverDispatch.MatchString(l.File) && !checkLane.MatchString(l.File):
 			out = append(out, l.File+" (release or deploy workflow)")
 		}
 	}
