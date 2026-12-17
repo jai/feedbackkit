@@ -1,5 +1,7 @@
 # Deploys FeedbackKit's Worker `featurekit` and its D1 `feedbackkit` migrations, and publishes the Runner menu bar
-# app, from each vX.Y.Z GitHub Release, and by hand for a tag. The Worker: deploy/deploy.sh renders the config, runs the Worker's tests, applies D1's migrations and
+# app, from each vX.Y.Z GitHub Release. Forward only: a deploy never moves production to a release that is equal to, or an
+# ancestor of, a release made after it. The one way back is a manual run with rollback=true, a tag and a reason (the
+# first move in an incident); the run summary records it. The Worker: deploy/deploy.sh renders the config, runs the Worker's tests, applies D1's migrations and
 # deploys only when none is left (docs/worker.md#deploy). Its token (Workers Scripts and D1, edit, on Jai's account)
 # and account id are repository secrets; secrets never reach a fork.
 name: deploy-kit
@@ -9,8 +11,16 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
+      rollback:
+        description: "Must be true: a manual run is only for a rollback to an older tag"
+        type: boolean
+        default: false
       tag:
         description: "The vX.Y.Z tag to deploy."
+        required: true
+        type: string
+      reason:
+        description: "Why production goes back (recorded in the run summary)"
         required: true
         type: string
 
@@ -22,7 +32,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  forward-only:
+    # One deploy path (the release), one way back (the rollback run). Nothing else may deploy an older tag.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      EVENT: ${{ github.event_name }}
+      ROLLBACK: ${{ inputs.rollback }}
+      REASON: ${{ inputs.reason }}
+      ACTOR: ${{ github.actor }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a vX.Y.Z release tag"; exit 1; }
+          git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null || { echo "::error::no tag $TAG"; exit 1; }
+          if [ "$EVENT" = workflow_dispatch ]; then
+            [ "$ROLLBACK" = true ] || { echo "::error::a manual run is only for a rollback: set rollback=true"; exit 1; }
+            [ -n "${REASON//[[:space:]]/}" ] || { echo "::error::a rollback needs a reason"; exit 1; }
+            printf '### Rollback to %s\nStarted by %s. Reason: %s\n' "$TAG" "$ACTOR" "$REASON" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          candidate=$(git rev-parse "refs/tags/$TAG^{commit}")
+          for other in $(git tag --list 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$TAG"); do
+            if git merge-base --is-ancestor "$candidate" "refs/tags/$other^{commit}"; then
+              echo "::error::$TAG is not ahead of $other: that would move production back. Roll back with the rollback run."
+              exit 1
+            fi
+          done
   worker:
+    needs: [forward-only]
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -51,6 +93,7 @@ jobs:
           [ "$code" = 401 ] || { echo "POST /feedback/token answered $code, not 401"; exit 1; }
 
   runner-menu:
+    needs: [forward-only]
     # The FeedbackKit Runner menu bar app (runner/MenuBar), built from the tag and published as the GitHub prerelease
     # `runner-menu` (FeedbackKitRunner.zip), which runner/MenuBar/install.sh downloads on Jai's Mac. Nothing builds on
     # Jai's Macs (jai/ci RULES.md). The prerelease's tag stays where it was first made; the zip is replaced, and with it
