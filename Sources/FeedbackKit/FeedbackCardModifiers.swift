@@ -39,6 +39,7 @@ private struct FeedbackListCardModifier: ViewModifier {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
+            .feedbackCardOwnsFocusLook()
         #else
         content
             .listRowInsets(FeedbackCardMetrics.macRowInsets)
@@ -126,6 +127,7 @@ private struct FeedbackListCardSegmentModifier: ViewModifier {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
+            .feedbackCardOwnsFocusLook()
     }
     #endif
 
@@ -185,6 +187,17 @@ private struct FeedbackInlineCardModifier: ViewModifier {
             .clipShape(shape)
     }
 }
+
+#if os(iOS)
+private extension View {
+    /// The card shows its own selection (fill and leading bar), and keyboard focus follows selection in the list. With
+    /// a hardware keyboard, iPadOS also drew its square tint-coloured focus ring round the whole full-width cell, over
+    /// the inset rounded card; the card's look is the one the row keeps.
+    func feedbackCardOwnsFocusLook() -> some View {
+        focusEffectDisabled()
+    }
+}
+#endif
 
 extension View {
     /// Styles a `List` row as an inset continuous-corner card on iOS/iPadOS while preserving native macOS list chrome.
