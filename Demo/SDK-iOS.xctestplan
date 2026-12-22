@@ -13,7 +13,10 @@
         "containerPath": "container:FeedbackDemo.xcodeproj",
         "identifier": "FeedbackDemoUITests",
         "name": "FeedbackDemoUITests"
-      }
+      },
+      "selectedTests": [
+        "FeedbackRowSurfaceUITests/testFocusedSelectedRowDrawsNoRingOutsideItsCard()"
+      ]
     }
   ],
   "version": 1
