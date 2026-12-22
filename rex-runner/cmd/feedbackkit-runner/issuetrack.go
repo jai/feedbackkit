@@ -616,8 +616,9 @@ func updateTriage(cfg config.Config, chatID string, issue int, change func(*issu
 	})
 }
 
-// closeReleasedIssues closes each tracked bug's issue once a commit that references it is in a release and no commit
-// on the default branch that references it waits for one. The comment names the release tag.
+// closeReleasedIssues closes each tracked bug's issue once a commit that references it is in a release, no commit
+// on the default branch that references it waits for one, and no run of its chat is active (liveRunOf). The comment
+// names the release tag.
 func closeReleasedIssues(ctx context.Context, cfg config.Config) (int, error) {
 	recs, err := state.ListChats(cfg.StateDir)
 	if err != nil {
@@ -801,6 +802,14 @@ func closeAtRelease(cfg config.Config, chatID string, seen issues.Triage, cycle 
 		if t == nil || t.Repo != seen.Repo || t.Issue != seen.Issue || t.ClosedTag != "" {
 			return nil
 		}
+		// A fix can ship in steps (an app change, then a library release and a dependency bump): a release that holds
+		// every fix so far closes nothing while a run of the chat still has the work.
+		if run, live, err := liveRunOf(cfg.RunsDir, chatID); err != nil || live {
+			if live {
+				log.Printf("issues: %s is in %s, held: run %s is %s", t.IssueRef(), rel.TagName, run.ChatID, run.Status)
+			}
+			return err
+		}
 		// Reopened while the scan read its evidence: that evidence is for an earlier open spell.
 		if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil || opened.After(cycle) {
 			return err
@@ -822,6 +831,25 @@ func closeAtRelease(cfg config.Config, chatID string, seen issues.Triage, cycle 
 		return saveTriage(cfg, chatID, *t)
 	})
 	return done, err
+}
+
+// liveRunOf finds a run of the chat, its own or a follow-up (`<chat>_x`), whose builder still has the work: one whose
+// last report, or its start, left it active or blocked. A run that reported done, stopped, failed, or was handed off,
+// kept or reaped after that, holds nothing. A run.json that cannot be read is an error: it may be a live run.
+func liveRunOf(runsDir, chatID string) (state.RunManifest, bool, error) {
+	runs, err := state.ListAll(runsDir)
+	if err != nil {
+		return state.RunManifest{}, false, fmt.Errorf("runs of %s: %w", chatID, err)
+	}
+	for _, m := range runs {
+		if m.ChatID != chatID && chatIDOf(m.ChatID) != chatID {
+			continue
+		}
+		if m.Status == state.StatusActive || m.Status == state.StatusBlocked {
+			return m, true, nil
+		}
+	}
+	return state.RunManifest{}, false, nil
 }
 
 // retryPendingTriage tries each pending chat again, and tells the chat once its triage is decided.

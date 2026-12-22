@@ -164,7 +164,8 @@ roll back.
   until a commit that says `Refs owner/repo#N` changes a test file, unless `--no-fix-reason "..."` says why there is
   no fix. Chats from before issue tracking have no triage and pass.
 - **Closing.** Every 10 minutes `serve` retries pending triage and closes each issue once a commit that references
-  it is in a release and none on the default branch waits for one, with a `Fixed in <tag>` comment.
+  it is in a release, none on the default branch waits for one, and no run of the chat (`<chat>` or `<chat>_x`) is
+  active or blocked, with a `Fixed in <tag>` comment. A fix that ships in steps stays open until its run reports done.
 - **Daily audit.** Once a day from `issues.audit_hour` (default 2) in `issues.audit_tz` (default UTC), `serve` lists
   pending triage, bugs with no issue, bugs reported done without a fix, issues closed with no release tag, and fixes
   with no test named after the issue (a warning). The list goes to `<runs dir>/_issue-audit/<day>.md` and, when it is
