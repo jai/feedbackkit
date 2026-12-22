@@ -41,15 +41,16 @@ func fakeThreeLayerRexClient(t *testing.T, onSend func(blockID, prompt string)) 
 				}
 			case "capture":
 				return []byte("ready\n> \n"), nil
-			case "target-exec":
-				var job inboxJob
-				if err := json.Unmarshal(stdin, &job); err != nil {
+			case "api":
+				var call struct {
+					BlockID string `json:"block_id"`
+				}
+				if err := json.Unmarshal(stdin, &call); err != nil {
 					return nil, err
 				}
 				if onSend != nil {
-					onSend(job.BlockID, job.Text)
+					onSend(call.BlockID, pastedText(stdin))
 				}
-				return []byte(`{"status":"submitted"}`), nil
 			}
 			return nil, nil
 		},

@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// All inbox text goes over pager-hub target-exec. Only the watchdog can
-// dismiss a dialog with Escape. Check command literals as well as wrappers.
-func TestNoDirectRexDelivery(t *testing.T) {
+// Text reaches a tab only through submitInbox, which checks the agent and its input box first. Check command literals
+// as well as wrappers.
+func TestOnlySubmitInboxTypesIntoATab(t *testing.T) {
 	fset := token.NewFileSet()
 	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -28,23 +28,24 @@ func TestNoDirectRexDelivery(t *testing.T) {
 		}
 		for _, decl := range file.Decls {
 			fn, _ := decl.(*ast.FuncDecl)
+			in := ""
+			if fn != nil {
+				in = file.Name.Name + "." + fn.Name.Name
+			}
 			for n := range ast.Preorder(decl) {
 				switch v := n.(type) {
-				case *ast.Ident:
-					switch v.Name {
-					case "SendText", "SendPrompt", "SendKey":
-						t.Errorf("%s: use pager-hub for inbox delivery instead of %s", fset.Position(v.Pos()), v.Name)
+				case *ast.SelectorExpr:
+					if (v.Sel.Name == "Paste" || v.Sel.Name == "PressEnter") && in != "main.submitInbox" {
+						t.Errorf("%s: %s outside submitInbox", fset.Position(v.Pos()), v.Sel.Name)
 					}
 				case *ast.BasicLit:
 					if v.Kind != token.STRING {
 						continue
 					}
 					s, _ := strconv.Unquote(v.Value)
-					if s == "send-key" && file.Name.Name == "rex" && fn != nil && fn.Name.Name == "DismissDialog" {
-						continue
-					}
-					if s == "send" || s == "send-key" || s == "block.event" {
-						t.Errorf("%s: direct %q bypasses pager-hub", fset.Position(v.Pos()), s)
+					allowed := s == "send-key" && (in == "rex.DismissDialog" || in == "rex.PressEnter") || s == "block.event" && in == "rex.Paste"
+					if (s == "send" || s == "send-key" || s == "block.event") && !allowed {
+						t.Errorf("%s: direct %q in %s", fset.Position(v.Pos()), s, in)
 					}
 				}
 			}
