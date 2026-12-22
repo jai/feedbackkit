@@ -13,7 +13,10 @@
         "containerPath": "container:FeedbackDemo.xcodeproj",
         "identifier": "FeedbackDemoMacUITests",
         "name": "FeedbackDemoMacUITests"
-      }
+      },
+      "selectedTests": [
+        "FeedbackMacSelectionUITests"
+      ]
     }
   ],
   "version": 1
