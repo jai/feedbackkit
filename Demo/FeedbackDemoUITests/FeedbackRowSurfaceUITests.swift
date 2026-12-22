@@ -32,6 +32,79 @@ final class FeedbackRowSurfaceUITests: XCTestCase {
         }
     }
 
+    /// Verifies that the selected row, once a hardware keyboard gives it focus, draws nothing outside its rounded card:
+    /// iPadOS drew its square tint-coloured focus ring round the whole full-width list cell, over the card.
+    func testFocusedSelectedRowDrawsNoRingOutsideItsCard() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "The split list with selection runs on iPad")
+        launch(appearance: "light")
+        defer { app.terminate() }
+
+        let statusBar = app.descendants(matching: .any)["feedback-status-filter-bar"].firstMatch
+        let needsYouHeader = app.descendants(matching: .any)["feedback-needs-you-section-header"].firstMatch
+        let digestRow = row("Group daily digest notes cleanly")
+        XCTAssertTrue(statusBar.waitForExistence(timeout: 10), "filter bar must be visible")
+        XCTAssertTrue(needsYouHeader.waitForExistence(timeout: 10), "Needs you header must be visible")
+        let screen = app.windows.firstMatch.frame
+        try XCTSkipUnless(statusBar.frame.width < screen.width - 100, "The list must sit beside the conversation")
+        // The list's own scroll view: the cell, and so the ring, spans its whole width, past the status bar.
+        let header = CGPoint(x: needsYouHeader.frame.midX, y: needsYouHeader.frame.midY)
+        let list = try XCTUnwrap(
+            app.collectionViews.allElementsBoundByIndex.map(\.frame).first {
+                $0.minX <= screen.minX + 1 && $0.width < screen.width - 100 && $0.contains(header)
+            },
+            "the list's collection view must hold the Needs you header"
+        )
+
+        try await open(
+            digestRow, showing: "Should the digest group notes by folder or by date?", appearance: "light",
+            screen: screen
+        )
+        // A hardware key turns on iPadOS keyboard focus, as an attached iPad keyboard does.
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.upArrow, modifierFlags: [])
+
+        let ground = try colour(
+            XCUIScreen.main.screenshot(), at: CGPoint(x: list.minX + 4, y: needsYouHeader.frame.minY - 6), in: screen
+        )
+        let top = needsYouHeader.frame.minY
+        let bottom = min(screen.maxY - 40, top + 600)
+        // The focus look animates in: sample once two screenshots in a row agree.
+        var previous: [String]?
+        var settled: [String] = []
+        let steady = await waitForUICondition(timeout: 5) {
+            guard let current = try? self.gutterMarks(
+                XCUIScreen.main.screenshot(), list: list, rows: top ... bottom, ground: ground, screen: screen
+            ) else {
+                return false
+            }
+            defer { previous = current }
+            settled = current
+            return previous == current
+        }
+        XCTAssertTrue(steady, "the focused list must settle")
+        _ = capture("rows-focused-light")
+        XCTAssertTrue(
+            settled.isEmpty,
+            "The list gutters must stay page ground \(ground) round the focused row; drawn at \(settled.prefix(8))"
+        )
+    }
+
+    /// Every pixel down both outer edges of the list, beside the rows, that is not page ground.
+    private func gutterMarks(
+        _ shot: XCUIScreenshot, list: CGRect, rows: ClosedRange<CGFloat>, ground: [Int], screen: CGRect
+    ) throws -> [String] {
+        var found: [String] = []
+        for x in [list.minX + 1.5, list.minX + 3, list.maxX - 1.5, list.maxX - 3] {
+            for y in stride(from: rows.lowerBound, through: rows.upperBound, by: 3) {
+                let pixel = try colour(shot, at: CGPoint(x: x, y: y), in: screen)
+                if !same(pixel, ground) {
+                    found.append("(\(Int(x)), \(Int(y))) \(pixel)")
+                }
+            }
+        }
+        return found
+    }
+
     private func verifySurfaces(appearance: String) async throws {
         launch(appearance: appearance)
         defer { app.terminate() }
