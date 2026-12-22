@@ -15,7 +15,7 @@
         "name": "FeedbackDemoUITests"
       },
       "selectedTests": [
-        "FeedbackRowSurfaceUITests/testFocusedSelectedRowDrawsNoRingOutsideItsCard()"
+        "FeedbackFocusProbeUITests/testProbeFocusKeys()"
       ]
     }
   ],

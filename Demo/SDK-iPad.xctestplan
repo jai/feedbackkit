@@ -10,7 +10,7 @@
   "testTargets": [
     {
       "selectedTests": [
-        "FeedbackRowSurfaceUITests/testFocusedSelectedRowDrawsNoRingOutsideItsCard()"
+        "FeedbackFocusProbeUITests/testProbeFocusKeys()"
       ],
       "target": {
         "containerPath": "container:FeedbackDemo.xcodeproj",
