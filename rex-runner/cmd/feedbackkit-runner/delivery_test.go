@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -27,10 +25,12 @@ type deliveryRex struct {
 	lastExit   string // JSON of `last_exit`, or "null"
 	screen     string
 	status     []rex.ProgramStatusRecord
-	onSend     func() // the hub submits the batch and the agent starts its turn
+	onPaste    func() // the batch lands in the input box
+	onSend     func() // Enter submits the batch and the agent starts its turn
 	sends      []string
-	hubOutput  string
-	hubErr     error
+	enters     int
+	pasteErr   error
+	enterErr   error
 }
 
 func (d *deliveryRex) client() *rex.Client {
@@ -44,6 +44,9 @@ func (d *deliveryRex) client() *rex.Client {
 		case strings.HasPrefix(joined, "window ls"):
 			return []byte(`{"windows":[{"window_id":"win-main","label":"fable-coordinator","focused_block_id":"blk-main"}]}`), nil
 		case strings.HasPrefix(joined, "capture "):
+			if d.screen == "" {
+				return []byte("❯ \n"), nil
+			}
 			return []byte(d.screen), nil
 		case strings.HasPrefix(joined, "block call") && strings.HasSuffix(joined, " process"):
 			return []byte(fmt.Sprintf(`{"foreground":%s,"last_exit":%s}`, d.foreground, d.lastExit)), nil
@@ -53,22 +56,36 @@ func (d *deliveryRex) client() *rex.Client {
 				recs = append(recs, fmt.Sprintf(`{"id":%q,"state":%q,"msg":%q,"updated_at":%q}`, r.ID, r.State, r.Msg, r.UpdatedAt.Format(time.RFC3339Nano)))
 			}
 			return []byte(`{"records":[` + strings.Join(recs, ",") + `]}`), nil
-		case joined == "target-exec":
-			var job inboxJob
-			if err := json.Unmarshal(stdin, &job); err != nil {
-				return nil, err
+		case joined == "api call -s sess-1 block.event -":
+			d.sends = append(d.sends, pastedText(stdin))
+			if d.onPaste != nil {
+				d.onPaste()
 			}
-			d.sends = append(d.sends, job.Text)
+			return nil, d.pasteErr
+		case joined == "send-key -s sess-1 -b blk-main enter":
+			d.enters++
 			if d.onSend != nil {
 				d.onSend()
 			}
-			if d.hubOutput != "" || d.hubErr != nil {
-				return []byte(d.hubOutput), d.hubErr
-			}
-			return []byte(`{"status":"submitted"}`), nil
+			return nil, d.enterErr
 		}
 		return nil, fmt.Errorf("unexpected rex call: %v", args)
 	}}
+}
+
+// pastedText is the text of the paste event the runner sends to Rex.
+func pastedText(stdin []byte) string {
+	var call struct {
+		Event struct {
+			Payload struct {
+				Text string `json:"text"`
+			} `json:"payload"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal(stdin, &call); err != nil {
+		return "not a paste: " + err.Error()
+	}
+	return call.Event.Payload.Text
 }
 
 const claudeFG = `{"pid":10,"name":"2.1.337","argv0":"claude"}`
@@ -155,54 +172,30 @@ func TestDrainKeepsEventsWhenTabRunsAShell(t *testing.T) {
 	}
 }
 
-func TestSlowInboxSubmission(t *testing.T) {
-	for _, timeout := range []bool{false, true} {
-		t.Run(fmt.Sprintf("timeout=%v", timeout), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				cfg, q, _ := deliveryTestSetup(t)
-				deliveryNow = time.Now
-				fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
-				rc := fake.client()
-				run := rc.Exec
-				calls := 0
-				rc.Exec = func(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
-					if name == rc.Bin {
-						return run(ctx, in, name, args...)
-					}
-					calls++
-					select {
-					case <-time.After(150 * time.Second):
-					case <-ctx.Done():
-						t.Fatalf("hub interrupted during slow pane checks: %v", ctx.Err())
-					}
-					if timeout {
-						select {
-						case <-ctx.Done():
-							return nil, ctx.Err()
-						case <-time.After(time.Minute):
-							t.Fatal("hung hub was not stopped")
-						}
-					}
-					fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: time.Now()}}
-					return []byte(`{"status":"submitted"}`), nil
-				}
-				n, err := drainInbox(t.Context(), cfg, rc)
-				if !timeout {
-					if err != nil || n != 1 || pendingCount(t, q) != 0 || calls != 1 {
-						t.Fatalf("slow receipt: acked=%d calls=%d err=%v", n, calls, err)
-					}
-					return
-				}
-				if !errors.Is(err, context.DeadlineExceeded) || n != 0 || pendingCount(t, q) != 1 {
-					t.Fatalf("timeout: acked=%d err=%v", n, err)
-				}
-				time.Sleep(deliveryResendAfter - time.Second)
-				if n, err = drainInbox(t.Context(), cfg, rc); n != 0 || err != nil || calls != 1 {
-					t.Fatalf("retried too soon after timeout: acked=%d calls=%d err=%v", n, calls, err)
-				}
-			})
-		})
-	}
+func TestAHungRexCommandIsStoppedAndNotRetriedAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, q, _ := deliveryTestSetup(t)
+		deliveryNow = time.Now
+		fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
+		rc := fake.client()
+		run := rc.Exec
+		enters := 0
+		rc.Exec = func(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+			if args[0] != "send-key" {
+				return run(ctx, in, name, args...)
+			}
+			enters++
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		if n, err := drainInbox(t.Context(), cfg, rc); !errors.Is(err, context.DeadlineExceeded) || n != 0 || pendingCount(t, q) != 1 {
+			t.Fatalf("timeout: acked=%d err=%v", n, err)
+		}
+		time.Sleep(deliveryResendAfter - time.Second)
+		if n, err := drainInbox(t.Context(), cfg, rc); n != 0 || err != nil || enters != 1 {
+			t.Fatalf("retried too soon after timeout: acked=%d enters=%d err=%v", n, enters, err)
+		}
+	})
 }
 
 func TestDrainAcksOnlyAfterTheAgentStartsItsTurn(t *testing.T) {
@@ -280,67 +273,53 @@ func TestDrainRequiresPositiveForegroundPID(t *testing.T) {
 	}
 }
 
-func TestDrainRestoresPreviousAttemptOnlyOnDefiniteRefusal(t *testing.T) {
-	for _, tc := range []struct {
-		name, output string
-		err          error
-		refused      bool
-	}{
-		{"agent exited before Enter", `{"status":"failed","detail":"foreground changed"}`, nil, true},
-		{"busy", `{"status":"retry"}`, nil, true},
-		{"unexpected", `{"status":"delivered"}`, nil, false},
-		{"malformed", `{"status":"failed"`, nil, false},
-		{"executable lookup", "", &exec.Error{Name: "pager-hub", Err: exec.ErrNotFound}, true},
-		{"broken pipe", "", &os.PathError{Op: "write", Path: "|1", Err: os.ErrClosed}, false},
-		{"timeout", "", context.DeadlineExceeded, false},
-		{"nonzero exit", `{"status":"failed"}`, errors.New("exit status 1"), false},
+func TestDrainRestoresPreviousAttemptWhenEnterWasNotPressed(t *testing.T) {
+	for name, set := range map[string]func(*deliveryRex){
+		"paste refused":            func(d *deliveryRex) { d.pasteErr = errors.New("exit status 1") },
+		"agent exited after paste": func(d *deliveryRex) { d.onPaste = func() { d.foreground = `{"pid":9,"name":"zsh","argv0":"-zsh"}` } },
+		"agent replaced after paste": func(d *deliveryRex) {
+			d.onPaste = func() { d.foreground = `{"pid":11,"name":"codex"}` }
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			cfg, q, now := deliveryTestSetup(t)
-			var alerts []string
-			sendDrainAlert = func(msg string) { alerts = append(alerts, msg) }
-			fake := &deliveryRex{foreground: claudeFG, lastExit: "null", hubOutput: tc.output, hubErr: tc.err}
-			rc := fake.client()
-			if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err == nil || pendingCount(t, q) != 1 || len(fake.sends) != 1 {
-				t.Fatalf("n=%d err=%v sends=%v", n, err, fake.sends)
+			alerts := 0
+			sendDrainAlert = func(string) { alerts++ }
+			old := &pendingDelivery{BlockID: "blk-main", NextLine: 1, Count: 1, SentAt: now.Add(-deliveryResendAfter), Sends: 1, Entered: true}
+			if err := setPending(q, old); err != nil {
+				t.Fatal(err)
 			}
-			if tc.name == "busy" {
-				if len(alerts) != 0 {
-					t.Fatalf("ordinary retry caused an alert: %v", alerts)
-				}
-			} else if len(alerts) != 1 || !strings.Contains(alerts[0], "coordinator") {
-				t.Errorf("expected a blocked delivery alert, got %v", alerts)
+			fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
+			set(fake)
+			if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 0 || err == nil || len(fake.sends) != 1 || fake.enters != 0 {
+				t.Fatalf("n=%d err=%v sends=%d enters=%d", n, err, len(fake.sends), fake.enters)
 			}
-			if tc.refused {
-				if getPending(q) != nil {
-					t.Fatal("hub refused before Enter but batch marked submitted")
-				}
-				old := &pendingDelivery{BlockID: "blk-main", NextLine: 1, Count: 1, SentAt: now.Add(-deliveryResendAfter), Sends: 1, Entered: true}
-				if err := setPending(q, old); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := drainInbox(context.Background(), cfg, rc); err == nil || len(fake.sends) != 2 {
-					t.Fatal("missing resend")
-				}
-				if p := getPending(q); p == nil || *p != *old {
-					t.Fatalf("old attempt lost: %+v", p)
-				}
-				return
-			}
-			if p := getPending(q); p == nil || !p.Entered || p.Sends != 1 {
-				t.Fatalf("ambiguous submission not pending: %+v", p)
-			}
-			fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
-			if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err != nil || len(fake.sends) != 1 || pendingCount(t, q) != 1 {
-				t.Fatalf("unrelated turn after an uncertain send: acked=%d err=%v sends=%v", n, err, fake.sends)
-			}
-			*now = now.Add(deliveryResendAfter + time.Second)
-			fake.hubErr, fake.hubOutput, fake.status = nil, "", nil
-			fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
-			if n, err := drainInbox(context.Background(), cfg, rc); n != 1 || err != nil || len(fake.sends) != 2 || pendingCount(t, q) != 0 {
-				t.Fatalf("confirmed retry: n=%d err=%v sends=%v", n, err, fake.sends)
+			if p := getPending(q); p == nil || *p != *old || pendingCount(t, q) != 1 || alerts != 1 {
+				t.Fatalf("old attempt lost: %+v alerts=%d", p, alerts)
 			}
 		})
+	}
+}
+
+func TestDrainWaitsAfterAnUnconfirmedEnter(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", enterErr: errors.New("connection lost")}
+	rc := fake.client()
+	if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err == nil {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if p := getPending(q); p == nil || !p.Entered || p.Submitted || p.Sends != 1 {
+		t.Fatalf("ambiguous submission not pending: %+v", p)
+	}
+	fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
+	if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err != nil || len(fake.sends) != 1 || pendingCount(t, q) != 1 {
+		t.Fatalf("unrelated turn after an uncertain send: acked=%d err=%v sends=%v", n, err, fake.sends)
+	}
+	*now = now.Add(deliveryResendAfter + time.Second)
+	fake.enterErr, fake.status = nil, nil
+	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+	if n, err := drainInbox(context.Background(), cfg, rc); n != 1 || err != nil || len(fake.sends) != 2 || pendingCount(t, q) != 0 {
+		t.Fatalf("confirmed retry: n=%d err=%v sends=%v", n, err, fake.sends)
 	}
 }
 
@@ -384,9 +363,9 @@ func TestDrainWarnsOnceAndPreservesDraft(t *testing.T) {
 	cfg, q, _ := deliveryTestSetup(t)
 	var alerts []string
 	sendDrainAlert = func(msg string) { alerts = append(alerts, msg) }
-	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", hubOutput: `{"status":"retry","detail":"waiting for an empty agent input box"}`}
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "❯ a half-written reply\n"}
 	for range 2 {
-		if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 0 || err != nil || pendingCount(t, q) != 1 || getPending(q) != nil {
+		if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 0 || err != nil || pendingCount(t, q) != 1 || getPending(q) != nil || len(fake.sends) != 0 {
 			t.Fatalf("draft displaced: n=%d err=%v pending=%v", n, err, getPending(q))
 		}
 	}
@@ -395,104 +374,24 @@ func TestDrainWarnsOnceAndPreservesDraft(t *testing.T) {
 	}
 }
 
-func TestDrainUnstartedHubCannotAckAnUnrelatedTurn(t *testing.T) {
-	for _, reason := range []string{"missing shim", "no home", "cancelled before execution"} {
-		t.Run(reason, func(t *testing.T) {
-			cfg, q, now := deliveryTestSetup(t)
-			fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
-			rc := fake.client()
-			var alerts int
-			sendDrainAlert = func(string) { alerts++ }
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			t.Setenv("HOME", t.TempDir())
-			if reason == "no home" {
-				t.Setenv("HOME", "")
-			}
-			if reason == "cancelled before execution" {
-				cancel()
-			}
-			run := rc.Exec
-			rc.Exec = func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
-				if name == rc.Bin {
-					return run(ctx, stdin, name, args...)
-				}
-				if reason != "missing shim" {
-					t.Fatal("called pager-hub despite preflight failure")
-				}
-				return rex.NewClient("").Exec(ctx, stdin, name, args...)
-			}
-			n, err := drainInbox(ctx, cfg, rc)
-			if n != 0 || err == nil || (reason == "missing shim" && !errors.Is(err, os.ErrNotExist)) {
-				t.Fatalf("expected launch failure: n=%d err=%v", n, err)
-			}
-			if reason == "missing shim" {
-				if n, err := drainInbox(ctx, cfg, rc); n != 0 || !errors.Is(err, os.ErrNotExist) || alerts != 1 {
-					t.Fatalf("repeated launch failure: acked=%d err=%v alerts=%d", n, err, alerts)
-				}
-			}
-			fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
-			if n, err := drainInbox(context.Background(), cfg, rc); n != 0 || err != nil || getPending(q) != nil || pendingCount(t, q) != 1 {
-				t.Fatalf("unrelated turn consumed an unsent batch: n=%d err=%v pending=%v", n, err, getPending(q))
-			}
-		})
-	}
-}
-
-func TestDrainHubContract(t *testing.T) {
+func TestDrainPastesTheWholeBatchThenPressesEnter(t *testing.T) {
 	cfg, q, now := deliveryTestSetup(t)
 	fake := &deliveryRex{foreground: `{"pid":42,"name":"codex"}`, lastExit: "null"}
-	rc := fake.client()
-	run := rc.Exec
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	hub := filepath.Join(home, ".local/share/mise/shims/pager-hub")
-	if err := os.MkdirAll(filepath.Dir(hub), 0700); err != nil {
-		t.Fatal(err)
-	}
-	script := `#!/bin/sh
-set -eu
-test "$#" = 1
-test "$1" = target-exec
-cat > "$HOME/job.json"
-echo '{"status":"submitted"}'
-`
-	if err := os.WriteFile(hub, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	rc.Exec = func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
-		if name == rc.Bin {
-			return run(ctx, stdin, name, args...)
+	fake.onPaste = func() {
+		if fake.enters != 0 {
+			t.Error("Enter came before the paste")
 		}
-		if name != hub {
-			t.Fatalf("unexpected executable %q", name)
-		}
-		if _, ok := ctx.Deadline(); !ok {
-			t.Fatal("unbounded hub execution")
-		}
-		calls++
-		out, err := rex.NewClient("").Exec(ctx, stdin, name, args...)
-		fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}}
-		return out, err
 	}
+	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
 	events, _, err := q.Pending()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := drainInbox(context.Background(), cfg, rc); n != 1 || err != nil || calls != 1 {
-		t.Fatalf("n=%d err=%v calls=%d", n, err, calls)
+	if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 1 || err != nil || fake.enters != 1 {
+		t.Fatalf("n=%d err=%v enters=%d", n, err, fake.enters)
 	}
-	raw, err := os.ReadFile(filepath.Join(home, "job.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 5 || got["workspace_rex"] != "inbox" || got["rex_session_id"] != "sess-1" || got["block_id"] != "blk-main" || got["foreground_pid"] != float64(42) || got["text"] != inbox.FormatBatchFor(inbox.TargetMain, events) {
-		t.Fatalf("unexpected hub job: %+v", got)
+	if len(fake.sends) != 1 || fake.sends[0] != inbox.FormatBatchFor(inbox.TargetMain, events) {
+		t.Fatalf("pasted %q", fake.sends)
 	}
 }
 
@@ -509,23 +408,53 @@ func TestDrainSkipsWhileAnotherProcessDelivers(t *testing.T) {
 	}
 }
 
-func TestDrainResendsAfterDelayAndStopsAtCap(t *testing.T) {
+func TestDrainNeverGivesUpOnABatch(t *testing.T) {
 	cfg, q, now := deliveryTestSetup(t)
-	var alerts []string
-	alertDelivery = func(m string) { alerts = append(alerts, m) }
-	fake := &deliveryRex{foreground: claudeFG, lastExit: "null", screen: "> \n"}
+	alerts := 0
+	alertDelivery = func(string) { alerts++ }
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
 	rc := fake.client()
-	for i := 0; i < deliveryMaxSends+2; i++ {
+	drain := func() {
+		t.Helper()
 		if _, err := drainInbox(context.Background(), cfg, rc); err != nil {
-			t.Fatalf("drain %d: %v", i, err)
+			t.Fatal(err)
 		}
+	}
+	for range deliveryMaxSends + 2 {
+		drain()
 		*now = now.Add(deliveryResendAfter + time.Second)
 	}
-	if len(fake.sends) != deliveryMaxSends {
-		t.Fatalf("submitted the batch %d times, want %d", len(fake.sends), deliveryMaxSends)
+	if len(fake.sends) != deliveryMaxSends || alerts != 1 || pendingCount(t, q) != 1 {
+		t.Fatalf("quick sends=%d alerts=%d pending=%d", len(fake.sends), alerts, pendingCount(t, q))
 	}
-	if len(alerts) != 1 || pendingCount(t, q) != 1 {
-		t.Fatalf("alerts=%q pending=%d, want 1 alert and the event kept", alerts, pendingCount(t, q))
+	// Each hour it alerts again and tries once more, until the agent takes the batch.
+	*now = now.Add(deliverySlowRetry)
+	drain()
+	*now = now.Add(deliveryResendAfter + time.Second)
+	drain()
+	drain()
+	if len(fake.sends) != deliveryMaxSends+1 || alerts != 2 {
+		t.Fatalf("after an hour: sends=%d alerts=%d", len(fake.sends), alerts)
+	}
+	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+	*now = now.Add(deliverySlowRetry)
+	drain()
+	if pendingCount(t, q) != 0 || getPending(q) != nil {
+		t.Fatal("the batch is still queued after the agent took it")
+	}
+}
+
+// The older runner left this record behind when it gave up on 15 Dec 2026.
+func TestDrainResumesABatchAnOlderRunnerGaveUpOn(t *testing.T) {
+	cfg, q, now := deliveryTestSetup(t)
+	if err := setPending(q, &pendingDelivery{BlockID: "blk-main", SessionID: "sess-1", PID: 10, NextLine: 1, Count: 1,
+		SentAt: now.Add(-7 * 24 * time.Hour), RetryAfter: now.Add(-7 * 24 * time.Hour), Sends: 3, Alerted: true, Entered: true}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &deliveryRex{foreground: claudeFG, lastExit: "null"}
+	fake.onSend = func() { fake.status = []rex.ProgramStatusRecord{{State: "working", UpdatedAt: now.Add(time.Second)}} }
+	if n, err := drainInbox(context.Background(), cfg, fake.client()); n != 1 || err != nil || pendingCount(t, q) != 0 {
+		t.Fatalf("n=%d err=%v", n, err)
 	}
 }
 
@@ -568,7 +497,7 @@ func TestDrainRetypesABatchThatNeverReachedEnter(t *testing.T) {
 		t.Fatalf("n=%d err=%v, want the batch typed again and acked", n, err)
 	}
 	if len(fake.sends) != 1 || !strings.Contains(fake.sends[0], "[user_reply]") {
-		t.Fatalf("sends=%q, want exactly one hub submission", fake.sends)
+		t.Fatalf("sends=%q, want exactly one paste", fake.sends)
 	}
 	if pendingCount(t, q) != 0 {
 		t.Fatal("event still queued")

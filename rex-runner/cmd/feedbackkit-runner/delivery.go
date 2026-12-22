@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -26,19 +25,17 @@ import (
 //     and its screen must not show an exit or a usage limit; otherwise the events stay queued and the
 //     watchdog relaunches the agent;
 //   - a batch is typed only into an agent at rest (no turn in progress; a shell it left running is not one),
-//     and pager-hub checks the same foreground PID before pasting and before Enter;
-//   - after pager-hub confirms submission, the same agent must show a later OSC 7501 status of
+//     and only while its input box is empty and the same foreground PID holds the tab, before the paste and before Enter;
+//   - after Enter, the same agent must show a later OSC 7501 status of
 //     working, blocked or done before the batch is acked. Until then the batch stays pending, in a
 //     file next to the inbox: later drains, also from a restarted runner, look for that evidence again
 //     and re-send only after deliveryResendAfter. A file lock keeps two processes from delivering at once.
 
-// The hub may run eight successive Rex commands (including a capture
-// fallback) at up to 20s each. Allow another 20s for startup and the reply.
-const inboxSubmitTimeout = 3 * time.Minute
+// inboxSubmitTimeout bounds the five Rex commands of one submission, each up to 10s.
+const inboxSubmitTimeout = time.Minute
 
 var errAgentNotLive = errors.New("agent not live in tab")
 var errInboxDraft = errors.New("waiting for an empty agent input box")
-var errInboxRetry = errors.New("pager-hub inbox retry")
 
 var (
 	// deliveryWait is how long one drain waits for the agent to take a batch before leaving it pending.
@@ -47,8 +44,11 @@ var (
 	deliveryPoll = time.Second
 	// deliveryResendAfter is how long a pending batch waits for late evidence before it is typed again.
 	deliveryResendAfter = 2 * time.Minute
-	// deliveryMaxSends caps how often one batch is typed before the runner alerts and stops re-sending.
-	deliveryMaxSends = 3
+	// deliveryMaxSends is how often one batch is typed deliveryResendAfter apart. Then the runner alerts and types it
+	// once every deliverySlowRetry, with an alert each time. It never stops: on 15 Dec 2026 it did, after three failed
+	// sends, and no Feedback was answered for a week.
+	deliveryMaxSends  = 3
+	deliverySlowRetry = time.Hour
 	// deliveryNow is the clock, replaceable in tests.
 	deliveryNow = time.Now
 )
@@ -90,7 +90,7 @@ type pendingDelivery struct {
 	// Entered means Enter was possible, so wait before retrying. Older
 	// records without Entered were paste-only and can retry immediately.
 	Entered bool `json:"entered,omitempty"`
-	// Only explicit hub confirmation allows a turn to count as a receipt.
+	// Only a confirmed Enter allows a turn to count as a receipt.
 	Submitted bool   `json:"submitted,omitempty"`
 	SessionID string `json:"rex_session_id,omitempty"`
 	PID       int    `json:"foreground_pid,omitempty"`
@@ -261,64 +261,45 @@ func (p *pendingDelivery) waitTaken(ctx context.Context, rc *rex.Client, tab rex
 	}
 }
 
-// An inbox tab has a known foreground process but may not have a bound
-// agent session yet. The hub owns the final pane checks and submission.
-type inboxJob struct {
-	Action    string `json:"workspace_rex"`
-	SessionID string `json:"rex_session_id"`
-	BlockID   string `json:"block_id"`
-	PID       int    `json:"foreground_pid"`
-	Text      string `json:"text"`
-}
-
-// mayHaveEntered prevents an immediate duplicate on ambiguous failures.
-// Only a successful response confirms submission.
-func submitInbox(ctx context.Context, run rex.ExecFunc, job inboxJob) (mayHaveEntered bool, err error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false, err
-	}
-	raw, err := json.Marshal(job)
-	if err != nil {
-		return false, err
-	}
+// submitInbox pastes text into the tab and presses Enter, only while the agent with this PID is in the foreground and
+// its input box is empty. entered is false when Enter was certainly not pressed. Only a nil error confirms submission.
+func submitInbox(ctx context.Context, rc *rex.Client, tab rex.CreatedWindow, pid int, text string) (entered bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, inboxSubmitTimeout)
 	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	hub := filepath.Join(home, ".local/share/mise/shims/pager-hub")
-	out, err := run(ctx, raw, hub, "target-exec")
-	if err != nil {
-		// A pipe write can also raise PathError *after* the process started.
-		var lookup *exec.Error
-		var path *os.PathError
-		notStarted := errors.As(err, &lookup) || (errors.As(err, &path) && path.Op == "fork/exec")
-		if ctx.Err() != nil {
-			err = errors.Join(ctx.Err(), err)
+	sameAgent := func() error {
+		proc, err := rc.BlockProcess(ctx, tab.SessionID, tab.BlockID)
+		if err != nil {
+			return err
 		}
-		return !notStarted, fmt.Errorf("submit inbox to pager-hub: %w", err)
+		if reason := agentLiveReason(proc, ""); reason != "" {
+			return fmt.Errorf("%w: %s", errAgentNotLive, reason)
+		}
+		if proc.Foreground.PID != pid {
+			return fmt.Errorf("%w: another process took the foreground", errAgentNotLive)
+		}
+		return nil
 	}
-	var result struct {
-		Status string `json:"status"`
-		Detail string `json:"detail"`
+	draft, err := rc.Draft(ctx, tab.SessionID, tab.BlockID)
+	if err != nil {
+		return false, fmt.Errorf("read the input box: %w", err)
 	}
-	if err := json.Unmarshal(out, &result); err != nil {
-		return true, fmt.Errorf("read pager-hub inbox response: %w", err)
-	}
-	if result.Status == "retry" && result.Detail == errInboxDraft.Error() {
+	if draft != "" {
 		return false, errInboxDraft
 	}
-	switch result.Status {
-	case "retry":
-		return false, fmt.Errorf("%w: %s", errInboxRetry, result.Detail)
-	case "failed":
-		return false, fmt.Errorf("pager-hub inbox failed: %s", result.Detail)
-	case "submitted":
-		return true, nil
-	default:
-		return true, fmt.Errorf("unexpected pager-hub inbox status %q", result.Status)
+	if err := sameAgent(); err != nil {
+		return false, err
 	}
+	if err := rc.Paste(ctx, tab.SessionID, tab.BlockID, text); err != nil {
+		return false, fmt.Errorf("paste inbox: %w", err)
+	}
+	// An agent that exited meanwhile must not have a shell run the text.
+	if err := sameAgent(); err != nil {
+		return false, err
+	}
+	if err := rc.PressEnter(ctx, tab.SessionID, tab.BlockID); err != nil {
+		return true, fmt.Errorf("submit inbox: %w", err)
+	}
+	return true, nil
 }
 
 var alertDelivery = func(msg string) { alertCoordinatorDown(msg) }
@@ -344,13 +325,11 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 		if deliveryNow().Before(retryAfter) {
 			return 0, nil
 		}
-		if p.Sends >= deliveryMaxSends {
-			if !p.Alerted {
-				alertDelivery(fmt.Sprintf("%s has not taken %d inbox event(s) after %d sends; kept queued", spec.Role, len(events), p.Sends))
-				p.Alerted = true
-				_ = setPending(q, p)
-			}
-			return 0, nil
+		if p.Sends >= deliveryMaxSends && !p.Alerted {
+			alertDelivery(fmt.Sprintf("%s has not taken %d inbox event(s) after %d sends; kept queued", spec.Role, len(events), p.Sends))
+			p.Alerted = true
+			p.RetryAfter = deliveryNow().Add(deliverySlowRetry)
+			return 0, setPending(q, p)
 		}
 	}
 	// Otherwise (re-)send: nothing pending, the tab changed (a relaunched agent), or no take was seen.
@@ -377,42 +356,35 @@ func deliverBatch(ctx context.Context, rc *rex.Client, spec persistentTabSpec, t
 	if p != nil && p.BlockID == tab.BlockID {
 		sends = p.Sends + 1
 	}
-	job := inboxJob{
-		Action: "inbox", SessionID: tab.SessionID, BlockID: tab.BlockID,
-		PID: proc.Foreground.PID, Text: inbox.FormatBatchFor(spec.Target, events),
-	}
+	pid := proc.Foreground.PID
 	sentAt := deliveryNow()
-	// Once the subprocess starts, even a timeout or a crash could follow
-	// Enter. Only a definite refusal lets us restore the previous attempt.
+	// Recorded first: a runner that dies here may have pressed Enter. Only a definite refusal restores the previous
+	// attempt.
 	np := &pendingDelivery{
-		SessionID: tab.SessionID, BlockID: tab.BlockID, PID: job.PID,
+		SessionID: tab.SessionID, BlockID: tab.BlockID, PID: pid,
 		NextLine: nextLine, Count: len(events), SentAt: sentAt, Sends: sends, Entered: true,
-		// A crash during submit can leave a child still sending.
 		RetryAfter: sentAt.Add(inboxSubmitTimeout + deliveryResendAfter),
 	}
 	if err := setPending(q, np); err != nil {
 		return 0, err
 	}
-	mayHaveEntered, err := submitInbox(ctx, rc.Exec, job)
+	mayHaveEntered, err := submitInbox(ctx, rc, tab, pid, inbox.FormatBatchFor(spec.Target, events))
 	if !mayHaveEntered {
 		restoreErr := setPending(q, p)
 		if errors.Is(err, errInboxDraft) {
 			alertBlockedDrain(spec.Role, len(events), "Send your draft or save it and clear the Rex input box to resume delivery.")
 			return 0, restoreErr
 		}
-		if errors.Is(err, errInboxRetry) && restoreErr == nil {
-			return 0, err
-		}
 		err = errors.Join(err, restoreErr)
 	} else {
 		// Keep the original turn baseline but wait a full retry interval
-		// from completion, even when the hub reply was lost.
+		// from completion, even when Rex did not confirm Enter.
 		np.Submitted = err == nil
 		np.RetryAfter = deliveryNow().Add(deliveryResendAfter)
 		err = errors.Join(err, setPending(q, np))
 	}
 	if err != nil {
-		alertBlockedDrain(spec.Role, len(events), "Inbox delivery could not be confirmed. Check that pager-hub is installed and responding.")
+		alertBlockedDrain(spec.Role, len(events), "Inbox delivery could not be confirmed. Check the Rex tab.")
 		return 0, err
 	}
 	if !np.waitTaken(ctx, rc, tab, deliveryWait) {
