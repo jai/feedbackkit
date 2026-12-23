@@ -363,6 +363,7 @@ func TestPRHub188AliasBeforeAnchorFailsInsteadOfDroppingALane(t *testing.T) {
 	for _, workflow := range []string{
 		"on:\n  push:\n    paths: *shared\n  pull_request:\n    paths: &shared\n      - src/**\n",
 		"on:\n  pull_request:\n    paths: *shared\n  push:\n    paths: &shared\n      - src/**\n",
+		"on:\n  push:\n  pull_request:\n    paths: *shared\n  pull_request_target:\n    paths: &shared\n      - src/**\n",
 	} {
 		got, err := Lanes(map[string]string{"example.yml": workflow}, []string{"src/main.go"}, "main")
 		if err == nil || !strings.Contains(err.Error(), "example.yml") || len(got) != 0 {
@@ -371,27 +372,51 @@ func TestPRHub188AliasBeforeAnchorFailsInsteadOfDroppingALane(t *testing.T) {
 	}
 }
 
+func TestPRHub188WorkflowYAMLShapes(t *testing.T) {
+	for _, text := range []string{
+		"on:\n  push: {branches: [main]}\n  workflow_dispatch:\n",
+		"on: {push: {branches: [main]}, workflow_dispatch: null}\n",
+		"on:\n  pull_request: &trigger {branches: [main]}\n  push: *trigger\n  workflow_dispatch:\n",
+	} {
+		got, err := ParseTriggers(text, "example.yml")
+		want := Triggers{Push: map[string][]string{"branches": {"main"}}, Dispatch: true}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: got %+v, %v; want %+v", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"on:\n  - push\n  - workflow_dispatch\n", "on: [push, workflow_dispatch]\n"} {
+		got, err := ParseTriggers(text, "example.yml")
+		if err != nil || got.Push == nil || !got.Dispatch {
+			t.Errorf("%q: got %+v, %v", text, got, err)
+		}
+	}
+}
+
 func TestAFilterItCantReadFailsInsteadOfDroppingALane(t *testing.T) {
 	for text, want := range map[string]string{
-		"jobs: {}\n":                                          "no top-level on:",
-		"on:\n  push:\n    types: [x]\n":                      "can't read",
-		"on:\n  push:\n    paths: [\"app/**\" x, b]\n":        "can't read the list",
-		"on:\n  push:\n    paths: [a,, b]\n":                  "empty pattern",
-		"on:\n  push:\n    paths: app/**\n":                   "expected a [..] list",
-		"on:\n  push:\n    paths:\n":                          "no patterns",
-		"on:\n  push:\n    paths: [a\n":                       "unterminated",
-		"on:\n  push: {branches: [main]}\n":                   "inline value",
-		"on:\n  push:\n    paths:\n      - !docs/**\n":        "quote the pattern",
-		"on:\n  push:\n    paths: [*.md]\n":                   "quote the pattern",
-		"on:\n  push:\n    paths: [a]\n    paths: [b]\n":      "given twice",
-		"on:\n  push:\n    paths: [\"a\\\\b\"]\n":             "can't read",
-		"on: {push: {}}\n":                                    "can't read",
-		"on:\n  push:\n   paths: [a]\n    branches: [main]\n": "can't read",
-		"on:\n\tpush:\n":                                      "tab",
-		"on:\n  push:\n    paths:\n      - foo:\n":            "can't read",
-		"on:\n  - push\n":                                     "unexpected line",
+		"jobs: {}\n":                                                                             "no top-level on:",
+		"on:\n  push:\n    types: [x]\n":                                                         "unsupported filter",
+		"on:\n  push:\n    paths: [\"app/**\" x, b]\n":                                           "invalid workflow YAML",
+		"on:\n  push:\n    paths: [a,, b]\n":                                                     "invalid workflow YAML",
+		"on:\n  push:\n    paths: app/**\n":                                                      "expected a list",
+		"on:\n  push:\n    paths:\n":                                                             "expected a list",
+		"on:\n  push:\n    paths: [a\n":                                                          "invalid workflow YAML",
+		"on:\n  push:\n    paths:\n      - !docs/**\n":                                           "expected a nonempty string pattern",
+		"on:\n  push:\n    paths: [*.md]\n":                                                      "invalid workflow YAML",
+		"on:\n  push:\n    paths: [a]\n    paths: [b]\n":                                         "given twice",
+		"on:\n  push:\n    paths: [\"a\\\\b\"]\n":                                                "can't read escaped pattern",
+		"on:\n  push:\n   paths: [a]\n    branches: [main]\n":                                    "invalid workflow YAML",
+		"on:\n\tpush:\n":                                                                         "invalid workflow YAML",
+		"on:\n  push:\n    paths:\n      - foo:\n":                                               "expected a nonempty string pattern",
+		"on:\n  push:\n    paths: *missing\n":                                                    "invalid workflow YAML",
+		"on:\n  pull_request:\n    paths: &shared src/**\n  push:\n    paths: *shared\n":         "expected a list",
+		"on:\n  pull_request:\n    paths: &shared [src/**, null]\n  push:\n    paths: *shared\n": "expected a nonempty string pattern",
+		"on: {push: {}}\non: pull_request\n":                                                     "given twice",
+		"on: {push: {}, push: {}}\n":                                                             "given twice",
+		"on: push\n---\non: pull_request\n":                                                      "expected a single YAML document",
+		"on: push\njobs: [bad\n":                                                                 "invalid workflow YAML",
 	} {
-		if _, err := ParseTriggers(text, "x.yml"); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := ParseTriggers(text, "example.yml"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "example.yml") {
 			t.Errorf("%q: err = %v, want %q", text, err, want)
 		}
 	}

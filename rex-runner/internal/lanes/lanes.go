@@ -11,9 +11,12 @@ package lanes
 
 import (
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
+
+	"go.yaml.in/yaml/v4"
 )
 
 // Filter keys GitHub reads under on.push.
@@ -173,341 +176,163 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 	return out, nil
 }
 
-var (
-	onKey      = regexp.MustCompile(`^(?:on|"on"|'on'):(?:\s+(.*))?$`)
-	mappingKey = regexp.MustCompile(`^([\w-]+|"[\w-]+"|'[\w-]+'):(?:\s+(.*))?$`)
-)
-
-// ParseTriggers reads a workflow's `on`: the scalar (`on: push`), list (`on: [push, workflow_dispatch]`) and block
-// forms, with push filters as flow lists (`paths: ["a/**", b]`, one or several lines) or block lists (`- a/**`). Any
-// shape of on.push it can't read is an error, so a lane is never dropped by a misreading.
+// ParseTriggers decodes the entire YAML document, including anchors and aliases,
+// then reads only the event names and push filters used to determine lanes.
+// An unsupported shape is an error, so a lane is never dropped by a misreading.
 func ParseTriggers(text, file string) (Triggers, error) {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	start := -1
-	var inline string
-	for i, line := range lines {
-		if m := onKey.FindStringSubmatch(line); m != nil {
-			start, inline = i, stripComment(m[1])
-			break
-		}
+	decoder := yaml.NewDecoder(strings.NewReader(text))
+	var document, extra yaml.Node
+	if err := decoder.Decode(&document); err != nil {
+		return Triggers{}, fmt.Errorf("%s: invalid workflow YAML: %w", file, err)
 	}
-	if start < 0 {
+	if err := decoder.Decode(&extra); err == nil {
+		return Triggers{}, fmt.Errorf("%s: expected a single YAML document", file)
+	} else if err != io.EOF {
+		return Triggers{}, fmt.Errorf("%s: invalid workflow YAML: %w", file, err)
+	}
+	if len(document.Content) != 1 {
 		return Triggers{}, fmt.Errorf("%s: no top-level on:", file)
 	}
-	if inline != "" {
-		events, err := inlineEvents(inline)
-		if err != nil {
-			return Triggers{}, fmt.Errorf("%s: on: %w", file, err)
-		}
-		t := Triggers{}
-		for _, e := range events {
-			switch e {
-			case "push":
-				t.Push = map[string][]string{}
-			case "workflow_dispatch":
-				t.Dispatch = true
-			}
-		}
-		return t, nil
+	root, err := mapping(document.Content[0], "workflow")
+	if err != nil {
+		return Triggers{}, fmt.Errorf("%s: %w", file, err)
 	}
-	type event struct {
-		name   string
-		inline string
-		lines  []string
+	on, ok := root["on"]
+	if !ok {
+		return Triggers{}, fmt.Errorf("%s: no top-level on:", file)
 	}
-	var events []*event
-	indent := -1
-	for _, line := range lines[start+1:] {
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "\t") {
-			return Triggers{}, fmt.Errorf("%s: tab indentation in on:", file)
-		}
-		lead := len(line) - len(strings.TrimLeft(line, " "))
-		if lead == 0 {
-			break
-		}
-		if indent < 0 {
-			indent = lead
-		}
-		switch {
-		case lead == indent && !strings.HasPrefix(strings.TrimSpace(line), "- "):
-			m := mappingKey.FindStringSubmatch(strings.TrimSpace(line))
-			if m == nil {
-				return Triggers{}, fmt.Errorf("%s: unexpected line in on: %q", file, line)
-			}
-			events = append(events, &event{name: strings.Trim(m[1], `"'`), inline: stripComment(m[2])})
-		case len(events) > 0 && (lead > indent || strings.HasPrefix(strings.TrimSpace(line), "- ")):
-			// An event's own lines, including a block list at the event's indent (`schedule:` then `- cron:`).
-			e := events[len(events)-1]
-			e.lines = append(e.lines, line)
-		default:
-			return Triggers{}, fmt.Errorf("%s: unexpected line in on: %q", file, line)
-		}
+	triggers, err := parseEvents(on)
+	if err != nil {
+		return Triggers{}, fmt.Errorf("%s: %w", file, err)
 	}
-	if len(events) == 0 {
-		return Triggers{}, fmt.Errorf("%s: on: has no events", file)
-	}
-	t := Triggers{}
-	for _, e := range events {
-		switch e.name {
-		case "workflow_dispatch":
-			t.Dispatch = true
+	return triggers, nil
+}
+
+var eventName = regexp.MustCompile(`^[\w-]+$`)
+
+func parseEvents(on *yaml.Node) (Triggers, error) {
+	on = aliasTarget(on)
+	triggers := Triggers{}
+	addEvent := func(name string) error {
+		if !eventName.MatchString(name) {
+			return fmt.Errorf("on: invalid event name %q", name)
+		}
+		switch name {
 		case "push":
-			if t.Push != nil {
-				return Triggers{}, fmt.Errorf("%s: on.push given twice", file)
+			triggers.Push = map[string][]string{}
+		case "workflow_dispatch":
+			triggers.Dispatch = true
+		}
+		return nil
+	}
+	switch on.Kind {
+	case yaml.ScalarNode:
+		if !isString(on) || on.Value == "" {
+			return Triggers{}, fmt.Errorf("on: expected an event name")
+		}
+		if err := addEvent(on.Value); err != nil {
+			return Triggers{}, err
+		}
+	case yaml.SequenceNode:
+		if on.ShortTag() != "!!seq" || len(on.Content) == 0 {
+			return Triggers{}, fmt.Errorf("on: expected a nonempty list of event names")
+		}
+		for _, item := range on.Content {
+			item = aliasTarget(item)
+			if !isString(item) || item.Value == "" {
+				return Triggers{}, fmt.Errorf("on: expected an event name in the list")
 			}
-			switch e.inline {
-			case "", "{}", "null", "~":
-			default:
-				return Triggers{}, fmt.Errorf("%s: on.push has an inline value this command can't read: %q", file, e.inline)
+			if err := addEvent(item.Value); err != nil {
+				return Triggers{}, err
 			}
-			push, err := parsePush(e.lines, file)
+		}
+	case yaml.MappingNode:
+		events, err := mapping(on, "on")
+		if err != nil {
+			return Triggers{}, err
+		}
+		if len(events) == 0 {
+			return Triggers{}, fmt.Errorf("on: has no events")
+		}
+		for name := range events {
+			if err := addEvent(name); err != nil {
+				return Triggers{}, err
+			}
+		}
+		if push, ok := events["push"]; ok {
+			triggers.Push, err = parsePush(push)
 			if err != nil {
 				return Triggers{}, err
 			}
-			t.Push = push
 		}
+	default:
+		return Triggers{}, fmt.Errorf("on: expected an event name, list or mapping")
 	}
-	return t, nil
+	return triggers, nil
 }
 
-func parsePush(lines []string, file string) (map[string][]string, error) {
+func parsePush(node *yaml.Node) (map[string][]string, error) {
 	push := map[string][]string{}
-	indent := -1
-	var key string   // the filter whose list is being read
-	var open string  // a flow list still missing its `]`
-	pending := false // key has no value yet: block items follow
-	finish := func() error {
-		if open != "" {
-			return fmt.Errorf("%s: on.push.%s: unterminated [..] list", file, key)
-		}
-		if pending && len(push[key]) == 0 {
-			return fmt.Errorf("%s: on.push.%s has no patterns", file, key)
-		}
-		pending = false
-		return nil
+	node = aliasTarget(node)
+	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!null" {
+		return push, nil
 	}
-	for _, line := range lines {
-		lead := len(line) - len(strings.TrimLeft(line, " "))
-		body := strings.TrimSpace(line)
-		if open != "" {
-			open += " " + stripLineComment(body)
-			if items, done, err := flowList(open); err != nil {
-				return nil, fmt.Errorf("%s: on.push.%s: %w", file, key, err)
-			} else if done {
-				push[key], open = items, ""
-			}
-			continue
-		}
-		if indent < 0 {
-			indent = lead
-		}
-		item := strings.HasPrefix(body, "- ") || body == "-"
-		switch {
-		case item && pending && lead >= indent:
-			value, err := scalar(strings.TrimSpace(strings.TrimPrefix(body, "-")))
-			if err != nil {
-				return nil, fmt.Errorf("%s: on.push.%s: %w", file, key, err)
-			}
-			push[key] = append(push[key], value)
-		case lead == indent && !item:
-			if err := finish(); err != nil {
-				return nil, err
-			}
-			m := mappingKey.FindStringSubmatch(body)
-			if m == nil || !pushFilters[strings.Trim(m[1], `"'`)] {
-				return nil, fmt.Errorf("%s: on.push line this command can't read: %q", file, line)
-			}
-			key = strings.Trim(m[1], `"'`)
-			if _, dup := push[key]; dup {
-				return nil, fmt.Errorf("%s: on.push.%s given twice", file, key)
-			}
-			value := stripLineComment(m[2])
-			if value == "" || strings.HasPrefix(value, "#") {
-				push[key], pending = []string{}, true
-				continue
-			}
-			items, done, err := flowList(value)
-			if err != nil {
-				return nil, fmt.Errorf("%s: on.push.%s: %w", file, key, err)
-			}
-			if done {
-				push[key] = items
-			} else {
-				push[key], open = []string{}, value
-			}
-		default:
-			return nil, fmt.Errorf("%s: on.push line this command can't read: %q", file, line)
-		}
-	}
-	if err := finish(); err != nil {
+	filters, err := mapping(node, "on.push")
+	if err != nil {
 		return nil, err
+	}
+	for key, value := range filters {
+		if !pushFilters[key] {
+			return nil, fmt.Errorf("on.push.%s: unsupported filter", key)
+		}
+		value = aliasTarget(value)
+		if value.Kind != yaml.SequenceNode || value.ShortTag() != "!!seq" {
+			return nil, fmt.Errorf("on.push.%s: expected a list of patterns", key)
+		}
+		patterns := make([]string, 0, len(value.Content))
+		for _, item := range value.Content {
+			item = aliasTarget(item)
+			if !isString(item) || item.Value == "" {
+				return nil, fmt.Errorf("on.push.%s: expected a nonempty string pattern", key)
+			}
+			if strings.Contains(item.Value, "\\") {
+				return nil, fmt.Errorf("on.push.%s: can't read escaped pattern %q", key, item.Value)
+			}
+			patterns = append(patterns, item.Value)
+		}
+		push[key] = patterns
 	}
 	return push, nil
 }
 
-// flowList reads `[a, "b", 'c']` with an optional trailing comment. done is false when the `]` hasn't come yet.
-func flowList(text string) (items []string, done bool, err error) {
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, "[") {
-		return nil, false, fmt.Errorf("expected a [..] list or block list, got %q", text)
+func aliasTarget(node *yaml.Node) *yaml.Node {
+	if node.Kind == yaml.AliasNode {
+		return node.Alias
 	}
-	var (
-		cur   strings.Builder
-		quote byte
-		parts []string
-	)
-	end := -1
-	for i := 1; i < len(text) && end < 0; i++ {
-		c := text[i]
-		switch {
-		case quote != 0:
-			cur.WriteByte(c)
-			if c == quote {
-				if quote == '\'' && i+1 < len(text) && text[i+1] == '\'' {
-					cur.WriteByte(text[i+1])
-					i++
-				} else {
-					quote = 0
-				}
-			}
-		case c == '"' || c == '\'':
-			quote = c
-			cur.WriteByte(c)
-		case c == ',':
-			parts = append(parts, cur.String())
-			cur.Reset()
-		case c == ']':
-			parts = append(parts, cur.String())
-			end = i
-		case c == '[' || c == '{' || c == '}':
-			return nil, false, fmt.Errorf("can't read the list %q", text)
-		default:
-			cur.WriteByte(c)
-		}
-	}
-	if end < 0 {
-		if quote != 0 {
-			return nil, false, fmt.Errorf("can't read the list %q", text)
-		}
-		return nil, false, nil
-	}
-	if rest := strings.TrimSpace(text[end+1:]); rest != "" && !strings.HasPrefix(rest, "#") {
-		return nil, false, fmt.Errorf("can't read the list %q", text)
-	}
-	if len(parts) == 1 && strings.TrimSpace(parts[0]) == "" {
-		return []string{}, true, nil
-	}
-	for _, part := range parts {
-		value, err := scalar(strings.TrimSpace(part))
-		if err != nil {
-			return nil, false, fmt.Errorf("can't read the list %q: %w", text, err)
-		}
-		items = append(items, value)
-	}
-	return items, true, nil
+	return node
 }
 
-// scalar reads one quoted or plain YAML scalar with an optional trailing comment. A plain scalar that YAML would read
-// as something else (an alias, tag, anchor or block) is refused.
-func scalar(text string) (string, error) {
-	if text == "" {
-		return "", fmt.Errorf("empty pattern")
-	}
-	switch text[0] {
-	case '"':
-		end := strings.IndexByte(text[1:], '"')
-		if end < 0 || strings.Contains(text[1:end+1], `\`) {
-			return "", fmt.Errorf("can't read %s", text)
-		}
-		if rest := strings.TrimSpace(text[end+2:]); rest != "" && !strings.HasPrefix(rest, "#") {
-			return "", fmt.Errorf("can't read %s", text)
-		}
-		return text[1 : end+1], nil
-	case '\'':
-		var b strings.Builder
-		for i := 1; i < len(text); i++ {
-			if text[i] != '\'' {
-				b.WriteByte(text[i])
-				continue
-			}
-			if i+1 < len(text) && text[i+1] == '\'' {
-				b.WriteByte('\'')
-				i++
-				continue
-			}
-			if rest := strings.TrimSpace(text[i+1:]); rest != "" && !strings.HasPrefix(rest, "#") {
-				return "", fmt.Errorf("can't read %s", text)
-			}
-			return b.String(), nil
-		}
-		return "", fmt.Errorf("can't read %s", text)
-	case '*', '!', '&', '|', '>', '%', '@', '`', '{', '[', '-', '?', ':', ',', '#':
-		if text[0] != '-' || len(text) == 1 || text[1] == ' ' {
-			return "", fmt.Errorf("quote the pattern %s: YAML doesn't read it as plain text", text)
-		}
-	}
-	value := stripComment(text)
-	if strings.Contains(value, ": ") || strings.HasSuffix(value, ":") {
-		return "", fmt.Errorf("can't read %s", text)
-	}
-	return value, nil
+func isString(node *yaml.Node) bool {
+	return node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str"
 }
 
-// inlineEvents reads `on: push` or `on: [push, workflow_dispatch]`.
-func inlineEvents(text string) ([]string, error) {
-	if strings.HasPrefix(text, "[") {
-		items, done, err := flowList(text)
-		if err != nil {
-			return nil, err
+// mapping checks the keys before reading values, so duplicate filters and
+// unrecognized mapping constructs cannot silently override a trigger.
+func mapping(node *yaml.Node, context string) (map[string]*yaml.Node, error) {
+	node = aliasTarget(node)
+	if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
+		return nil, fmt.Errorf("%s: expected a mapping", context)
+	}
+	values := map[string]*yaml.Node{}
+	for i := 0; i < len(node.Content); i += 2 {
+		key := aliasTarget(node.Content[i])
+		if !isString(key) || key.Value == "" {
+			return nil, fmt.Errorf("%s: expected a nonempty string key", context)
 		}
-		if !done {
-			return nil, fmt.Errorf("unterminated list %q", text)
+		if _, duplicate := values[key.Value]; duplicate {
+			return nil, fmt.Errorf("%s.%s given twice", context, key.Value)
 		}
-		return items, nil
+		values[key.Value] = node.Content[i+1]
 	}
-	if len(text) > 1 && (text[0] == '"' || text[0] == '\'') && text[len(text)-1] == text[0] {
-		text = text[1 : len(text)-1]
-	}
-	if !regexp.MustCompile(`^[\w-]+$`).MatchString(text) {
-		return nil, fmt.Errorf("can't read %q", text)
-	}
-	return []string{text}, nil
-}
-
-// stripComment drops a trailing ` # comment` from a plain value.
-func stripComment(text string) string {
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "#") {
-		return ""
-	}
-	if i := strings.Index(text, " #"); i >= 0 {
-		text = text[:i]
-	}
-	if i := strings.Index(text, "\t#"); i >= 0 {
-		text = text[:i]
-	}
-	return strings.TrimSpace(text)
-}
-
-// stripLineComment drops a ` # comment` outside quotes from one line of YAML, so a comment inside a multi-line list
-// can't add patterns.
-func stripLineComment(text string) string {
-	var quote byte
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		switch {
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			}
-		case c == '"' || c == '\'':
-			quote = c
-		case c == '#' && (i == 0 || text[i-1] == ' ' || text[i-1] == '\t'):
-			return strings.TrimSpace(text[:i])
-		}
-	}
-	return strings.TrimSpace(text)
+	return values, nil
 }
