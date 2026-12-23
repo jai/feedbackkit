@@ -290,6 +290,44 @@ func TestBuilderBuildHostRule(t *testing.T) {
 	}
 }
 
+func TestPRHub188BuilderBuildHostCommand(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "config.json"), `{"build_host":{"lock":"/tmp/example-build.lock","command":" builder-build "}}`)
+	h := loadBuildHost(dir)
+	for _, onWorker := range []bool{false, true} {
+		got := builderBuildHostRule(h, onWorker)
+		for _, want := range []string{
+			"inside the checkout",
+			"`builder-build [--sim] -- <cmd>`",
+			"use `--sim` for simulator commands",
+			"shared lock",
+			"load gate",
+			"build products when HEAD changes",
+			"GitHub-hosted CI for UI",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("worker=%v: rule missing %q: %q", onWorker, want, got)
+			}
+		}
+		if strings.Contains(got, "lockf") || strings.Contains(got, "/tmp/example-build.lock") {
+			t.Errorf("worker=%v: rule still tells builders to take the lock directly: %q", onWorker, got)
+		}
+		if strings.Contains(got, "No builds, test suites or CI on this runner's host") == onWorker {
+			t.Errorf("worker=%v: wrong host restriction: %q", onWorker, got)
+		}
+	}
+	// An explicitly blank command behaves like the legacy configuration.
+	writeFile(t, filepath.Join(dir, "config.json"), `{"build_host":{"lock":"/tmp/example-build.lock","command":" "}}`)
+	blank := loadBuildHost(dir)
+	writeFile(t, filepath.Join(dir, "config.json"), `{"build_host":{"lock":"/tmp/example-build.lock"}}`)
+	legacy := loadBuildHost(dir)
+	for _, onWorker := range []bool{false, true} {
+		if got, want := builderBuildHostRule(blank, onWorker), builderBuildHostRule(legacy, onWorker); got != want {
+			t.Errorf("worker=%v: blank command changed legacy rule: %q; want %q", onWorker, got, want)
+		}
+	}
+}
+
 func TestPreseedClaudeOnboardingKeepsSymlinksShapesAndText(t *testing.T) {
 	dir, real := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(dir, ".claude.json"), `{}`)
