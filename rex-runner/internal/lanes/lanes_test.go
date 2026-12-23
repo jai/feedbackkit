@@ -314,6 +314,63 @@ func TestParseTriggersShapes(t *testing.T) {
 	}
 }
 
+func TestPRHub188WorkflowListAnchorsAndAliases(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		filter   string
+		patterns []string
+		matches  string
+		misses   string
+	}{
+		{"paths", "paths", []string{"src/**", "!src/docs/**"}, "src/main.go", "src/docs/a.md"},
+		{"paths-ignore", "paths-ignore", []string{"docs/**", "*.md"}, "src/main.go", "docs/a.md"},
+		{"branches", "branches", []string{"main", "release/**"}, "main", "develop"},
+	} {
+		for _, anchorEvent := range []string{"push", "pull_request"} {
+			t.Run(test.name+"/anchor-in-"+anchorEvent, func(t *testing.T) {
+				aliasEvent := "push"
+				if anchorEvent == "push" {
+					aliasEvent = "pull_request"
+				}
+				workflow := "on:\n  " + anchorEvent + ":\n    " + test.filter + ": &shared\n"
+				for _, pattern := range test.patterns {
+					workflow += "      - '" + pattern + "'\n"
+				}
+				workflow += "  " + aliasEvent + ":\n    " + test.filter + ": *shared\n  workflow_dispatch:\n"
+				triggers, err := ParseTriggers(workflow, "example.yml")
+				if err != nil || !triggers.Dispatch || !reflect.DeepEqual(triggers.Push[test.filter], test.patterns) {
+					t.Fatalf("triggers = %+v, %v; want %v", triggers, err, test.patterns)
+				}
+				for _, tc := range []struct {
+					value string
+					want  bool
+				}{{test.matches, true}, {test.misses, false}} {
+					branch, file := "main", tc.value
+					if test.filter == "branches" {
+						branch, file = tc.value, "src/main.go"
+					}
+					got, err := Lanes(map[string]string{"example.yml": workflow}, []string{file}, branch)
+					if err != nil || (len(got) == 1) != tc.want {
+						t.Errorf("lanes for %q = %v, %v; want lane = %v", tc.value, got, err, tc.want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPRHub188AliasBeforeAnchorFailsInsteadOfDroppingALane(t *testing.T) {
+	for _, workflow := range []string{
+		"on:\n  push:\n    paths: *shared\n  pull_request:\n    paths: &shared\n      - src/**\n",
+		"on:\n  pull_request:\n    paths: *shared\n  push:\n    paths: &shared\n      - src/**\n",
+	} {
+		got, err := Lanes(map[string]string{"example.yml": workflow}, []string{"src/main.go"}, "main")
+		if err == nil || !strings.Contains(err.Error(), "example.yml") || len(got) != 0 {
+			t.Errorf("lanes = %v, %v; want workflow error", got, err)
+		}
+	}
+}
+
 func TestAFilterItCantReadFailsInsteadOfDroppingALane(t *testing.T) {
 	for text, want := range map[string]string{
 		"jobs: {}\n":                                          "no top-level on:",
