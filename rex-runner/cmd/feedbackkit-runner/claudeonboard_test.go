@@ -316,6 +316,10 @@ func TestPRHub188BuilderBuildHostCommand(t *testing.T) {
 			t.Errorf("worker=%v: wrong host restriction: %q", onWorker, got)
 		}
 	}
+	writeFile(t, filepath.Join(dir, "config.json"), `{"build_host":{"command":"custom-build"}}`)
+	if got := builderBuildHostRule(loadBuildHost(dir), false); !strings.Contains(got, "`custom-build [--sim] -- <cmd>`") {
+		t.Errorf("rule ignores custom command: %q", got)
+	}
 	// An explicitly blank command behaves like the legacy configuration.
 	writeFile(t, filepath.Join(dir, "config.json"), `{"build_host":{"lock":"/tmp/example-build.lock","command":" "}}`)
 	blank := loadBuildHost(dir)

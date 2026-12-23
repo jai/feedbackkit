@@ -40,10 +40,11 @@ const builderRules = "\n\nStanding rules from feedbackkit-runner:\n" +
 	"`feedbackkit-runner report` call."
 
 // buildHostConfig is `build_host` in `<stateDir>/config.json`: where builders run builds and tests instead of the
-// runner's host. SSH is the ssh destination, Lock the lockf file every build there holds.
+// runner's host. Command names an optional helper that takes the shared lock and prepares the checkout.
 type buildHostConfig struct {
-	SSH  string `json:"ssh"`
-	Lock string `json:"lock"`
+	SSH     string `json:"ssh"`
+	Lock    string `json:"lock"`
+	Command string `json:"command"`
 }
 
 func loadBuildHost(stateDir string) buildHostConfig {
@@ -55,6 +56,7 @@ func loadBuildHost(stateDir string) buildHostConfig {
 	}
 	file.BuildHost.SSH = strings.TrimSpace(file.BuildHost.SSH)
 	file.BuildHost.Lock = strings.TrimSpace(file.BuildHost.Lock)
+	file.BuildHost.Command = strings.TrimSpace(file.BuildHost.Command)
 	return file.BuildHost
 }
 
@@ -66,27 +68,34 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+const builderHostedCI = "Prefer GitHub-hosted CI for UI tests and UI proof captures."
+
 // builderLoadGate is the load rule for builds on a shared build host.
 const builderLoadGate = "Start only when the 1-min load is under 80 and the 5-min under 100; stop if it stays over 100 for 60 s. " +
-	"Prefer GitHub-hosted CI for UI tests and UI proof captures."
+	builderHostedCI
 
 // builderBuildHostRule is the standing rule on where a builder runs builds, test suites and CI. A builder on a worker
-// already runs on a build host, so it is told to use the lock there; any other builder is told to keep them off the
+// already runs on a build host, so it is told to build there; any other builder is told to keep them off the
 // runner's host and use the configured build host.
 func builderBuildHostRule(h buildHostConfig, onWorker bool) string {
 	lock := "the build host's shared lock"
 	if h.Lock != "" {
 		lock = "`/usr/bin/lockf -k " + shellQuote(h.Lock) + " taskpolicy -b <cmd>`"
 	}
+	method := "inside the shared lock at low priority (" + lock + "). " + builderLoadGate
+	if h.Command != "" {
+		method = "from inside the checkout with `" + shellQuote(h.Command) + " [--sim] -- <cmd>` (use `--sim` for simulator commands). " +
+			"The helper takes the shared lock at low priority, applies the load gate, and removes stale build products when HEAD changes. " + builderHostedCI
+	}
 	if onWorker {
-		return "\n- Builds, test suites and CI on this host run only inside the shared lock at low priority (" + lock + "). " + builderLoadGate
+		return "\n- Builds, test suites and CI on this host run only " + method
 	}
 	where := "the build host your brief or the Orchestrator names"
 	if h.SSH != "" {
 		where = "the build host (`ssh " + h.SSH + "`)"
 	}
 	return "\n- No builds, test suites or CI on this runner's host. Run them on " + where +
-		" inside the shared lock at low priority (" + lock + "). " + builderLoadGate
+		" " + method
 }
 
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
