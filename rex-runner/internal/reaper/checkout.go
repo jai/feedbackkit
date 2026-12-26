@@ -21,6 +21,12 @@ func StrictGitCheck(ctx context.Context, dir string) (bool, string) {
 }
 
 func (tips verifiedOrigins) inspect(ctx context.Context, dir string, localOnly bool) (bool, string) {
+	return tips.inspectFilters(ctx, dir, localOnly, false)
+}
+
+// inspectFilters can accept a configured filter that applies to no file in the checkout.
+// Git LFS registers one for every repository on a machine, used or not.
+func (tips verifiedOrigins) inspectFilters(ctx context.Context, dir string, localOnly, unusedFilters bool) (bool, string) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	dir, err := filepath.EvalSymlinks(dir)
@@ -53,7 +59,15 @@ func (tips verifiedOrigins) inspect(ctx context.Context, dir string, localOnly b
 			return fmt.Errorf("unreadable git config: status not trustworthy")
 		}
 		if hasGitFilter(config, "clean", "smudge", "process") {
-			return fmt.Errorf("configured git filter: status not trustworthy")
+			filtered := "unchecked"
+			if unusedFilters {
+				if filtered, err = runGit(ctx, repo, "ls-files", "-z", "--", ".", ":(exclude,attr:!filter)"); err != nil {
+					return fmt.Errorf("cannot check which files a git filter changes")
+				}
+			}
+			if filtered != "" {
+				return fmt.Errorf("configured git filter: status not trustworthy")
+			}
 		}
 		status, err := runGit(ctx, repo, "status", "--porcelain", "--untracked-files=normal")
 		if err != nil || strings.TrimSpace(status) != "" {
