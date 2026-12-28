@@ -10,9 +10,7 @@ import { dirname, join } from "node:path";
 const root = join(import.meta.dirname, "..");
 const { version, sha256 } = JSON.parse(readFileSync(join(root, ".apple-lint.json"), "utf8"));
 if (!/^v\d+\.\d+\.\d+$/.test(version) || !/^[0-9a-f]{64}$/.test(sha256)) {
-  throw new Error(
-    '.apple-lint.json: pin "version" (vX.Y.Z) and "sha256" (SHA256SUMS of that release)',
-  );
+  throw new Error('.apple-lint.json: pin "version" (vX.Y.Z) and "sha256" (SHA256SUMS of that release)');
 }
 const matches = (bytes, expected) => createHash("sha256").update(bytes).digest("hex") === expected;
 
@@ -70,12 +68,7 @@ if (mode === "--check-swiftlint" || mode === "--update-swiftlint") {
 }
 
 async function runAppleLint() {
-  const file = join(
-    process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"),
-    "apple-lint",
-    version,
-    "apple-lint.mjs",
-  );
+  const file = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "apple-lint", version, "apple-lint.mjs");
 
   if (!existsSync(file) || !matches(readFileSync(file), sha256)) {
     const url = `https://raw.githubusercontent.com/jai/apple-lint/${version}/bin/apple-lint.mjs`;

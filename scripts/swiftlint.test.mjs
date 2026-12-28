@@ -57,7 +57,7 @@ test("a remote parent or a stale apple-lint version fails the check", (t) => {
   assert.match(remote.stderr, /only parent/);
   copyFileSync(join(root, ".swiftlint.yml"), config);
 
-  appendFileSync(config, 'child_config: https://example.invalid/child.yml\n');
+  appendFileSync(config, "child_config: https://example.invalid/child.yml\n");
   const child = check(dir);
   assert.equal(child.status, 1);
   assert.match(child.stderr, /only parent/);
