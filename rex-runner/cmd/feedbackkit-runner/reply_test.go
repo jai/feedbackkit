@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
@@ -187,5 +188,41 @@ func TestTitleIntentOfIsDecidedForEveryFlagCombination(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestIssue99ReplyRejectsFollowupCommitWithoutChangingLocalParent(t *testing.T) {
+	const parent = "fb_0123456789abcdef"
+	sha := strings.Repeat("b", 40)
+	oldGH := ghAPI
+	defer func() { ghAPI = oldGH }()
+	ghAPI = func(repo, path string) ([]byte, error) {
+		return []byte(`{"sha":"` + sha + `","html_url":"https://github.com/acme/notes/commit/` + sha + `","commit":{"message":"Lint"}}`), nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/runner/agent" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, `{"error":"Commit belongs to a follow-up."}`, http.StatusConflict)
+	}))
+	defer srv.Close()
+	cfg := config.Config{StateDir: t.TempDir(), WorkerURL: srv.URL, RunnerToken: "tok"}
+	original := state.ChatRecord{
+		ChatID: parent, App: "notes", Login: "test", Shipped: json.RawMessage(`{"commits":[],"prs":[]}`),
+	}
+	if err := state.SaveChat(cfg.StateDir, original); err != nil {
+		t.Fatal(err)
+	}
+	err := cmdReply(context.Background(), cfg, []string{
+		"--chat", parent, "--ship", "acme/notes@" + sha[:8], "--text", "Shipped",
+	})
+	if err == nil || !strings.Contains(err.Error(), "follow-up") {
+		t.Fatalf("expected follow-up conflict, got %v", err)
+	}
+	stored, err := state.LoadChat(cfg.StateDir, parent)
+	if err != nil || string(stored.Shipped) != string(original.Shipped) || len(stored.Messages) != 0 {
+		t.Fatalf("rejected reply modified local parent: %+v, %v", stored, err)
 	}
 }

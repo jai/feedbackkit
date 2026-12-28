@@ -692,6 +692,43 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal(released.entries[0].merged_at, Date.parse(release.merged_at));
   assert.equal(released.entries[0].verified_sha, SHA_2);
   assert.deepEqual(released.entries[1], original);
+
+  // A parent reply resolves the full commit even when the follow-up reported only a prefix.
+  const reply = {
+    ...agent,
+    messages: [{ id: "reply", text: "Also shipped", at: "2026-12-04T12:01:00Z" }],
+    shipped: {
+      commits: [
+        ...shipped.commits,
+        {
+          sha: SHA_2,
+          title: "fix(worker): lint",
+          at: release.merged_at,
+          url: `https://github.com/acme/kit/commit/${SHA_2}`,
+          ci: "success",
+          release: {
+            tag: release.release_tag,
+            name: release.release_name,
+            url: release.release_url,
+            prerelease: false,
+            published_at: release.release_published_at,
+          },
+        },
+      ],
+      prs: [],
+    },
+  };
+  const sendReply = () => fromRunner(e, "/runner/agent", { body: JSON.stringify(reply) });
+  const chatBefore = DB.sqlite.prepare("SELECT agent, seq FROM chats WHERE id = ?").get(id);
+  for (const sha of [SHA_2, SHA_2.slice(0, 8)]) {
+    assert.equal((await post({ chat_id: followup, verified_sha: sha })).status, 200);
+    const rejected = await sendReply();
+    assert.equal(rejected.status, 409);
+    assert.match((await rejected.json()).error, /follow-up/);
+    assert.deepEqual(DB.sqlite.prepare("SELECT agent, seq FROM chats WHERE id = ?").get(id), chatBefore);
+    assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM agent_messages WHERE chat = ?").get(id)?.n, 0);
+    assert.deepEqual((await feed()).entries.find((row: { chat_id: string }) => row.chat_id === id), original);
+  }
   assert.equal((await post({ chat_id: followup, verified_sha: SHA_3 })).status, 200);
   assert.equal((await feed()).entries[0].release_tag, null);
   assert.equal((await post(release)).status, 409);
