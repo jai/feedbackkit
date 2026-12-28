@@ -1416,9 +1416,27 @@ export async function runnerAgent(
   if (!before) {
     return 404;
   }
-  // Follow-up activity can carry a stale snapshot of the parent's shipped commits.
+  // Patch only activity at write time. A concurrent release can change the parent's shipped commits
+  // between the read above and this statement.
   if (followupActivity) {
-    agent.shipped = before.agent?.shipped;
+    const changed = before.agent?.isWorking !== agent.isWorking || before.agent?.activity !== agent.activity;
+    await store.db
+      .prepare(
+        "UPDATE chats SET agent = json_set(COALESCE(agent, ?), '$.isWorking', json(?), '$.activity', ?, '$.updatedAt', ?)," +
+          " seq = seq + ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
+      )
+      .bind(
+        JSON.stringify({ messages: [], thread: null }),
+        JSON.stringify(agent.isWorking),
+        agent.activity,
+        agent.updatedAt,
+        changed ? 1 : 0,
+        chat,
+        store.app,
+        store.login,
+      )
+      .run();
+    return 200;
   }
   // A title the table refuses (a second `--title`, or any agent's over the sender's own name) changes nothing.
   const named =
@@ -1481,7 +1499,7 @@ export async function runnerAgent(
         store.login,
       ),
   );
-  if (!followupActivity && agent.shipped && agent.shipped.commits.length > 0) {
+  if (agent.shipped && agent.shipped.commits.length > 0) {
     writes.push(
       buildAutoChangelogUpsert(store.db, {
         chatId: chat,
@@ -1496,7 +1514,7 @@ export async function runnerAgent(
         now: agent.updatedAt,
       }),
     );
-  } else if (!followupActivity && area !== undefined) {
+  } else if (area !== undefined) {
     writes.push(store.db.prepare("UPDATE changelog_entries SET area = ? WHERE chat_id = ?").bind(area, chat));
   }
   await store.db.batch(writes);

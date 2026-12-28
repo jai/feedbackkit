@@ -237,7 +237,7 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 			actPtr = &s
 		}
 		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
-		if err := wc.PostAgent(ctx, worker.AgentSidePayload{
+		payload := worker.AgentSidePayload{
 			App:              rec.App,
 			Login:            rec.Login,
 			Chat:             rec.ChatID,
@@ -245,10 +245,13 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 			IsWorking:        working,
 			Activity:         actPtr,
 			Thread:           nil,
-			Shipped:          rec.Shipped,
 			FollowupActivity: followup,
 			Asks:             rec.Asks,
-		}); err != nil {
+		}
+		if !followup {
+			payload.Shipped = rec.Shipped
+		}
+		if err := wc.PostAgent(ctx, payload); err != nil {
 			return err
 		}
 		rec.Working = working

@@ -277,7 +277,7 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if activity.Chat != base || !activity.FollowupActivity {
+	if activity.Chat != base || !activity.FollowupActivity || len(activity.Shipped) != 0 {
 		t.Fatalf("expected activity-only update for parent %s, got %+v", base, activity)
 	}
 	if entries[base] != "iOS" {
@@ -288,6 +288,20 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	}
 	if entryBody["builder_agent"] != "codex" || entryBody["builder_model"] != "gpt-5-codex" {
 		t.Fatalf("expected builder attribution from run.json, got %+v", entryBody)
+	}
+}
+
+func TestIssue99ChangelogRunIDs(t *testing.T) {
+	const base = "fb_0123456789abcdef"
+	for _, id := range []string{base, base + "_lint", base + "-fix_2", base + "_" + strings.Repeat("x", 60)} {
+		if !changelogChatIDRe.MatchString(id) {
+			t.Errorf("rejected %q", id)
+		}
+	}
+	for _, id := range []string{base + "_", base + "_../bad", base + "_" + strings.Repeat("x", 61)} {
+		if changelogChatIDRe.MatchString(id) {
+			t.Errorf("accepted %q", id)
+		}
 	}
 }
 
