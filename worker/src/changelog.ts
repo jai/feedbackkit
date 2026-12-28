@@ -1563,7 +1563,10 @@ export async function changelogJsonResponse(
   // page alone. `shipped` is pulled out in SQL: the agent JSON also carries the whole transcript.
   const [entryRes, chatImgCountRes, clMediaCountRes] = await Promise.all([
     env.DB.prepare(
-      "SELECT ce.*, c.created_at AS chat_created_at," +
+      "SELECT ce.chat_id, ce.parent_chat_id, ce.app, ce.headline, ce.summary, ce.category, ce.area," +
+        " ce.release_tag, ce.release_name, ce.release_url, ce.release_published_at, ce.track, ce.verified_sha," +
+        " ce.platform, ce.grade, ce.hidden, ce.shipped_at, ce.opened_at, ce.merged_at, ce.released_at," +
+        " ce.builder_agent, ce.builder_model, ce.updated_at, c.created_at AS chat_created_at," +
         " CASE WHEN ce.chat_id = c.id THEN c.area END AS chat_area," +
         " CASE WHEN ce.chat_id = c.id AND json_valid(c.agent) THEN json_extract(c.agent, '$.shipped') END AS shipped_json" +
         ` FROM changelog_entries ce JOIN active_chats c ON c.id = ce.parent_chat_id ${whereSql}` +

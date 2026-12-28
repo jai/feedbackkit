@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { purgeDeletedChats } from "../../src/deletion.ts";
 import { type FeatureKitEnv, serveFeatureKit } from "../../src/featurekit.ts";
 import { memoryBucket, memoryD1 } from "./d1.ts";
 
@@ -543,7 +545,10 @@ test("changelog.json returns a focus entry beyond the first page, with media loa
 });
 
 test("issue99 follow-up reports preserve the released entry, its area and proof", async () => {
-  const e = makeEnv();
+  const migration = "0015_changelog_followups.sql";
+  const DB = memoryD1(migration);
+  const FEEDBACK = memoryBucket();
+  const e = { ...makeEnv(), DB, FEEDBACK };
   const { id } = await (await fromApp(e, "/feedback", "octocat", { text: "Original change" })).json();
   const followup = id + "_lint";
   const shipped = {
@@ -574,14 +579,31 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
       body: PNG_BYTES,
     });
   const feed = async (query = "") =>
-    (await serveFeatureKit(new Request("https://kit.example/changelog.json" + query, {
-      headers: { Authorization: "Bearer admin" },
-    }), e)).json();
+    (
+      await serveFeatureKit(
+        new Request("https://kit.example/changelog.json" + query, {
+          headers: { Authorization: "Bearer admin" },
+        }),
+        e,
+      )
+    ).json();
 
   assert.equal((await fromRunner(e, "/runner/agent", { body: JSON.stringify(agent) })).status, 200);
   assert.equal((await post({ chat_id: id, platform: "iOS", area: "Alerts" })).status, 200);
   assert.equal((await upload(id)).status, 200);
+  const beforeMigration = await DB.prepare(
+    "SELECT headline, release_tag, verified_sha, platform FROM changelog_entries WHERE chat_id = ?",
+  )
+    .bind(id)
+    .first();
+  DB.sqlite.exec(readFileSync(new URL("../../migrations/" + migration, import.meta.url), "utf8"));
   const original = (await feed()).entries[0];
+  assert.deepEqual(beforeMigration, {
+    headline: original.headline,
+    release_tag: original.release_tag,
+    verified_sha: original.verified_sha,
+    platform: original.platform,
+  });
   assert.equal(original.release_tag, "v1.0.0");
   assert.equal(original.after_media.length, 1);
 
@@ -599,9 +621,14 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
 
   const update = { chat_id: followup, headline: "Lint cleanup", area: "Workspaces", verified_sha: SHA_2 };
   assert.equal((await post(update)).status, 200);
-  assert.equal((await fromRunner(e, "/runner/agent", {
-    body: JSON.stringify({ ...agent, isWorking: true, activity: "Review", followup_activity: true }),
-  })).status, 200);
+  assert.equal(
+    (
+      await fromRunner(e, "/runner/agent", {
+        body: JSON.stringify({ ...agent, isWorking: true, activity: "Review", followup_activity: true }),
+      })
+    ).status,
+    200,
+  );
   const page = await feed("?limit=1");
   assert.equal(page.total_count, 2);
   assert.equal(page.entries[0].platform, "CLI");
@@ -610,12 +637,15 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   const next = await feed("?limit=1&cursor=" + encodeURIComponent(page.next_cursor) + "&focus=" + followup);
   assert.equal(next.focus_entry.chat_id, followup);
   assert.deepEqual(next.entries[0], original);
-  assert.equal((await e.DB.prepare("SELECT area FROM chats WHERE id = ?").bind(id).first("area")), "Alerts");
+  assert.equal(await e.DB.prepare("SELECT area FROM chats WHERE id = ?").bind(id).first("area"), "Alerts");
   assert.equal((await post({ chat_id: id + "_../bad" })).status, 400);
   assert.equal((await post({ chat_id: "fb_ffffffffffffffff_lint" })).status, 404);
   assert.equal((await upload(id + "_")).status, 400);
 
-  await e.DB.prepare("DELETE FROM chats WHERE id = ?").bind(id).run();
+  await e.DB.prepare("UPDATE chats SET deleted_at = 1 WHERE id = ?").bind(id).run();
+  assert.equal((await feed()).total_count, 0);
+  assert.equal(await purgeDeletedChats(DB, FEEDBACK, Date.now()), 1);
+  assert.equal(FEEDBACK.objects.size, 0);
   assert.equal(await e.DB.prepare("SELECT COUNT(*) AS n FROM changelog_entries").first("n"), 0);
   assert.equal(await e.DB.prepare("SELECT COUNT(*) AS n FROM changelog_media").first("n"), 0);
 });

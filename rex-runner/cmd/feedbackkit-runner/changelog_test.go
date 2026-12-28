@@ -320,7 +320,7 @@ func TestReportChangelogLinkUsesPublicBaseURL(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending=%d err=%v", len(pending), err)
 	}
-	want := "changelog updated -> https://feedback.example.com/changelog#" + chatID
+	want := "changelog updated -> https://feedback.example.com/changelog#" + chatID + "_followup"
 	if pending[0].Attachments != want {
 		t.Fatalf("attachments = %q, want %q", pending[0].Attachments, want)
 	}
