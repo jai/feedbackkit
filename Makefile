@@ -26,7 +26,8 @@ RUFF        := $(X) ruff@0.17.5 -- ruff
 # pipx: tools need uv on the machine: pin it in the repo's mise.toml or .tool-versions (uv 0.9 or later).
 PYREFLY     := $(X) pipx:pyrefly@1.4.1 -- pyrefly
 SWIFTFORMAT := $(X) swiftformat@0.64.7 -- swiftformat
-SWIFTLINT := $(X) swiftlint@0.65.1 -- swiftlint
+APPLE_LINT := $(RUN) node scripts/apple-lint.mjs
+SWIFTLINT := $(APPLE_LINT) --check-swiftlint && $(X) swiftlint@0.65.1 -- swiftlint
 PYTHON := .venv/bin/python -I
 unexport $(shell git rev-parse --local-env-vars 2>/dev/null)
 
@@ -46,7 +47,8 @@ kit-fmt:
 kit-lint:
 	$(SWIFTFORMAT) Sources Tests Demo runner/MenuBar Package.swift --lint
 	$(SWIFTLINT) lint --strict --quiet
-	$(RUN) node scripts/apple-lint.mjs
+	$(X) node@26.13.1 swiftlint@0.65.1 -- node --test scripts/swiftlint.test.mjs
+	$(APPLE_LINT)
 kit-typecheck:
 	swift build -j $(JOBS)
 kit-test:

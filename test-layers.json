@@ -45,7 +45,7 @@
     {
       "component": "repo",
       "layer": "lint-tooling",
-      "include": ["scripts/test_*.py"]
+      "include": ["scripts/swiftlint.test.mjs", "scripts/test_*.py"]
     }
   ],
   "exclude": ["**/node_modules/**", "Tests/FeedbackKitTestSupport/**"],

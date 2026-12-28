@@ -16,7 +16,7 @@
 set -euo pipefail
 
 paths=(Sources Tests Demo scripts worker sample-worker runner deploy Package.swift Package.resolved Makefile mise.toml
-  requirements-test.txt pytest.ini ruff.toml .swiftformat .swiftlint.yml .apple-lint.json apple-lint-baseline.json
+  requirements-test.txt pytest.ini ruff.toml .swiftformat .swiftlint .swiftlint.yml .apple-lint.json apple-lint-baseline.json
   .oxfmtrc.json cliff.toml .github)
 excluded=(.github/workflows/rex-runner.yml)
 
