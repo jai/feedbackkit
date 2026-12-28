@@ -585,6 +585,12 @@ async function runnerRoute(
     titleWrite,
     body?.followup_activity === true,
   );
+  if (status === 409) {
+    return Response.json(
+      { error: "A shipped commit belongs to a follow-up. Remove it from the parent reply and retry." },
+      { status },
+    );
+  }
   if (status !== 200) {
     return Response.json({ error: "no such chat" }, { status });
   }

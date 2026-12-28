@@ -21,6 +21,7 @@ var (
 	changelogChatIDRe    = regexp.MustCompile(`^fb_[0-9a-f]{16}(?:[_-][\w-]{1,60})?$`)
 	baseFeedbackChatIDRe = regexp.MustCompile(`^(fb_[0-9a-f]{16})(?:$|[_-])`)
 	commitURLSHARe       = regexp.MustCompile(`/commit/([0-9a-f]{7,40})\b`)
+	repoCommitRefRe      = regexp.MustCompile(`^([\w.-]+/[\w.-]+)@([0-9a-fA-F]{7,40})$`)
 	bareSHARe            = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 )
 
@@ -220,11 +221,14 @@ func uploadChangelogMediaSpecs(
 	return uploaded, nil
 }
 
-// extractCommitSHA returns a lowercase commit SHA if ref is a GitHub commit URL or bare hex SHA.
+// extractCommitSHA accepts owner/repo@sha, a GitHub commit URL or a bare SHA.
 func extractCommitSHA(ref string) string {
 	trimmed := strings.TrimSpace(ref)
 	if trimmed == "" {
 		return ""
+	}
+	if m := repoCommitRefRe.FindStringSubmatch(trimmed); m != nil {
+		return strings.ToLower(m[2])
 	}
 	if m := commitURLSHARe.FindStringSubmatch(trimmed); m != nil {
 		return strings.ToLower(m[1])

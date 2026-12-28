@@ -1411,7 +1411,7 @@ export async function runnerAgent(
   appRepo?: string | null,
   titleWrite: Exclude<TitleWrite, "user_rename"> = "agent_set",
   followupActivity = false,
-): Promise<404 | 200> {
+): Promise<404 | 409 | 200> {
   const before = await chatSide(store, chat);
   if (!before) {
     return 404;
@@ -1437,6 +1437,19 @@ export async function runnerAgent(
       )
       .run();
     return result.meta.changes ? 200 : 404;
+  }
+  // A reply resolves full SHAs, while a follow-up may have reported an abbreviated one.
+  // Refuse the entire reply before either the agent snapshot or the parent release changes.
+  if (agent.shipped?.commits.length) {
+    const conflict = await store.db
+      .prepare(
+        "SELECT ce.chat_id FROM changelog_entries ce JOIN json_each(?) commit_sha" +
+          " ON substr(commit_sha.value, 1, length(ce.verified_sha)) = lower(ce.verified_sha)" +
+          " WHERE ce.chat_id GLOB ? AND ce.verified_sha IS NOT NULL LIMIT 1",
+      )
+      .bind(JSON.stringify(agent.shipped.commits.map((commit) => commit.sha)), chat + "[-_]*")
+      .first();
+    if (conflict) return 409;
   }
   // A title the table refuses (a second `--title`, or any agent's over the sender's own name) changes nothing.
   const named =

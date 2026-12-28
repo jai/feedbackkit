@@ -399,6 +399,7 @@ func cmdReply(ctx context.Context, cfg config.Config, args []string) error {
 	builderModel := fs.String("builder-model", "", "optional builder model override (auto-resolved from run.json if omitted)")
 	var ships shipFlags
 	fs.Var(&ships, "ship", "what the chat shipped: owner/repo@sha[@release-tag]; repeatable. Sets the chat's status to On main / Released; kept for later replies")
+	fs.Var(&ships, "ships", "alias for --ship")
 	var afterMedia mediaFlags
 	fs.Var(&afterMedia, "after", "optional after-state verification screenshot or video: <path>[::<caption>]; repeatable")
 	ask := fs.Bool("ask", false, "this reply asks the sender a question: the chat shows Needs you until they answer, also with --working or after a release. A later reply without --ask clears it")
@@ -517,8 +518,11 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 		}
 		loaded.Working = in.Working
 		loaded.Activity = normAct
-		if err := state.SaveChat(cfg.StateDir, loaded); err != nil {
-			return err
+		// Stage explicit shipped commits until the Worker verifies they belong to this chat.
+		if len(in.Ships) == 0 {
+			if err := state.SaveChat(cfg.StateDir, loaded); err != nil {
+				return err
+			}
 		}
 		msgs := make([]worker.AgentMessage, 0, len(loaded.Messages))
 		for _, m := range loaded.Messages {
@@ -549,8 +553,11 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 		if err != nil {
 			return err
 		}
-		if answer.Title != "" && answer.Title != loaded.Title {
+		titleChanged := answer.Title != "" && answer.Title != loaded.Title
+		if titleChanged {
 			loaded.Title = answer.Title
+		}
+		if len(in.Ships) > 0 || titleChanged {
 			if err := state.SaveChat(cfg.StateDir, loaded); err != nil {
 				return err
 			}
@@ -1643,7 +1650,7 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 			BuilderModel: builderModel,
 		}
 		if !feedbackChatIDRe.MatchString(targetChatID) && entry.VerifiedSHA != "" {
-			entry.SourceRepo = repoFromCommitURL(evPR, evRepo)
+			entry.SourceRepo = repoFromCommitRef(evPR, evRepo)
 		}
 		if entryErr := wc.UpsertChangelogEntry(ctx, entry); entryErr != nil {
 			log.Printf("report changelog entry %s: %v", targetChatID, entryErr)

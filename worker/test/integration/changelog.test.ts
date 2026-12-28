@@ -727,7 +727,10 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
     assert.match((await rejected.json()).error, /follow-up/);
     assert.deepEqual(DB.sqlite.prepare("SELECT agent, seq FROM chats WHERE id = ?").get(id), chatBefore);
     assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM agent_messages WHERE chat = ?").get(id)?.n, 0);
-    assert.deepEqual((await feed()).entries.find((row: { chat_id: string }) => row.chat_id === id), original);
+    assert.deepEqual(
+      (await feed()).entries.find((row: { chat_id: string }) => row.chat_id === id),
+      original,
+    );
   }
   assert.equal((await post({ chat_id: followup, verified_sha: SHA_3 })).status, 200);
   assert.equal((await feed()).entries[0].release_tag, null);

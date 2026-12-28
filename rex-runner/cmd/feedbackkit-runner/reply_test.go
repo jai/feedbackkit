@@ -215,14 +215,18 @@ func TestIssue99ReplyRejectsFollowupCommitWithoutChangingLocalParent(t *testing.
 	if err := state.SaveChat(cfg.StateDir, original); err != nil {
 		t.Fatal(err)
 	}
-	err := cmdReply(context.Background(), cfg, []string{
-		"--chat", parent, "--ship", "acme/notes@" + sha[:8], "--text", "Shipped",
+	before, err := state.LoadChat(cfg.StateDir, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = cmdReply(context.Background(), cfg, []string{
+		"--chat", parent, "--ships", "acme/notes@" + sha[:8], "--text", "Shipped",
 	})
 	if err == nil || !strings.Contains(err.Error(), "follow-up") {
 		t.Fatalf("expected follow-up conflict, got %v", err)
 	}
 	stored, err := state.LoadChat(cfg.StateDir, parent)
-	if err != nil || string(stored.Shipped) != string(original.Shipped) || len(stored.Messages) != 0 {
+	if err != nil || string(stored.Shipped) != string(before.Shipped) || len(stored.Messages) != 0 {
 		t.Fatalf("rejected reply modified local parent: %+v, %v", stored, err)
 	}
 }

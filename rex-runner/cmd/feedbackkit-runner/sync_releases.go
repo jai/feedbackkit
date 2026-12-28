@@ -260,11 +260,15 @@ func resolveDownstreamHop(
 	return res
 }
 
-// repoFromCommitURL extracts `owner/repo` from a GitHub commit URL, falling back to fallbackRepo.
+// repoFromCommitRef uses the explicitly named repository when present.
 // Ensures cross-repo commits (e.g. a shared kit commit filed under an app's feedback chat) resolve
 // against releases in the repository where the commit actually lives.
-func repoFromCommitURL(commitURL, fallbackRepo string) string {
-	if m := commitURLRepoRe.FindStringSubmatch(strings.TrimSpace(commitURL)); m != nil {
+func repoFromCommitRef(ref, fallbackRepo string) string {
+	ref = strings.TrimSpace(ref)
+	if m := repoCommitRefRe.FindStringSubmatch(ref); m != nil {
+		return m[1]
+	}
+	if m := commitURLRepoRe.FindStringSubmatch(ref); m != nil {
 		return m[1]
 	}
 	return fallbackRepo
@@ -720,7 +724,7 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 		commits := make([]worker.UnreleasedCommit, len(item.Agent.Shipped.Commits))
 		copy(commits, item.Agent.Shipped.Commits)
 		for i := range commits {
-			commitRepo := repoFromCommitURL(commits[i].URL, item.Repo)
+			commitRepo := repoFromCommitRef(commits[i].URL, item.Repo)
 			if commitRepo == "" {
 				continue
 			}
@@ -788,7 +792,7 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 		sourceRepo := ""
 		commitRepos := map[string]bool{}
 		for _, c := range commits {
-			if r := repoFromCommitURL(c.URL, item.Repo); r != "" {
+			if r := repoFromCommitRef(c.URL, item.Repo); r != "" {
 				commitRepos[strings.ToLower(r)] = true
 				sourceRepo = r
 			}
