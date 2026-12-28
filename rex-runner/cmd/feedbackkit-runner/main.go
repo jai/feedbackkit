@@ -1618,11 +1618,12 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 		strings.TrimSpace(*platform) != ""
 
 	targetChatID := strings.TrimSpace(*chatID)
-	if hasChangelogInput && cfg.WorkerURL != "" && cfg.RunnerToken != "" && baseFeedbackChatID(targetChatID) != "" {
-		// The Worker's changelog and its focus links accept run IDs up to 80 characters.
-		if !changelogChatIDRe.MatchString(targetChatID) {
-			return fmt.Errorf("invalid changelog run ID %q", targetChatID)
-		}
+	// Keep delivering the handback even when the run ID cannot be used in a changelog link.
+	if hasChangelogInput && baseFeedbackChatID(targetChatID) != "" && !changelogChatIDRe.MatchString(targetChatID) {
+		attachmentsNote = "changelog skipped: invalid run ID"
+		log.Printf("report changelog: invalid run ID %q", targetChatID)
+	}
+	if hasChangelogInput && cfg.WorkerURL != "" && cfg.RunnerToken != "" && changelogChatIDRe.MatchString(targetChatID) {
 		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 		uploaded, upErr := uploadChangelogMediaSpecs(ctx, wc, targetChatID, "after", *mediaKind, media)
 		if upErr != nil {
