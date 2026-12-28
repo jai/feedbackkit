@@ -541,3 +541,81 @@ test("changelog.json returns a focus entry beyond the first page, with media loa
   assert.equal((await get("limit=5&focus=fb_ffffffffffffffff")).focus_entry, null);
   assert.equal((await get("limit=5&focus=%3Cscript%3E")).focus_entry, null);
 });
+
+test("issue99 follow-up reports preserve the released entry, its area and proof", async () => {
+  const e = makeEnv();
+  const { id } = await (await fromApp(e, "/feedback", "octocat", { text: "Original change" })).json();
+  const followup = id + "_lint";
+  const shipped = {
+    commits: [
+      {
+        sha: SHA_1,
+        title: "fix(ios): restore alerts",
+        at: "2026-12-03T07:30:00Z",
+        url: `https://github.com/acme/notes/commit/${SHA_1}`,
+        ci: "success",
+        release: {
+          tag: "v1.0.0",
+          name: "v1.0.0",
+          url: "https://github.com/acme/notes/releases/tag/v1.0.0",
+          prerelease: false,
+          published_at: "2026-12-03T09:00:00Z",
+        },
+      },
+    ],
+    prs: [],
+  };
+  const agent = { app: "notes", login: "octocat", chat: id, messages: [], isWorking: false, activity: null, shipped };
+  const post = (body: unknown) => fromRunner(e, "/runner/changelog/entry", { body: JSON.stringify(body) });
+  const upload = (chat: string) =>
+    fromRunner(e, "/runner/changelog/media", {
+      method: "PUT",
+      headers: { "X-Chat-Id": chat, "Content-Type": "image/png" },
+      body: PNG_BYTES,
+    });
+  const feed = async (query = "") =>
+    (await serveFeatureKit(new Request("https://kit.example/changelog.json" + query, {
+      headers: { Authorization: "Bearer admin" },
+    }), e)).json();
+
+  assert.equal((await fromRunner(e, "/runner/agent", { body: JSON.stringify(agent) })).status, 200);
+  assert.equal((await post({ chat_id: id, platform: "iOS", area: "Alerts" })).status, 200);
+  assert.equal((await upload(id)).status, 200);
+  const original = (await feed()).entries[0];
+  assert.equal(original.release_tag, "v1.0.0");
+  assert.equal(original.after_media.length, 1);
+
+  assert.equal((await upload(followup)).status, 200);
+  assert.equal((await post({ chat_id: followup, platform: "CLI" })).status, 200);
+  const first = (await feed("?limit=1")).entries[0];
+  assert.equal(first.chat_id, followup);
+  assert.equal(first.parent_chat_id, id);
+  assert.equal(first.release_tag, null);
+  assert.equal(first.verified_sha, null);
+  assert.equal(first.area, null);
+  assert.deepEqual(first.commits, []);
+  assert.equal(first.after_media.length, 1);
+  assert.notEqual(first.after_media[0].id, original.after_media[0].id);
+
+  const update = { chat_id: followup, headline: "Lint cleanup", area: "Workspaces", verified_sha: SHA_2 };
+  assert.equal((await post(update)).status, 200);
+  assert.equal((await fromRunner(e, "/runner/agent", {
+    body: JSON.stringify({ ...agent, isWorking: true, activity: "Review", followup_activity: true }),
+  })).status, 200);
+  const page = await feed("?limit=1");
+  assert.equal(page.total_count, 2);
+  assert.equal(page.entries[0].platform, "CLI");
+  assert.equal(page.entries[0].headline, "Lint cleanup");
+  assert.equal(page.entries[0].verified_sha, SHA_2);
+  const next = await feed("?limit=1&cursor=" + encodeURIComponent(page.next_cursor) + "&focus=" + followup);
+  assert.equal(next.focus_entry.chat_id, followup);
+  assert.deepEqual(next.entries[0], original);
+  assert.equal((await e.DB.prepare("SELECT area FROM chats WHERE id = ?").bind(id).first("area")), "Alerts");
+  assert.equal((await post({ chat_id: id + "_../bad" })).status, 400);
+  assert.equal((await post({ chat_id: "fb_ffffffffffffffff_lint" })).status, 404);
+  assert.equal((await upload(id + "_")).status, 400);
+
+  await e.DB.prepare("DELETE FROM chats WHERE id = ?").bind(id).run();
+  assert.equal(await e.DB.prepare("SELECT COUNT(*) AS n FROM changelog_entries").first("n"), 0);
+  assert.equal(await e.DB.prepare("SELECT COUNT(*) AS n FROM changelog_media").first("n"), 0);
+});

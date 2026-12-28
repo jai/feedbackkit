@@ -45,6 +45,12 @@ const MAX_PAGE_LIMIT = 100;
 const MEDIA_LOOKUP_CHUNK = 90;
 const FOCUS_ID_RE = /^[\w-]{1,80}$/;
 
+// Only changelog entries and their media accept run IDs. Feedback APIs still require a real chat ID.
+function changelogParent(id: string): string | null {
+  if (isFeedbackId(id)) return id;
+  return /^(fb_[0-9a-f]{16})[_-][\w-]{1,60}$/.exec(id)?.[1] ?? null;
+}
+
 const APP_SLUG_RE = /^[a-z][a-z0-9-]{0,39}$/;
 const REPO_SLUG_RE = /^[\w.-]+\/[\w.-]+$/;
 const MEDIA_ID_RE = /^cm_[0-9a-f]{16}$/;
@@ -85,6 +91,7 @@ export interface ChangelogMediaItem {
 
 export interface ChangelogEntryDto {
   chat_id: string;
+  parent_chat_id?: string;
   app: string;
   repo: string | null;
   headline: string;
@@ -453,7 +460,7 @@ export function decodeChangelogCursor(raw: string | null): ChangelogCursor | nul
       typeof parsed.s === "number" &&
       Number.isFinite(parsed.s) &&
       typeof parsed.id === "string" &&
-      isFeedbackId(parsed.id)
+      changelogParent(parsed.id) !== null
     ) {
       return { p: parsed.p, s: parsed.s, id: parsed.id };
     }
@@ -644,7 +651,8 @@ function decodeHeaderText(raw: string | null, max: number): string | null {
 /** `PUT /runner/changelog/media`: streams raw image (<=10MB) or video (<=50MB) bytes to R2 and records `changelog_media`. */
 export async function runnerPutChangelogMedia(request: Request, env: FeatureKitEnv, now: number): Promise<Response> {
   const chatId = request.headers.get("X-Chat-Id")?.trim() ?? "";
-  if (!isFeedbackId(chatId)) {
+  const parentId = changelogParent(chatId);
+  if (!parentId) {
     return Response.json({ error: "Invalid or missing X-Chat-Id." }, { status: 400 });
   }
   const rawType = (request.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
@@ -670,7 +678,7 @@ export async function runnerPutChangelogMedia(request: Request, env: FeatureKitE
   }
 
   const chat = await env.DB.prepare("SELECT created_at FROM active_chats WHERE id = ?")
-    .bind(chatId)
+    .bind(parentId)
     .first<{ created_at: number }>();
   if (!chat) {
     return Response.json({ error: "No such chat." }, { status: 404 });
@@ -706,11 +714,12 @@ export async function runnerPutChangelogMedia(request: Request, env: FeatureKitE
   const result = await env.DB.prepare(
     "INSERT INTO changelog_media" +
       " (id, chat_id, side, kind, r2_key, media_type, size, width, height, duration_ms, caption, idx, created_at)" +
-      " SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
+      " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
       " FROM chats WHERE id = ? AND created_at = ? AND purge_started_at IS NULL",
   )
     .bind(
       mediaId,
+      chatId,
       side,
       kind,
       r2Key,
@@ -722,7 +731,7 @@ export async function runnerPutChangelogMedia(request: Request, env: FeatureKitE
       caption,
       idx,
       now,
-      chatId,
+      parentId,
       chat.created_at,
     )
     .run();
@@ -753,12 +762,13 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     body = null;
   }
   const chatId = typeof body?.chat_id === "string" ? body.chat_id.trim() : "";
-  if (!isFeedbackId(chatId)) {
+  const parentId = changelogParent(chatId);
+  if (!parentId) {
     return Response.json({ error: "Invalid or missing chat_id." }, { status: 400 });
   }
 
   const chat = await env.DB.prepare("SELECT id, app, title, created_at, area, agent FROM active_chats WHERE id = ?")
-    .bind(chatId)
+    .bind(parentId)
     .first<{
       id: string;
       app: string;
@@ -775,12 +785,13 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     .bind(chatId)
     .first<ChangelogEntryRow>();
 
-  const agent = parseStoredAgent(chat.agent);
+  const followup = parentId !== chatId;
+  const agent = followup ? null : parseStoredAgent(chat.agent);
   const shipped = agent?.shipped ? (parseShipped(agent.shipped) ?? null) : null;
   const derived = deriveChangelogMetadata({
-    chatTitle: chat.title,
+    chatTitle: followup ? `Follow-up: ${chatId.slice(parentId.length + 1)}` : chat.title,
     commits: shipped?.commits ?? [],
-    area: chat.area,
+    area: followup ? null : chat.area,
     now,
   });
 
@@ -835,7 +846,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
   if (areaProvided && body?.area !== null && body?.area !== "" && parsedArea === null) {
     return Response.json({ error: "Invalid area (1..40 chars)." }, { status: 400 });
   }
-  const area = areaProvided ? parsedArea : (normalizeArea(existing?.area) ?? normalizeArea(chat.area) ?? derived.area);
+  const area = areaProvided ? parsedArea : (normalizeArea(existing?.area) ?? derived.area);
 
   const releaseTag =
     body?.release_tag !== undefined
@@ -1064,7 +1075,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
       now,
     ),
   ];
-  if (areaProvided) {
+  if (areaProvided && !followup) {
     writes.push(env.DB.prepare("UPDATE chats SET area = ? WHERE id = ?").bind(area, chatId));
   }
   await env.DB.batch(writes);
@@ -1370,7 +1381,7 @@ export async function changelogAfterMediaResponse(
     return new Response("unauthorized\n", { status: 401 });
   }
   const row = await env.DB.prepare(
-    "SELECT r2_key, media_type, size FROM changelog_media WHERE id = ? AND chat_id IN (SELECT id FROM active_chats)",
+    "SELECT r2_key, media_type, size FROM changelog_media WHERE id = ? AND parent_chat_id IN (SELECT id FROM active_chats)",
   )
     .bind(mediaId)
     .first<{ r2_key: string; media_type: string; size: number }>();
@@ -1384,6 +1395,7 @@ export async function changelogAfterMediaResponse(
 
 interface ChangelogEntryRow {
   chat_id: string;
+  parent_chat_id: string;
   app: string;
   headline: string;
   summary: string | null;
@@ -1551,9 +1563,10 @@ export async function changelogJsonResponse(
   // page alone. `shipped` is pulled out in SQL: the agent JSON also carries the whole transcript.
   const [entryRes, chatImgCountRes, clMediaCountRes] = await Promise.all([
     env.DB.prepare(
-      "SELECT ce.*, c.created_at AS chat_created_at, c.area AS chat_area," +
-        " CASE WHEN json_valid(c.agent) THEN json_extract(c.agent, '$.shipped') END AS shipped_json" +
-        ` FROM changelog_entries ce JOIN active_chats c ON c.id = ce.chat_id ${whereSql}` +
+      "SELECT ce.*, c.created_at AS chat_created_at," +
+        " CASE WHEN ce.chat_id = c.id THEN c.area END AS chat_area," +
+        " CASE WHEN ce.chat_id = c.id AND json_valid(c.agent) THEN json_extract(c.agent, '$.shipped') END AS shipped_json" +
+        ` FROM changelog_entries ce JOIN active_chats c ON c.id = ce.parent_chat_id ${whereSql}` +
         ` ORDER BY COALESCE(ce.release_published_at, ${UNRELEASED_SORT_KEY}) DESC, ce.shipped_at DESC, ce.chat_id DESC`,
     )
       .bind(...binds)
@@ -1780,6 +1793,7 @@ export async function changelogJsonResponse(
 
     return {
       chat_id: row.chat_id,
+      ...(row.parent_chat_id !== row.chat_id ? { parent_chat_id: row.parent_chat_id } : {}),
       app: row.app,
       repo: apps[row.app]?.repo ?? null,
       headline: row.headline,
@@ -2802,7 +2816,7 @@ function renderMediaStrip(tiles) {
 }
 function renderFooterLinks(entry) {
   const chips = [];
-  chips.push('<a class="chip-link accent" href="/board?app=' + encodeURIComponent(entry.app) + '&chat=' + encodeURIComponent(entry.chat_id) + '">View on Board ↗</a>');
+  chips.push('<a class="chip-link accent" href="/board?app=' + encodeURIComponent(entry.app) + '&chat=' + encodeURIComponent(entry.parent_chat_id || entry.chat_id) + '">View on Board ↗</a>');
   if (entry.release_tag && entry.release_url) {
     chips.push('<a class="chip-link green" href="' + esc(entry.release_url) + '" target="_blank" rel="noopener noreferrer">' + esc(entry.release_tag) + ' ↗</a>');
   }
@@ -2812,7 +2826,7 @@ function renderFooterLinks(entry) {
   for (const p of (entry.prs || []).slice(0, 2)) {
     chips.push('<a class="chip-link" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">PR #' + esc(p.number) + ' ↗</a>');
   }
-  chips.push('<button class="chip-link" type="button" data-copy-anchor="' + esc(entry.chat_id) + '">#' + esc(entry.chat_id.slice(0, 10)) + '</button>');
+  chips.push('<button class="chip-link" type="button" data-copy-anchor="' + esc(entry.chat_id) + '">#' + esc(entry.parent_chat_id ? entry.chat_id : entry.chat_id.slice(0, 10)) + '</button>');
   return chips.join("");
 }
 function renderVisualCard(e) {

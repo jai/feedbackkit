@@ -245,3 +245,16 @@ test("changelogSigninUrl keeps only an http(s) origin", () => {
   assert.equal(changelogSigninUrl("__SIGNIN_URL__"), "");
   assert.equal(changelogSigninUrl(undefined), "");
 });
+
+test("issue99 follow-up permalinks open the full entry and its board link opens the parent", async () => {
+  const parent = "fb_0123456789abcdef";
+  const target = parent + "_lint";
+  const page = await runPage({
+    hash: `#${target}`,
+    respond: () => ({ status: 200, body: payload([entry(target, { parent_chat_id: parent })]) }),
+  });
+  const html = page.el("timelineRoot").innerHTML;
+  assert.ok(html.includes(`id="${target}"`));
+  assert.ok(html.includes(`data-copy-anchor="${target}"`));
+  assert.ok(html.includes(`href="/board?app=notes&chat=${parent}"`));
+});

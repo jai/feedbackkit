@@ -185,7 +185,9 @@ func builderStageAt(now time.Time, urgent bool) activityOption {
 // No-ops without calling the Worker when nothing changed, when Worker credentials are absent,
 // or when the chat has no recorded routing metadata yet.
 func setChatActivity(ctx context.Context, cfg config.Config, chatID string, working bool, activity string, opts ...activityOption) (bool, error) {
+	followup := false
 	if base := baseFeedbackChatID(chatID); base != "" {
+		followup = base != strings.TrimSpace(chatID)
 		chatID = base
 	}
 	if chatID == "" || cfg.WorkerURL == "" || cfg.RunnerToken == "" {
@@ -236,15 +238,16 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 		}
 		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 		if err := wc.PostAgent(ctx, worker.AgentSidePayload{
-			App:       rec.App,
-			Login:     rec.Login,
-			Chat:      rec.ChatID,
-			Messages:  msgs,
-			IsWorking: working,
-			Activity:  actPtr,
-			Thread:    nil,
-			Shipped:   rec.Shipped,
-			Asks:      rec.Asks,
+			App:              rec.App,
+			Login:            rec.Login,
+			Chat:             rec.ChatID,
+			Messages:         msgs,
+			IsWorking:        working,
+			Activity:         actPtr,
+			Thread:           nil,
+			Shipped:          rec.Shipped,
+			FollowupActivity: followup,
+			Asks:             rec.Asks,
 		}); err != nil {
 			return err
 		}

@@ -325,6 +325,8 @@ type AgentSidePayload struct {
 	Thread    any            `json:"thread"`
 	// Shipped is the Worker's `shipped` object (worker/src/shipped.ts); omitted until the chat shipped something.
 	Shipped json.RawMessage `json:"shipped,omitempty"`
+	// FollowupActivity updates the parent chat without re-publishing its shipped commits.
+	FollowupActivity bool `json:"followup_activity,omitempty"`
 	// Asks says the agent's last word is a question for the sender: the chat's row shows Needs you until they answer.
 	Asks bool `json:"asks,omitempty"`
 	// Title is an optional concise name for the request (<=140 chars). The Worker keeps a chat's name once it is set:
