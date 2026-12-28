@@ -205,6 +205,14 @@ func TestIssue99ReplyRejectsFollowupCommitWithoutChangingLocalParent(t *testing.
 			http.NotFound(w, r)
 			return
 		}
+		var payload struct {
+			Chat    string  `json:"chat"`
+			Shipped shipped `json:"shipped"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Chat != parent ||
+			len(payload.Shipped.Commits) != 1 || payload.Shipped.Commits[0].SHA != sha {
+			t.Errorf("expected the full SHA for the parent reply: %+v, %v", payload, err)
+		}
 		http.Error(w, `{"error":"Commit belongs to a follow-up."}`, http.StatusConflict)
 	}))
 	defer srv.Close()

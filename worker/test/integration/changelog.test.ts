@@ -744,6 +744,15 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   };
   assert.equal((await post(unprefixed)).status, 200);
   assert.equal((await feed()).entries[0].release_tag, "v1.2.3");
+  // An existing parent snapshot can be repeated on a plain reply even if a run later cites its SHA.
+  assert.equal((await post({ chat_id: followup, verified_sha: SHA_1 })).status, 200);
+  const replay = await fromRunner(e, "/runner/agent", {
+    body: JSON.stringify({ ...agent, messages: [{ id: "plain", text: "Still working", at: null }] }),
+  });
+  assert.equal(replay.status, 200);
+  const parent = (await feed()).entries.find((row: { chat_id: string }) => row.chat_id === id);
+  assert.equal(parent.release_tag, original.release_tag);
+  assert.equal(parent.verified_sha, original.verified_sha);
   assert.equal((await post({ chat_id: id + "_../bad" })).status, 400);
   assert.equal((await post({ chat_id: "fb_ffffffffffffffff_lint" })).status, 404);
   assert.equal((await upload(id + "_")).status, 400);

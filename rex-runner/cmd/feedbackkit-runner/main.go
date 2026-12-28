@@ -551,6 +551,13 @@ func postReply(ctx context.Context, cfg config.Config, in replyInput) error {
 			BuilderModel: builderModel,
 		})
 		if err != nil {
+			// An ambiguous failure may have delivered the reply. Keep the snapshot for retry,
+			// but never cache a reply explicitly rejected by the Worker.
+			if len(in.Ships) > 0 && (answer.StatusCode == 0 || answer.StatusCode >= 500) {
+				if saveErr := state.SaveChat(cfg.StateDir, loaded); saveErr != nil {
+					return errors.Join(err, saveErr)
+				}
+			}
 			return err
 		}
 		titleChanged := answer.Title != "" && answer.Title != loaded.Title
