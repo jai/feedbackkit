@@ -251,8 +251,9 @@ test("issue99 follow-up permalinks open the full entry and its board link opens 
   const target = parent + "_lint";
   const page = await runPage({
     hash: `#${target}`,
-    respond: () => ({ status: 200, body: payload([entry(target, { parent_chat_id: parent })]) }),
+    respond: () => ({ status: 200, body: payload([entry(parent)], entry(target, { parent_chat_id: parent })) }),
   });
+  assert.equal(new URL(page.requests[0], "https://x.example").searchParams.get("focus"), target);
   const html = page.el("timelineRoot").innerHTML;
   assert.ok(html.includes(`id="${target}"`));
   assert.ok(html.includes(`data-copy-anchor="${target}"`));

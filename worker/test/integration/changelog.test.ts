@@ -591,19 +591,18 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal((await fromRunner(e, "/runner/agent", { body: JSON.stringify(agent) })).status, 200);
   assert.equal((await post({ chat_id: id, platform: "iOS", area: "Alerts" })).status, 200);
   assert.equal((await upload(id)).status, 200);
-  const beforeMigration = await DB.prepare(
-    "SELECT headline, release_tag, verified_sha, platform FROM changelog_entries WHERE chat_id = ?",
-  )
-    .bind(id)
-    .first();
+  const legacyEntries = DB.sqlite.prepare("SELECT * FROM changelog_entries").all();
+  const legacyMedia = DB.sqlite.prepare("SELECT * FROM changelog_media").all();
   DB.sqlite.exec(readFileSync(new URL("../../migrations/" + migration, import.meta.url), "utf8"));
+  assert.deepEqual((await DB.prepare("SELECT * FROM changelog_entries").all()).results, [
+    { ...legacyEntries[0], parent_chat_id: id },
+  ]);
+  assert.deepEqual((await DB.prepare("SELECT * FROM changelog_media").all()).results, [
+    { ...legacyMedia[0], parent_chat_id: id },
+  ]);
   const original = (await feed()).entries[0];
-  assert.deepEqual(beforeMigration, {
-    headline: original.headline,
-    release_tag: original.release_tag,
-    verified_sha: original.verified_sha,
-    platform: original.platform,
-  });
+  assert.equal(original.platform, "iOS");
+  assert.equal(original.verified_sha, SHA_1);
   assert.equal(original.release_tag, "v1.0.0");
   assert.equal(original.after_media.length, 1);
 
@@ -624,11 +623,21 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal(
     (
       await fromRunner(e, "/runner/agent", {
-        body: JSON.stringify({ ...agent, isWorking: true, activity: "Review", followup_activity: true }),
+        body: JSON.stringify({
+          ...agent,
+          shipped: undefined,
+          isWorking: true,
+          activity: "Review",
+          followup_activity: true,
+        }),
       })
     ).status,
     200,
   );
+  const activity = await DB.prepare("SELECT json_extract(agent, '$.activity') AS activity FROM chats WHERE id = ?")
+    .bind(id)
+    .first("activity");
+  assert.equal(activity, "Review");
   const page = await feed("?limit=1");
   assert.equal(page.total_count, 2);
   assert.equal(page.entries[0].platform, "CLI");
