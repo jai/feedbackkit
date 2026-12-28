@@ -51,6 +51,18 @@ from local runs, even when the paths are identical. These records have no cleanu
 The controller skips their exact app/run matches and leaves pending app/chat purges unacknowledged.
 A checkout-host evaluator must independently verify current placement and eligibility.
 
+Run `feedbackkit-runner reap --checkout-host --dry-run` on the machine that holds those files to be that evaluator.
+It keeps every check above and never answers purge requests or sends inbox events, which stay with the controller.
+Three things differ from the controller's sweep:
+
+- It inspects `kept` runs again when an earlier cleanup recorded why it kept them, and older follow-up folders whose
+  manifest holds only the chat ID.
+- It accepts a configured Git filter, such as the one Git LFS registers for a whole machine, if no tracked file uses it.
+- It leaves every file that Git does not hold, and the checkout around it. A real sweep records their names and sizes
+  in `cleanup-unsaved/<run>.tsv` in the state directory.
+
+`--lock-dir <path>` takes a delete lock that other cleaners on the machine share. Nothing schedules this command.
+
 Use `scripts/cleanup-inventory.py` to stage a reviewed listing, optionally supplement it with a
 load-gated, metadata-only capture, and prepare a hashed backup before applying or undoing an
 inventory installation. A source with a live builder or uncertain liveness stays a reference.

@@ -1839,9 +1839,22 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	includeActive := fs.Bool("include-active", false, "also consider active runs idle past the TTL")
 	stopHeld := fs.Bool("stop-held", false, "allow closing windows and stopping processes holding eligible folders")
 	limit := fs.Int("limit", 0, "maximum eligible runs to evaluate in this sweep (0 = unlimited)")
+	checkoutHost := fs.Bool("checkout-host", false, "clean only the runs whose files are on this machine, away from the controller")
+	lockDir := fs.String("lock-dir", "", "with --checkout-host, folder to create as a delete lock while removing files")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		return errors.New("reap takes no positional arguments; use --flag=false to disable a flag")
+	}
+	if *checkoutHost {
+		if *includeActive || *stopHeld {
+			return errors.New("--checkout-host protects active and held runs; drop --include-active and --stop-held")
+		}
+		return reapCheckoutHost(ctx, cfg, reaper.Options{
+			RunsDir: cfg.RunsDir, TTL: *ttl, DryRun: *dryRun, MaxRuns: *limit, LockDir: *lockDir,
+		})
+	}
+	if *lockDir != "" {
+		return errors.New("--lock-dir needs --checkout-host")
 	}
 
 	if !*dryRun {
@@ -1861,26 +1874,12 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	var totalBytes int64
-	reapedRuns := 0
-	for _, d := range decisions {
-		action := d.Action
-		if *dryRun && (action == "reaped" || action == "wiped") {
-			action = "would-remove"
-			if len(d.RemovedPaths) == 0 {
-				action = "empty"
+	printDecisions(decisions, *dryRun)
+	if !*dryRun {
+		for _, d := range decisions {
+			if d.Action != "kept" {
+				continue
 			}
-		}
-		id := d.ChatID
-		if d.CheckoutHost != "" {
-			id = d.CheckoutHost + ":" + d.RunID
-		}
-		fmt.Printf("%-14s %-8s %s\n", id, action, d.Reason)
-		if (d.Action == "reaped" || d.Action == "wiped") && action != "empty" {
-			totalBytes += d.BytesFreed
-			reapedRuns++
-		}
-		if !*dryRun && d.Action == "kept" {
 			_, _, _ = appendRoutedEvent(cfg, inbox.Event{
 				Kind:    "reap_notice",
 				ChatID:  d.ChatID,
@@ -1889,16 +1888,41 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 			})
 		}
 	}
-	if len(decisions) == 0 {
-		fmt.Println("reap: no runs to evaluate")
-		return nil
+	return nil
+}
+
+func printDecisions(decisions []reaper.Decision, dryRun bool) {
+	var totalBytes int64
+	reapedRuns := 0
+	for _, d := range decisions {
+		action := d.Action
+		if dryRun && (action == "reaped" || action == "wiped") {
+			action = "would-remove"
+			if len(d.RemovedPaths) == 0 {
+				action = "empty"
+			}
+		}
+		id := d.ChatID
+		switch {
+		case d.CheckoutHost != "":
+			id = d.CheckoutHost + ":" + d.RunID
+		case d.RunID != "":
+			id = d.RunID
+		}
+		fmt.Printf("%-14s %-8s %s\n", id, action, d.Reason)
+		if (d.Action == "reaped" || d.Action == "wiped") && action != "empty" {
+			totalBytes += d.BytesFreed
+			reapedRuns++
+		}
 	}
-	if *dryRun {
+	switch {
+	case len(decisions) == 0:
+		fmt.Println("reap: no runs to evaluate")
+	case dryRun:
 		fmt.Printf("dry-run total: would free %s (%d bytes) across %d run(s)\n", reaper.FormatBytes(totalBytes), totalBytes, reapedRuns)
-	} else {
+	default:
 		fmt.Printf("reap total: freed %s (%d bytes) across %d run(s)\n", reaper.FormatBytes(totalBytes), totalBytes, reapedRuns)
 	}
-	return nil
 }
 
 // handleClaimedWork records a newly claimed chat or user reply, sets its live Worker

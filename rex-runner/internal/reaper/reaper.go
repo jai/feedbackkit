@@ -77,6 +77,14 @@ type Options struct {
 	StopProcesses ProcessStopper
 	// CheckProcesses defaults to DefaultCheckProcesses.
 	CheckProcesses ProcessChecker
+	// CheckoutHost marks a sweep on the machine that owns the files, away from the
+	// controller. It also inspects kept runs and older follow-up folders, and
+	// leaves every file that Git does not hold.
+	CheckoutHost bool
+	// LockDir is created while files are removed and deleted afterwards. Empty means no lock.
+	LockDir string
+	// RecordUnsaved stores the names and sizes of the files a sweep left.
+	RecordUnsaved func(runID string, files []UnsavedFile) error
 }
 
 // Sweep reaps idle finished runs and cleans leftovers from earlier reaps.
@@ -100,7 +108,9 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		checkGit = DefaultGitCheck
 		if opts.Check != nil {
 			opts.verified = make(verifiedOrigins)
-			checkGit = func(ctx context.Context, dir string) (bool, string) { return opts.verified.inspect(ctx, dir, false) }
+			checkGit = func(ctx context.Context, dir string) (bool, string) {
+				return opts.verified.inspectFilters(ctx, dir, false, opts.CheckoutHost)
+			}
 		}
 	}
 	if opts.StopProcesses == nil {
@@ -134,13 +144,22 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		}
 		return true
 	}
+	previous := ""
 	for _, m := range runs {
+		if opts.CheckoutHost {
+			nameRun(decisions, previous)
+			previous = filepath.Base(m.Dir)
+		}
 		if opts.Match != nil && !opts.Match(m) {
 			continue
 		}
 		current := opts
 		if opts.Check != nil {
-			root, err := managedRunRoot(opts.RunsDir, m.Dir, m.ChatID)
+			name := m.ChatID
+			if folder := filepath.Base(m.Dir); opts.CheckoutHost && followUpOf(folder, m.ChatID) {
+				name = folder
+			}
+			root, err := managedRunRoot(opts.RunsDir, m.Dir, name)
 			if err != nil {
 				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
 				continue
@@ -158,7 +177,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 				continue
 			}
 		}
-		if !m.IsTerminal() && (m.Status != state.StatusActive || !opts.IncludeActive) {
+		if !m.IsTerminal() && !opts.checkoutHostKept(m) && (m.Status != state.StatusActive || !opts.IncludeActive) {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "status is " + string(m.Status)})
 			continue
 		}
@@ -242,6 +261,16 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 				continue
 			}
 		}
+		var stays string
+		if clean {
+			var unsavedErr error
+			plan, stays, unsavedErr = current.keepUnsaved(ctx, m, plan)
+			if unsavedErr != nil {
+				clean, reason = false, unsavedErr.Error()
+			} else if stays != "" && len(plan.targets) == 0 {
+				clean, reason = false, stays
+			}
+		}
 		// Git inspection and walking a large checkout can take minutes.
 		if skip := opts.processSkipReason(ctx, m.Dir); skip != "" {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: skip})
@@ -273,6 +302,9 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		why := fmt.Sprintf("%s, idle past TTL, git clean/pushed", m.Status)
 		if young {
 			why = "shipped, git clean/pushed"
+		}
+		if stays != "" {
+			why += "; " + stays
 		}
 		if opts.DryRun {
 			if len(plan.relPaths) > 0 {
@@ -327,6 +359,9 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			RemovedPaths: plan.relPaths,
 			BytesFreed:   plan.bytes,
 		})
+	}
+	if opts.CheckoutHost {
+		nameRun(decisions, previous)
 	}
 	return decisions, nil
 }
@@ -390,6 +425,16 @@ func wipeReaped(ctx context.Context, opts Options, checkGit GitCheck, m state.Ru
 		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, " + reason}, true
 	}
 	clean, reason := checkGit(ctx, m.Dir)
+	if clean {
+		var stays string
+		var err error
+		plan, stays, err = opts.keepUnsaved(ctx, m, plan)
+		if err != nil {
+			clean, reason = false, err.Error()
+		} else if len(plan.targets) == 0 {
+			clean, reason = false, stays
+		}
+	}
 	if reason := opts.processSkipReason(ctx, m.Dir); reason != "" {
 		return Decision{ChatID: m.ChatID, Action: "skipped", Reason: "reaped, " + reason}, true
 	}
@@ -947,8 +992,13 @@ func (opts Options) recheck(ctx context.Context, m state.RunManifest) string {
 }
 
 func applyAndVerify(ctx context.Context, opts Options, m state.RunManifest, plan cleanupPlan) error {
+	unlock, err := opts.lockRemoval()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if opts.verified != nil {
-		if ok, reason := opts.verified.inspect(ctx, plan.resolvedRunDir, true); !ok {
+		if ok, reason := opts.verified.inspectFilters(ctx, plan.resolvedRunDir, true, opts.CheckoutHost); !ok {
 			return errors.New(reason)
 		}
 		if reason := opts.processSkipReason(ctx, plan.resolvedRunDir); reason != "" {
@@ -957,6 +1007,9 @@ func applyAndVerify(ctx context.Context, opts Options, m state.RunManifest, plan
 	}
 	if reason := opts.inUse(ctx, m); reason != "" {
 		return errors.New(reason)
+	}
+	if opts.CheckoutHost {
+		return opts.removeSaved(ctx, m, plan)
 	}
 	if err := applyCleanupPlan(opts, plan); err != nil {
 		return err
