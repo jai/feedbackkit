@@ -325,3 +325,50 @@ func TestCommitAdoptsDependencyAndResolveDownstreamHop(t *testing.T) {
 		t.Fatalf("expected ios-v1.26.0 downstream release (not worker), got %+v", hop)
 	}
 }
+
+func TestIssue99SyncReleasesPromotesOnlyFollowupSHA(t *testing.T) {
+	oldGH := ghAPI
+	defer func() { ghAPI = oldGH }()
+	const followup = "fb_0123456789abcdef_lint"
+	sha := strings.Repeat("b", 40)
+	ghAPI = func(repo, path string) ([]byte, error) {
+		switch path {
+		case "repos/acme/kit/commits/" + sha:
+			return []byte(`{"commit":{"committer":{"date":"2026-12-03T10:00:00Z"}},"files":[{"filename":"worker/src/index.ts"}]}`), nil
+		case "repos/acme/kit/releases?per_page=100":
+			return []byte(`[
+				{"tag_name":"ios-v1.0.0","published_at":"2026-12-03T11:00:00Z"},
+				{"tag_name":"worker-v2.0.0","name":"Worker 2","html_url":"https://github.com/acme/kit/releases/tag/worker-v2.0.0","published_at":"2026-12-03T12:00:00Z"}
+			]`), nil
+		case "repos/acme/kit/compare/" + sha + "...worker-v2.0.0":
+			return []byte(`{"status":"ahead"}`), nil
+		default:
+			t.Errorf("unexpected GitHub request: %s", path)
+			return nil, nil
+		}
+	}
+	var posted map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runner/changelog/unreleased":
+			_, _ = w.Write([]byte(`{"items":[],"followups":[{"chat_id":"` + followup + `","repo":"acme/kit","verified_sha":"` + sha + `"}]}`))
+		case "/runner/changelog/entry":
+			_ = json.NewDecoder(r.Body).Decode(&posted)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			t.Errorf("unexpected Worker write: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cfg := config.Config{StateDir: t.TempDir(), WorkerURL: srv.URL, RunnerToken: "tok"}
+	res, err := syncReleases(context.Background(), cfg, false, false)
+	if err != nil || res.Checked != 1 || res.Promoted != 1 || res.Errors != 0 {
+		t.Fatalf("summary %+v, err %v", res, err)
+	}
+	if posted["chat_id"] != followup || posted["release_for_sha"] != sha ||
+		posted["release_tag"] != "worker-v2.0.0" || posted["release_published_at"] != "2026-12-03T12:00:00Z" ||
+		posted["merged_at"] != "2026-12-03T10:00:00Z" {
+		t.Fatalf("unexpected follow-up promotion: %+v", posted)
+	}
+}

@@ -14,7 +14,6 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
-	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
 
 func TestParseMediaSpecAndTypeInference(t *testing.T) {
@@ -210,10 +209,10 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	entries := map[string]string{base: "iOS"}
 	var entryBody map[string]any
 	var mediaChat string
-	var activities []worker.AgentSidePayload
+	var activities []map[string]json.RawMessage
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/runner/agent" {
-			var activity worker.AgentSidePayload
+			var activity map[string]json.RawMessage
 			_ = json.NewDecoder(r.Body).Decode(&activity)
 			activities = append(activities, activity)
 			_, _ = w.Write([]byte(`{"ok":true}`))
@@ -268,6 +267,7 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 		"--chat", runID,
 		"--status", "done",
 		"--summary", "Added pipeline metrics dashboard",
+		"--pr", "https://github.com/acme/kit/commit/abcdef0123456789",
 		"--platform", "CLI",
 		"--media", proof,
 		"--category", "feature",
@@ -279,7 +279,8 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(activities) != 1 || activities[0].Chat != base || !activities[0].FollowupActivity || len(activities[0].Shipped) != 0 {
+	if len(activities) != 1 || string(activities[0]["chat"]) != `"`+base+`"` ||
+		string(activities[0]["followup_activity"]) != "true" || len(activities[0]["shipped"]) == 0 {
 		t.Fatalf("expected one activity-only update for parent %s, got %+v", base, activities)
 	}
 	if entries[base] != "iOS" {
@@ -288,8 +289,75 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	if entries[runID] != "CLI" || mediaChat != runID {
 		t.Fatalf("expected follow-up entry and media for %s, got entries %v and media %q", runID, entries, mediaChat)
 	}
+	if entryBody["source_repo"] != "acme/kit" || entryBody["verified_sha"] != "abcdef0123456789" {
+		t.Fatalf("expected the follow-up commit's repository and SHA, got %+v", entryBody)
+	}
 	if entryBody["builder_agent"] != "codex" || entryBody["builder_model"] != "gpt-5-codex" {
 		t.Fatalf("expected builder attribution from run.json, got %+v", entryBody)
+	}
+}
+
+func TestIssue99OldWorkerKeepsShippedAndDeliversHandback(t *testing.T) {
+	const base = "fb_0123456789abcdef"
+	const shipped = `{"commits":[{"sha":"abcdef0123456789","release":{"tag":"v1.0.0"}}],"prs":[]}`
+	for _, withMedia := range []bool{false, true} {
+		name := "metadata"
+		if withMedia {
+			name = "media"
+		}
+		t.Run(name, func(t *testing.T) {
+			// The old Worker replaces the agent snapshot, ignoring unknown fields.
+			parent := json.RawMessage(shipped)
+			var attemptedEntry bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/runner/agent":
+					var body struct {
+						Chat    string          `json:"chat"`
+						Shipped json.RawMessage `json:"shipped"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if body.Chat != base {
+						http.NotFound(w, r)
+						return
+					}
+					parent = body.Shipped
+					_, _ = w.Write([]byte(`{"ok":true}`))
+				case "/runner/changelog/media":
+					http.Error(w, "Invalid or missing X-Chat-Id.", http.StatusBadRequest)
+				case "/runner/changelog/entry":
+					attemptedEntry = true
+					http.Error(w, "Invalid or missing chat_id.", http.StatusBadRequest)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir(), WorkerURL: srv.URL, RunnerToken: "tok"}
+			if err := state.SaveChat(cfg.StateDir, state.ChatRecord{
+				ChatID: base, App: "notes", Login: "octocat", Shipped: json.RawMessage(shipped),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--chat", base + "_lint", "--status", "done", "--summary", "Done", "--platform", "CLI"}
+			if withMedia {
+				proof := filepath.Join(t.TempDir(), "proof.png")
+				if err := os.WriteFile(proof, []byte("fixture"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--media", proof)
+			}
+			if err := cmdReport(context.Background(), cfg, args); err != nil {
+				t.Fatal(err)
+			}
+			if string(parent) != shipped || !attemptedEntry {
+				t.Fatalf("parent shipped %s, attempted entry %v", parent, attemptedEntry)
+			}
+			pending, _, err := inbox.New(cfg.StateDir).Pending()
+			if err != nil || len(pending) != 1 || pending[0].ChatID != base+"_lint" || pending[0].Summary != "Done" {
+				t.Fatalf("missing handback: %+v, %v", pending, err)
+			}
+		})
 	}
 }
 
