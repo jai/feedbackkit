@@ -210,10 +210,12 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	entries := map[string]string{base: "iOS"}
 	var entryBody map[string]any
 	var mediaChat string
-	var activity worker.AgentSidePayload
+	var activities []worker.AgentSidePayload
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/runner/agent" {
+			var activity worker.AgentSidePayload
 			_ = json.NewDecoder(r.Body).Decode(&activity)
+			activities = append(activities, activity)
 			_, _ = w.Write([]byte(`{"ok":true}`))
 			return
 		}
@@ -277,8 +279,8 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if activity.Chat != base || !activity.FollowupActivity || len(activity.Shipped) != 0 {
-		t.Fatalf("expected activity-only update for parent %s, got %+v", base, activity)
+	if len(activities) != 1 || activities[0].Chat != base || !activities[0].FollowupActivity || len(activities[0].Shipped) != 0 {
+		t.Fatalf("expected one activity-only update for parent %s, got %+v", base, activities)
 	}
 	if entries[base] != "iOS" {
 		t.Fatalf("follow-up changed released platform from iOS to %s", entries[base])
@@ -302,6 +304,20 @@ func TestIssue99ChangelogRunIDs(t *testing.T) {
 		if changelogChatIDRe.MatchString(id) {
 			t.Errorf("accepted %q", id)
 		}
+	}
+}
+
+func TestIssue99InvalidSuffixStillDeliversHandback(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+	err := cmdReport(context.Background(), cfg, []string{
+		"--chat", "fb_0123456789abcdef_", "--status", "done", "--summary", "Done", "--platform", "CLI",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, _, err := inbox.New(cfg.StateDir).Pending()
+	if err != nil || len(pending) != 1 || pending[0].Attachments != "changelog skipped: invalid run ID" {
+		t.Fatalf("expected handback with skipped changelog, got %+v, err %v", pending, err)
 	}
 }
 

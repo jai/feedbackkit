@@ -1420,10 +1420,10 @@ export async function runnerAgent(
   // between the read above and this statement.
   if (followupActivity) {
     const changed = before.agent?.isWorking !== agent.isWorking || before.agent?.activity !== agent.activity;
-    await store.db
+    const result = await store.db
       .prepare(
         "UPDATE chats SET agent = json_set(COALESCE(agent, ?), '$.isWorking', json(?), '$.activity', ?, '$.updatedAt', ?)," +
-          " seq = seq + ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent'",
+          " seq = seq + ? WHERE id = ? AND app = ? AND login = ? AND kind = 'agent' AND deleted_at IS NULL",
       )
       .bind(
         JSON.stringify({ messages: [], thread: null }),
@@ -1436,7 +1436,7 @@ export async function runnerAgent(
         store.login,
       )
       .run();
-    return 200;
+    return result.meta.changes ? 200 : 404;
   }
   // A title the table refuses (a second `--title`, or any agent's over the sender's own name) changes nothing.
   const named =

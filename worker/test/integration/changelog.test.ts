@@ -638,6 +638,21 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
     .bind(id)
     .first("activity");
   assert.equal(activity, "Review");
+  const seq = await DB.prepare("SELECT seq FROM chats WHERE id = ?").bind(id).first<number>("seq");
+  assert.equal(
+    (
+      await fromRunner(e, "/runner/agent", {
+        body: JSON.stringify({ ...agent, shipped: undefined, followup_activity: true }),
+      })
+    ).status,
+    200,
+  );
+  const finished = await DB.prepare(
+    "SELECT seq, json_extract(agent, '$.isWorking') AS working, json_extract(agent, '$.activity') AS activity FROM chats WHERE id = ?",
+  )
+    .bind(id)
+    .first();
+  assert.deepEqual(finished, { seq: Number(seq) + 1, working: 0, activity: null });
   const page = await feed("?limit=1");
   assert.equal(page.total_count, 2);
   assert.equal(page.entries[0].platform, "CLI");
