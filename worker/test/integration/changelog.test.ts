@@ -618,7 +618,13 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal(first.after_media.length, 1);
   assert.notEqual(first.after_media[0].id, original.after_media[0].id);
 
-  const update = { chat_id: followup, headline: "Lint cleanup", area: "Workspaces", verified_sha: SHA_2 };
+  const update = {
+    chat_id: followup,
+    headline: "Lint cleanup",
+    area: "Workspaces",
+    verified_sha: SHA_2,
+    source_repo: "acme/kit",
+  };
   assert.equal((await post(update)).status, 200);
   assert.equal(
     (
@@ -664,14 +670,14 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal(await e.DB.prepare("SELECT area FROM chats WHERE id = ?").bind(id).first("area"), "Alerts");
   const unreleased = async () => (await fromRunner(e, "/runner/changelog/unreleased", { method: "GET" })).json();
   const pending = await unreleased();
-  assert.deepEqual(pending.followups, [{ chat_id: followup, repo: "acme/notes", verified_sha: SHA_2 }]);
+  assert.deepEqual(pending.followups, [{ chat_id: followup, repo: "acme/kit", verified_sha: SHA_2 }]);
   assert.deepEqual(pending.items, []);
   const release = {
     chat_id: followup,
     release_for_sha: SHA_2,
     release_tag: "worker-v2.0.0",
     release_name: "Worker 2",
-    release_url: "https://github.com/acme/notes/releases/tag/worker-v2.0.0",
+    release_url: "https://github.com/acme/kit/releases/tag/worker-v2.0.0",
     release_published_at: "2026-12-04T12:00:00Z",
     merged_at: "2026-12-04T10:00:00Z",
   };
@@ -690,6 +696,14 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal((await feed()).entries[0].release_tag, null);
   assert.equal((await post(release)).status, 409);
   assert.deepEqual((await unreleased()).followups, [{ chat_id: followup, repo: "acme/notes", verified_sha: SHA_3 }]);
+  const unprefixed = {
+    ...release,
+    release_for_sha: SHA_3,
+    release_tag: "v1.2.3",
+    release_url: "https://github.com/acme/notes/releases/tag/v1.2.3",
+  };
+  assert.equal((await post(unprefixed)).status, 200);
+  assert.equal((await feed()).entries[0].release_tag, "v1.2.3");
   assert.equal((await post({ chat_id: id + "_../bad" })).status, 400);
   assert.equal((await post({ chat_id: "fb_ffffffffffffffff_lint" })).status, 404);
   assert.equal((await upload(id + "_")).status, 400);
@@ -700,4 +714,29 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal(FEEDBACK.objects.size, 0);
   assert.equal(await e.DB.prepare("SELECT COUNT(*) AS n FROM changelog_entries").first("n"), 0);
   assert.equal(await e.DB.prepare("SELECT COUNT(*) AS n FROM changelog_media").first("n"), 0);
+});
+
+test("issue99 unreleased follow-up pages do not replay or skip pending commits", async () => {
+  const e = makeEnv();
+  const { id } = await (await fromApp(e, "/feedback", "octocat", { text: "Original change" })).json();
+  const ids = Array.from({ length: 101 }, (_, index) => id + "_" + String(index).padStart(3, "0"));
+  await e.DB.batch(
+    ids.map((run) =>
+      e.DB.prepare(
+        "INSERT INTO changelog_entries (chat_id, app, headline, shipped_at, updated_at, verified_sha)" +
+          " VALUES (?, 'notes', 'Follow-up', 1, 1, ?)",
+      ).bind(run, SHA_1),
+    ),
+  );
+  const path = "/runner/changelog/unreleased";
+  const first = await (await fromRunner(e, path, { method: "GET" })).json();
+  assert.equal(first.followup_after, ids[99]);
+  const second = await (
+    await fromRunner(e, path + "?followup_after=" + first.followup_after, { method: "GET" })
+  ).json();
+  assert.equal(second.followup_after, undefined);
+  assert.deepEqual(
+    [...first.followups, ...second.followups].map((row) => row.chat_id),
+    ids,
+  );
 });

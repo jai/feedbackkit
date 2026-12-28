@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -585,14 +586,17 @@ type UnreleasedFollowup struct {
 }
 
 type UnreleasedChangelog struct {
-	Items     []UnreleasedChat     `json:"items"`
-	Followups []UnreleasedFollowup `json:"followups"`
+	Items         []UnreleasedChat     `json:"items"`
+	Followups     []UnreleasedFollowup `json:"followups"`
+	FollowupAfter string               `json:"followup_after"`
 }
 
 // ListUnreleasedChangelog fetches `GET /runner/changelog/unreleased` (or `?backfill=1` when backfill is true).
-func (c *Client) ListUnreleasedChangelog(ctx context.Context, backfill bool) (UnreleasedChangelog, error) {
+func (c *Client) ListUnreleasedChangelog(ctx context.Context, backfill bool, after string) (UnreleasedChangelog, error) {
 	endpoint := c.BaseURL + "/runner/changelog/unreleased"
-	if backfill {
+	if after != "" {
+		endpoint += "?followup_after=" + url.QueryEscape(after)
+	} else if backfill {
 		endpoint += "?backfill=1"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

@@ -676,13 +676,13 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 		return syncReleasesSummary{}, errors.New("FEEDBACKKIT_URL and FEEDBACKKIT_RUNNER_TOKEN are required")
 	}
 	wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
-	pending, err := wc.ListUnreleasedChangelog(ctx, backfill)
+	pending, err := wc.ListUnreleasedChangelog(ctx, backfill, "")
 	if err != nil {
 		return syncReleasesSummary{}, err
 	}
 	var out syncReleasesSummary
-	out.Checked = len(pending.Items) + len(pending.Followups)
-	if out.Checked == 0 {
+	out.Checked = len(pending.Items)
+	if out.Checked == 0 && len(pending.Followups) == 0 && pending.FollowupAfter == "" {
 		return out, nil
 	}
 
@@ -709,40 +709,6 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 			releasesByRepo[repo] = releases
 		}
 		return releases, true
-	}
-
-	// These runs have no independent chat agent. Promote their entries directly using
-	// the same component and containment checks as an ordinary shipped commit.
-	for _, run := range pending.Followups {
-		if ctx.Err() != nil {
-			return out, ctx.Err()
-		}
-		releases, ok := loadReleases(run.Repo)
-		if !ok || len(releases) == 0 {
-			continue
-		}
-		date := fetchCommitDate(run.Repo, run.VerifiedSHA, commitDateCache)
-		commit := worker.UnreleasedCommit{SHA: run.VerifiedSHA, At: &date}
-		rel := findFirstReleaseForCommit(run.Repo, releases, commit, compareCache, fileCache)
-		if rel == nil || rel.PublishedAt == "" {
-			continue
-		}
-		if dryRun {
-			fmt.Printf("[dry-run] promote %s (%s) -> %s\n", run.ChatID, run.Repo, rel.TagName)
-		} else if err := wc.UpsertChangelogEntry(ctx, worker.ChangelogEntryPayload{
-			ChatID:             run.ChatID,
-			ReleaseForSHA:      run.VerifiedSHA,
-			ReleaseTag:         rel.TagName,
-			ReleaseName:        rel.Name,
-			ReleaseURL:         rel.HTMLURL,
-			ReleasePublishedAt: rel.PublishedAt,
-			MergedAt:           date,
-		}); err != nil {
-			log.Printf("sync-releases follow-up %s: %v", run.ChatID, err)
-			out.Errors++
-			continue
-		}
-		out.Promoted++
 	}
 
 	for _, item := range pending.Items {
@@ -979,6 +945,57 @@ func syncReleases(ctx context.Context, cfg config.Config, dryRun, backfill bool)
 			}
 		}
 		out.Promoted++
+	}
+	// Visit the parent chats first. A large follow-up queue cannot delay their releases.
+	for {
+		out.Checked += len(pending.Followups)
+		// These runs have no independent chat agent. Promote their entries directly using
+		// the same component and containment checks as an ordinary shipped commit.
+		for _, run := range pending.Followups {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			releases, ok := loadReleases(run.Repo)
+			if !ok || len(releases) == 0 {
+				continue
+			}
+			date := fetchCommitDate(run.Repo, run.VerifiedSHA, commitDateCache)
+			commit := worker.UnreleasedCommit{SHA: run.VerifiedSHA}
+			if date != "" {
+				commit.At = &date
+			}
+			rel := findFirstReleaseForCommit(run.Repo, releases, commit, compareCache, fileCache)
+			if rel == nil || rel.PublishedAt == "" {
+				continue
+			}
+			if dryRun {
+				fmt.Printf("[dry-run] promote %s (%s) -> %s\n", run.ChatID, run.Repo, rel.TagName)
+			} else if err := wc.UpsertChangelogEntry(ctx, worker.ChangelogEntryPayload{
+				ChatID:             run.ChatID,
+				ReleaseForSHA:      run.VerifiedSHA,
+				ReleaseTag:         rel.TagName,
+				ReleaseName:        rel.Name,
+				ReleaseURL:         rel.HTMLURL,
+				ReleasePublishedAt: rel.PublishedAt,
+				MergedAt:           date,
+			}); err != nil {
+				log.Printf("sync-releases follow-up %s: %v", run.ChatID, err)
+				out.Errors++
+				continue
+			}
+			out.Promoted++
+		}
+		if pending.FollowupAfter == "" {
+			break
+		}
+		after := pending.FollowupAfter
+		pending, err = wc.ListUnreleasedChangelog(ctx, false, after)
+		if err != nil {
+			return out, err
+		}
+		if pending.FollowupAfter != "" && pending.FollowupAfter <= after {
+			return out, errors.New("non-advancing changelog follow-up cursor")
+		}
 	}
 	return out, nil
 }

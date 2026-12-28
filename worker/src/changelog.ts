@@ -994,7 +994,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
       ? body.source_repo === null || body.source_repo === ""
         ? null
         : normalizeRepoSlug(body.source_repo)
-      : (existing?.source_repo ?? null);
+      : (previousRelease?.source_repo ?? null);
   const downstreamRepo =
     body?.downstream_repo !== undefined
       ? body.downstream_repo === null || body.downstream_repo === ""
@@ -1129,6 +1129,10 @@ export async function runnerUnreleasedChangelog(
   const url = new URL(request.url);
   const backfill = url.searchParams.get("backfill") === "1" || url.searchParams.get("backfill") === "true";
 
+  const after = url.searchParams.get("followup_after") ?? "";
+  if (after && !changelogParent(after)) {
+    return Response.json({ error: "Invalid follow-up cursor." }, { status: 400 });
+  }
   const { results } = await env.DB.prepare(
     "SELECT c.id, c.app, c.login, c.title, c.area, c.agent, c.created_at," +
       " ce.release_tag AS entry_release_tag, ce.opened_at AS entry_opened_at," +
@@ -1137,27 +1141,29 @@ export async function runnerUnreleasedChangelog(
       " ce.source_repo AS entry_source_repo, ce.downstream_repo AS entry_downstream_repo," +
       " ce.downstream_merged_at AS entry_downstream_merged_at, ce.downstream_released_at AS entry_downstream_released_at" +
       " FROM active_chats c LEFT JOIN changelog_entries ce ON ce.chat_id = c.id" +
-      " WHERE c.kind = 'agent' AND c.agent IS NOT NULL" +
+      " WHERE c.kind = 'agent' AND c.agent IS NOT NULL AND ? = ''" +
       " ORDER BY c.created_at DESC",
-  ).all<{
-    id: string;
-    app: string;
-    login: string;
-    title: string;
-    area: string | null;
-    agent: string;
-    created_at: number;
-    entry_release_tag: string | null;
-    entry_opened_at: number | null;
-    entry_merged_at: number | null;
-    entry_released_at: number | null;
-    entry_builder_agent: string | null;
-    entry_builder_model: string | null;
-    entry_source_repo: string | null;
-    entry_downstream_repo: string | null;
-    entry_downstream_merged_at: number | null;
-    entry_downstream_released_at: number | null;
-  }>();
+  )
+    .bind(after)
+    .all<{
+      id: string;
+      app: string;
+      login: string;
+      title: string;
+      area: string | null;
+      agent: string;
+      created_at: number;
+      entry_release_tag: string | null;
+      entry_opened_at: number | null;
+      entry_merged_at: number | null;
+      entry_released_at: number | null;
+      entry_builder_agent: string | null;
+      entry_builder_model: string | null;
+      entry_source_repo: string | null;
+      entry_downstream_repo: string | null;
+      entry_downstream_merged_at: number | null;
+      entry_downstream_released_at: number | null;
+    }>();
 
   const items: Array<{
     chat_id: string;
@@ -1249,19 +1255,23 @@ export async function runnerUnreleasedChangelog(
   const runs = await env.DB.prepare(
     "SELECT ce.chat_id, ce.app, ce.source_repo, ce.verified_sha" +
       " FROM changelog_entries ce JOIN active_chats c ON c.id = ce.parent_chat_id" +
-      " WHERE ce.parent_chat_id <> ce.chat_id AND ce.verified_sha IS NOT NULL AND ce.release_tag IS NULL",
-  ).all<{ chat_id: string; app: string; source_repo: string | null; verified_sha: string }>();
+      " WHERE ce.parent_chat_id <> ce.chat_id AND ce.verified_sha IS NOT NULL AND ce.release_tag IS NULL" +
+      " AND ce.chat_id > ? ORDER BY ce.chat_id LIMIT 101",
+  )
+    .bind(after)
+    .all<{ chat_id: string; app: string; source_repo: string | null; verified_sha: string }>();
   const followups = [];
-  for (const row of runs.results) {
+  for (const row of runs.results.slice(0, 100)) {
     const cfg = apps[row.app];
     if (!cfg || cfg.echo || !SHA_RE.test(row.verified_sha)) continue;
     followups.push({
       chat_id: row.chat_id,
-      repo: row.source_repo ?? cfg.repo,
+      repo: row.source_repo || cfg.repo,
       verified_sha: row.verified_sha,
     });
   }
-  return Response.json({ items, followups }, { headers: { "Cache-Control": "no-store" } });
+  const followup_after = runs.results.length > 100 ? runs.results[99].chat_id : undefined;
+  return Response.json({ items, followups, followup_after }, { headers: { "Cache-Control": "no-store" } });
 }
 
 // --- Media streaming endpoints ---------------------------------------------------------------------------------------

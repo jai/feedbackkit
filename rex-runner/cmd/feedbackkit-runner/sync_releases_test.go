@@ -351,6 +351,13 @@ func TestIssue99SyncReleasesPromotesOnlyFollowupSHA(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/runner/changelog/unreleased":
+			if r.URL.Query().Get("followup_after") == "" {
+				_, _ = w.Write([]byte(`{"items":[],"followups":[],"followup_after":"fb_0123456789abcdef_a"}`))
+				return
+			}
+			if r.URL.Query().Get("followup_after") != "fb_0123456789abcdef_a" {
+				t.Errorf("unexpected cursor: %s", r.URL.RawQuery)
+			}
 			_, _ = w.Write([]byte(`{"items":[],"followups":[{"chat_id":"` + followup + `","repo":"acme/kit","verified_sha":"` + sha + `"}]}`))
 		case "/runner/changelog/entry":
 			_ = json.NewDecoder(r.Body).Decode(&posted)
