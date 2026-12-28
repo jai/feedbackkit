@@ -14,6 +14,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
+	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
 
 func TestParseMediaSpecAndTypeInference(t *testing.T) {
@@ -209,7 +210,13 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	entries := map[string]string{base: "iOS"}
 	var entryBody map[string]any
 	var mediaChat string
+	var activity worker.AgentSidePayload
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/runner/agent" {
+			_ = json.NewDecoder(r.Body).Decode(&activity)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
 		if r.Method == http.MethodPut && r.URL.Path == "/runner/changelog/media" {
 			mediaChat = r.Header.Get("X-Chat-Id")
 			_, _ = w.Write([]byte(`{"ok":true,"id":"cm_0123456789abcdef"}`))
@@ -250,6 +257,11 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 		WorkerURL:   srv.URL,
 		RunnerToken: "tok",
 	}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{
+		ChatID: base, App: "notes", Login: "octocat", Shipped: json.RawMessage(`{"commits":[],"prs":[]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	err := cmdReport(context.Background(), cfg, []string{
 		"--chat", runID,
 		"--status", "done",
@@ -264,6 +276,9 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if activity.Chat != base || !activity.FollowupActivity {
+		t.Fatalf("expected activity-only update for parent %s, got %+v", base, activity)
 	}
 	if entries[base] != "iOS" {
 		t.Fatalf("follow-up changed released platform from iOS to %s", entries[base])

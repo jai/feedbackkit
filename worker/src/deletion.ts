@@ -85,7 +85,7 @@ async function mediaKeys(db: D1Database, chat: string, deletedAt: number | null)
         " WHERE NOT EXISTS (SELECT 1 FROM images other JOIN messages msg ON msg.id = other.message" +
         " JOIN chats c ON c.id = msg.chat WHERE other.r2_key = i.r2_key AND c.id != m.chat" +
         " AND (target.deleted_at IS NULL OR c.purge_started_at IS NULL))" +
-        " UNION ALL SELECT r2_key FROM changelog_media JOIN target ON target.id = chat_id",
+        " UNION ALL SELECT r2_key FROM changelog_media JOIN target ON target.id = parent_chat_id",
     )
     .bind(chat, deletedAt)
     .all<{ r2_key: string }>();

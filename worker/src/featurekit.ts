@@ -574,7 +574,17 @@ async function runnerRoute(
     return Response.json({ error: "not an agent side" }, { status: 400 });
   }
   const before = await chatSide(sender.store, chat);
-  const status = await runnerAgent(sender.store, chat, agent, title, area, builder, sender.config.repo, titleWrite);
+  const status = await runnerAgent(
+    sender.store,
+    chat,
+    agent,
+    title,
+    area,
+    builder,
+    sender.config.repo,
+    titleWrite,
+    body?.followup_activity === true,
+  );
   if (status !== 200) {
     return Response.json({ error: "no such chat" }, { status });
   }

@@ -1410,10 +1410,15 @@ export async function runnerAgent(
   builder?: { agent?: string; model?: string },
   appRepo?: string | null,
   titleWrite: Exclude<TitleWrite, "user_rename"> = "agent_set",
+  followupActivity = false,
 ): Promise<404 | 200> {
   const before = await chatSide(store, chat);
   if (!before) {
     return 404;
+  }
+  // Follow-up activity can carry a stale snapshot of the parent's shipped commits.
+  if (followupActivity) {
+    agent.shipped = before.agent?.shipped;
   }
   // A title the table refuses (a second `--title`, or any agent's over the sender's own name) changes nothing.
   const named =
@@ -1476,7 +1481,7 @@ export async function runnerAgent(
         store.login,
       ),
   );
-  if (agent.shipped && agent.shipped.commits.length > 0) {
+  if (!followupActivity && agent.shipped && agent.shipped.commits.length > 0) {
     writes.push(
       buildAutoChangelogUpsert(store.db, {
         chatId: chat,
@@ -1491,7 +1496,7 @@ export async function runnerAgent(
         now: agent.updatedAt,
       }),
     );
-  } else if (area !== undefined) {
+  } else if (!followupActivity && area !== undefined) {
     writes.push(store.db.prepare("UPDATE changelog_entries SET area = ? WHERE chat_id = ?").bind(area, chat));
   }
   await store.db.batch(writes);

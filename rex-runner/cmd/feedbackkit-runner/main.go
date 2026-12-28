@@ -1617,8 +1617,8 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 		strings.TrimSpace(*grade) != "" ||
 		strings.TrimSpace(*platform) != ""
 
-	targetChatID := baseFeedbackChatID(*chatID)
-	if hasChangelogInput && cfg.WorkerURL != "" && cfg.RunnerToken != "" && targetChatID != "" {
+	targetChatID := strings.TrimSpace(*chatID)
+	if hasChangelogInput && cfg.WorkerURL != "" && cfg.RunnerToken != "" && baseFeedbackChatID(targetChatID) != "" {
 		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 		uploaded, upErr := uploadChangelogMediaSpecs(ctx, wc, targetChatID, "after", *mediaKind, media)
 		if upErr != nil {
