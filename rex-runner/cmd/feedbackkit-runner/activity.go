@@ -245,11 +245,10 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 			IsWorking:        working,
 			Activity:         actPtr,
 			Thread:           nil,
+			// Older Workers replace the entire snapshot, even for follow-up activity.
+			Shipped:          rec.Shipped,
 			FollowupActivity: followup,
 			Asks:             rec.Asks,
-		}
-		if !followup {
-			payload.Shipped = rec.Shipped
 		}
 		if err := wc.PostAgent(ctx, payload); err != nil {
 			return err

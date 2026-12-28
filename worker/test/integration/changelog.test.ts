@@ -625,7 +625,7 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
       await fromRunner(e, "/runner/agent", {
         body: JSON.stringify({
           ...agent,
-          shipped: undefined,
+          shipped: { commits: [], prs: [] },
           isWorking: true,
           activity: "Review",
           followup_activity: true,
@@ -662,6 +662,34 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   assert.equal(next.focus_entry.chat_id, followup);
   assert.deepEqual(next.entries[0], original);
   assert.equal(await e.DB.prepare("SELECT area FROM chats WHERE id = ?").bind(id).first("area"), "Alerts");
+  const unreleased = async () => (await fromRunner(e, "/runner/changelog/unreleased", { method: "GET" })).json();
+  const pending = await unreleased();
+  assert.deepEqual(pending.followups, [{ chat_id: followup, repo: "acme/notes", verified_sha: SHA_2 }]);
+  assert.deepEqual(pending.items, []);
+  const release = {
+    chat_id: followup,
+    release_for_sha: SHA_2,
+    release_tag: "worker-v2.0.0",
+    release_name: "Worker 2",
+    release_url: "https://github.com/acme/notes/releases/tag/worker-v2.0.0",
+    release_published_at: "2026-12-04T12:00:00Z",
+    merged_at: "2026-12-04T10:00:00Z",
+  };
+  assert.equal((await post({ ...release, chat_id: id, release_for_sha: SHA_1 })).status, 400);
+  assert.equal((await post({ ...release, release_for_sha: SHA_1 })).status, 409);
+  assert.equal((await post(release)).status, 200);
+  assert.deepEqual((await unreleased()).followups, []);
+  const released = await feed();
+  assert.equal(released.entries[0].release_tag, release.release_tag);
+  assert.equal(released.entries[0].release_url, release.release_url);
+  assert.equal(released.entries[0].released_at, Date.parse(release.release_published_at));
+  assert.equal(released.entries[0].merged_at, Date.parse(release.merged_at));
+  assert.equal(released.entries[0].verified_sha, SHA_2);
+  assert.deepEqual(released.entries[1], original);
+  assert.equal((await post({ chat_id: followup, verified_sha: SHA_3 })).status, 200);
+  assert.equal((await feed()).entries[0].release_tag, null);
+  assert.equal((await post(release)).status, 409);
+  assert.deepEqual((await unreleased()).followups, [{ chat_id: followup, repo: "acme/notes", verified_sha: SHA_3 }]);
   assert.equal((await post({ chat_id: id + "_../bad" })).status, 400);
   assert.equal((await post({ chat_id: "fb_ffffffffffffffff_lint" })).status, 404);
   assert.equal((await upload(id + "_")).status, 400);

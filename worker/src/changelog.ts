@@ -781,11 +781,34 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     return Response.json({ error: "No such chat." }, { status: 404 });
   }
 
+  const followup = parentId !== chatId;
+  if (body?.release_for_sha !== undefined) {
+    // The run may have reported a different commit during the GitHub lookup.
+    const sha = body.release_for_sha;
+    const tag = typeof body.release_tag === "string" ? clipText(body.release_tag, 100) : "";
+    const url = typeof body.release_url === "string" ? body.release_url : "";
+    const published = typeof body.release_published_at === "string" ? parseIsoMs(body.release_published_at) : null;
+    const merged = typeof body.merged_at === "string" ? parseIsoMs(body.merged_at) : null;
+    if (!followup || typeof sha !== "string" || !SHA_RE.test(sha) || !tag || !GITHUB_URL_RE.test(url) || !published) {
+      return Response.json({ error: "Invalid follow-up release." }, { status: 400 });
+    }
+    const name = typeof body.release_name === "string" ? clipText(body.release_name, 200) : tag;
+    const result = await env.DB.prepare(
+      "UPDATE changelog_entries SET release_tag = ?, release_name = ?, release_url = ?, release_published_at = ?," +
+        " released_at = ?, merged_at = COALESCE(?, merged_at), track = COALESCE(?, track), updated_at = ?" +
+        " WHERE chat_id = ? AND verified_sha = ? AND release_tag IS NULL",
+    )
+      .bind(tag, name, url, published, published, merged, deriveTrack(tag, null), now, chatId, sha.toLowerCase())
+      .run();
+    return result.meta.changes
+      ? Response.json({ ok: true, chat_id: chatId, release_tag: tag })
+      : Response.json({ error: "Follow-up changed or already released." }, { status: 409 });
+  }
+
   const existing = await env.DB.prepare("SELECT * FROM changelog_entries WHERE chat_id = ?")
     .bind(chatId)
     .first<ChangelogEntryRow>();
 
-  const followup = parentId !== chatId;
   const agent = followup ? null : parseStoredAgent(chat.agent);
   const shipped = agent?.shipped ? (parseShipped(agent.shipped) ?? null) : null;
   const derived = deriveChangelogMetadata({
@@ -848,24 +871,31 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
   }
   const area = areaProvided ? parsedArea : (normalizeArea(existing?.area) ?? derived.area);
 
+  const verifiedSha =
+    body?.verified_sha !== undefined
+      ? typeof body.verified_sha === "string" && body.verified_sha.trim()
+        ? body.verified_sha.trim().toLowerCase()
+        : null
+      : (existing?.verified_sha ?? derived.verifiedSha);
+  const previousRelease = followup && verifiedSha !== existing?.verified_sha ? null : existing;
   const releaseTag =
     body?.release_tag !== undefined
       ? typeof body.release_tag === "string" && body.release_tag.trim()
         ? clipText(body.release_tag, 100)
         : null
-      : (existing?.release_tag ?? derived.releaseTag);
+      : (previousRelease?.release_tag ?? derived.releaseTag);
   const releaseName =
     body?.release_name !== undefined
       ? typeof body.release_name === "string" && body.release_name.trim()
         ? clipText(body.release_name, 200)
         : null
-      : (existing?.release_name ?? derived.releaseName ?? releaseTag);
+      : (previousRelease?.release_name ?? derived.releaseName ?? releaseTag);
   const releaseUrl =
     body?.release_url !== undefined
       ? typeof body.release_url === "string" && body.release_url.trim()
         ? body.release_url.trim()
         : null
-      : (existing?.release_url ?? derived.releaseUrl);
+      : (previousRelease?.release_url ?? derived.releaseUrl);
   const releasePublishedAt =
     body?.release_published_at !== undefined
       ? typeof body.release_published_at === "number" && Number.isFinite(body.release_published_at)
@@ -873,7 +903,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
         : typeof body.release_published_at === "string"
           ? parseIsoMs(body.release_published_at)
           : null
-      : (existing?.release_published_at ?? derived.releasePublishedAt);
+      : (previousRelease?.release_published_at ?? derived.releasePublishedAt);
 
   const explicitTrack =
     body?.track !== undefined
@@ -884,14 +914,8 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
   const track =
     explicitTrack !== undefined
       ? explicitTrack
-      : (deriveTrack(releaseTag, shipped?.commits[0]?.title ?? null) ?? existing?.track ?? derived.track);
+      : (deriveTrack(releaseTag, shipped?.commits[0]?.title ?? null) ?? previousRelease?.track ?? derived.track);
 
-  const verifiedSha =
-    body?.verified_sha !== undefined
-      ? typeof body.verified_sha === "string" && body.verified_sha.trim()
-        ? body.verified_sha.trim().toLowerCase()
-        : null
-      : (existing?.verified_sha ?? derived.verifiedSha);
   const platform =
     body?.platform !== undefined
       ? typeof body.platform === "string" && body.platform.trim()
@@ -931,7 +955,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
         : typeof body.merged_at === "string"
           ? parseIsoMs(body.merged_at)
           : null
-      : (existing?.merged_at ?? derived.mergedAt);
+      : (previousRelease?.merged_at ?? derived.mergedAt);
   const releasedAt =
     body?.released_at !== undefined
       ? typeof body.released_at === "number" && Number.isFinite(body.released_at)
@@ -939,7 +963,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
         : typeof body.released_at === "string"
           ? parseIsoMs(body.released_at)
           : null
-      : (existing?.released_at ?? derived.releasedAt ?? (releaseTag ? releasePublishedAt : null));
+      : (previousRelease?.released_at ?? derived.releasedAt ?? (releaseTag ? releasePublishedAt : null));
   const builderAgent =
     body?.builder_agent !== undefined
       ? body.builder_agent === null || body.builder_agent === ""
@@ -1221,7 +1245,23 @@ export async function runnerUnreleasedChangelog(
     });
   }
 
-  return Response.json({ items }, { headers: { "Cache-Control": "no-store" } });
+  // Separate run-only entries keep older runners from replaying a parent agent for them.
+  const runs = await env.DB.prepare(
+    "SELECT ce.chat_id, ce.app, ce.source_repo, ce.verified_sha" +
+      " FROM changelog_entries ce JOIN active_chats c ON c.id = ce.parent_chat_id" +
+      " WHERE ce.parent_chat_id <> ce.chat_id AND ce.verified_sha IS NOT NULL AND ce.release_tag IS NULL",
+  ).all<{ chat_id: string; app: string; source_repo: string | null; verified_sha: string }>();
+  const followups = [];
+  for (const row of runs.results) {
+    const cfg = apps[row.app];
+    if (!cfg || cfg.echo || !SHA_RE.test(row.verified_sha)) continue;
+    followups.push({
+      chat_id: row.chat_id,
+      repo: row.source_repo ?? cfg.repo,
+      verified_sha: row.verified_sha,
+    });
+  }
+  return Response.json({ items, followups }, { headers: { "Cache-Control": "no-store" } });
 }
 
 // --- Media streaming endpoints ---------------------------------------------------------------------------------------

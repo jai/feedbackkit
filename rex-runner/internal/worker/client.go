@@ -497,6 +497,8 @@ type ChangelogEntryPayload struct {
 	ReleasePublishedAt   string `json:"release_published_at,omitempty"`
 	Track                string `json:"track,omitempty"`
 	VerifiedSHA          string `json:"verified_sha,omitempty"`
+	ReleaseForSHA        string `json:"release_for_sha,omitempty"`
+	MergedAt             string `json:"merged_at,omitempty"`
 	Platform             string `json:"platform,omitempty"`
 	Grade                string `json:"grade,omitempty"`
 	BuilderAgent         string `json:"builder_agent,omitempty"`
@@ -575,37 +577,47 @@ type UnreleasedChat struct {
 	EntryDownstreamRelAt    *int64              `json:"entry_downstream_released_at,omitempty"`
 }
 
+// Follow-up releases come from the run's own commit, independent of its parent's agent snapshot.
+type UnreleasedFollowup struct {
+	ChatID      string `json:"chat_id"`
+	Repo        string `json:"repo"`
+	VerifiedSHA string `json:"verified_sha"`
+}
+
+type UnreleasedChangelog struct {
+	Items     []UnreleasedChat     `json:"items"`
+	Followups []UnreleasedFollowup `json:"followups"`
+}
+
 // ListUnreleasedChangelog fetches `GET /runner/changelog/unreleased` (or `?backfill=1` when backfill is true).
-func (c *Client) ListUnreleasedChangelog(ctx context.Context, backfill bool) ([]UnreleasedChat, error) {
+func (c *Client) ListUnreleasedChangelog(ctx context.Context, backfill bool) (UnreleasedChangelog, error) {
 	endpoint := c.BaseURL + "/runner/changelog/unreleased"
 	if backfill {
 		endpoint += "?backfill=1"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return UnreleasedChangelog{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("User-Agent", "feedbackkit-runner")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return UnreleasedChangelog{}, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, answerLimitBytes))
 	if err != nil {
-		return nil, err
+		return UnreleasedChangelog{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("worker /runner/changelog/unreleased status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return UnreleasedChangelog{}, fmt.Errorf("worker /runner/changelog/unreleased status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var out struct {
-		Items []UnreleasedChat `json:"items"`
-	}
+	var out UnreleasedChangelog
 	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("decode /runner/changelog/unreleased: %w", err)
+		return UnreleasedChangelog{}, fmt.Errorf("decode /runner/changelog/unreleased: %w", err)
 	}
-	return out.Items, nil
+	return out, nil
 }
 
 // CleanupRequest identifies a deletion, never a local path.

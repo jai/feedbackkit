@@ -1627,9 +1627,10 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 		uploaded, upErr := uploadChangelogMediaSpecs(ctx, wc, targetChatID, "after", *mediaKind, media)
 		if upErr != nil {
-			return upErr
+			log.Printf("report changelog media %s: %v", targetChatID, upErr)
+			attachmentsNote = "visual proof upload failed"
 		}
-		if entryErr := wc.UpsertChangelogEntry(ctx, worker.ChangelogEntryPayload{
+		entry := worker.ChangelogEntryPayload{
 			ChatID:       targetChatID,
 			Headline:     normalizeTitle(*changelogTitle, 180),
 			Summary:      strings.TrimSpace(*changelogSummary),
@@ -1640,8 +1641,15 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 			Grade:        strings.TrimSpace(*grade),
 			BuilderAgent: builderAgent,
 			BuilderModel: builderModel,
-		}); entryErr != nil {
+		}
+		if !feedbackChatIDRe.MatchString(targetChatID) && entry.VerifiedSHA != "" {
+			entry.SourceRepo = repoFromCommitURL(evPR, evRepo)
+		}
+		if entryErr := wc.UpsertChangelogEntry(ctx, entry); entryErr != nil {
 			log.Printf("report changelog entry %s: %v", targetChatID, entryErr)
+			attachmentsNote = "changelog update failed"
+		} else if upErr != nil {
+			attachmentsNote += " -> " + changelogEntryURL(cfg, targetChatID)
 		} else {
 			link := changelogEntryURL(cfg, targetChatID)
 			if len(uploaded) > 0 {
