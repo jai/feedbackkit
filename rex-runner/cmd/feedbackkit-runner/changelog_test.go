@@ -267,7 +267,7 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 		"--chat", runID,
 		"--status", "done",
 		"--summary", "Added pipeline metrics dashboard",
-		"--pr", "https://github.com/acme/kit/commit/abcdef0123456789",
+		"--pr", "owner/repo@abc1234",
 		"--platform", "CLI",
 		"--media", proof,
 		"--category", "feature",
@@ -289,7 +289,7 @@ func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	if entries[runID] != "CLI" || mediaChat != runID {
 		t.Fatalf("expected follow-up entry and media for %s, got entries %v and media %q", runID, entries, mediaChat)
 	}
-	if entryBody["source_repo"] != "acme/kit" || entryBody["verified_sha"] != "abcdef0123456789" {
+	if entryBody["source_repo"] != "owner/repo" || entryBody["verified_sha"] != "abc1234" {
 		t.Fatalf("expected the follow-up commit's repository and SHA, got %+v", entryBody)
 	}
 	if entryBody["builder_agent"] != "codex" || entryBody["builder_model"] != "gpt-5-codex" {
@@ -358,6 +358,23 @@ func TestIssue99OldWorkerKeepsShippedAndDeliversHandback(t *testing.T) {
 				t.Fatalf("missing handback: %+v, %v", pending, err)
 			}
 		})
+	}
+}
+
+func TestIssue99ExtractCommitSHA(t *testing.T) {
+	for _, tc := range []struct{ ref, want string }{
+		{"owner/repo@abc1234", "abc1234"},
+		{" org-name/tool.v2@ABCDEF0123456789 ", "abcdef0123456789"},
+		{"https://github.com/owner/repo/commit/abc1234", "abc1234"},
+		{"abc1234", "abc1234"},
+		{"owner/repo@123456", ""},
+		{"owner/repo@main", ""},
+		{"owner/repo@abc1234@v1", ""},
+		{"repo@abc1234", ""},
+	} {
+		if got := extractCommitSHA(tc.ref); got != tc.want {
+			t.Errorf("extractCommitSHA(%q) = %q, want %q", tc.ref, got, tc.want)
+		}
 	}
 }
 
