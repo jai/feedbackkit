@@ -194,7 +194,7 @@ func TestBuilderRulesIncludeEndOfBuildChangelogAndVisualProofHandback(t *testing
 	}
 }
 
-func TestBaseFeedbackChatIDAndSuffixedReportAttribution(t *testing.T) {
+func TestIssue99FollowupReportPreservesReleasedEntry(t *testing.T) {
 	if got := baseFeedbackChatID("fb_0123456789abcdef"); got != "fb_0123456789abcdef" {
 		t.Fatalf("exact id: got %q", got)
 	}
@@ -205,11 +205,20 @@ func TestBaseFeedbackChatIDAndSuffixedReportAttribution(t *testing.T) {
 		t.Fatalf("invalid id: got %q", got)
 	}
 
+	const base = "fb_0123456789abcdef"
+	entries := map[string]string{base: "iOS"}
 	var entryBody map[string]any
+	var mediaChat string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/runner/changelog/media" {
+			mediaChat = r.Header.Get("X-Chat-Id")
+			_, _ = w.Write([]byte(`{"ok":true,"id":"cm_0123456789abcdef"}`))
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/runner/changelog/entry" {
 			raw, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(raw, &entryBody)
+			entries[entryBody["chat_id"].(string)] = entryBody["platform"].(string)
 			_, _ = w.Write([]byte(`{"ok":true}`))
 			return
 		}
@@ -218,7 +227,11 @@ func TestBaseFeedbackChatIDAndSuffixedReportAttribution(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	runID := "fb_0123456789abcdef_metrics"
+	runID := base + "_metrics"
+	proof := filepath.Join(dir, "proof.png")
+	if err := os.WriteFile(proof, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	runDir := filepath.Join(dir, "runs", runID)
 	if err := state.Save(state.RunManifest{
 		ChatID: runID,
@@ -241,6 +254,8 @@ func TestBaseFeedbackChatIDAndSuffixedReportAttribution(t *testing.T) {
 		"--chat", runID,
 		"--status", "done",
 		"--summary", "Added pipeline metrics dashboard",
+		"--platform", "CLI",
+		"--media", proof,
 		"--category", "feature",
 		"--area", "Metrics",
 		"--changelog-title", "Add Lead Time for Changes metrics view",
@@ -250,8 +265,11 @@ func TestBaseFeedbackChatIDAndSuffixedReportAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entryBody["chat_id"] != "fb_0123456789abcdef" {
-		t.Fatalf("expected base chat_id for suffixed run, got %+v", entryBody["chat_id"])
+	if entries[base] != "iOS" {
+		t.Fatalf("follow-up changed released platform from iOS to %s", entries[base])
+	}
+	if entries[runID] != "CLI" || mediaChat != runID {
+		t.Fatalf("expected follow-up entry and media for %s, got entries %v and media %q", runID, entries, mediaChat)
 	}
 	if entryBody["builder_agent"] != "codex" || entryBody["builder_model"] != "gpt-5-codex" {
 		t.Fatalf("expected builder attribution from run.json, got %+v", entryBody)
