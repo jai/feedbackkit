@@ -1441,14 +1441,18 @@ export async function runnerAgent(
   // A reply resolves full SHAs, while a follow-up may have reported an abbreviated one.
   // Refuse the entire reply before either the agent snapshot or the parent release changes.
   const shippedChanged = JSON.stringify(before.agent?.shipped ?? null) !== JSON.stringify(agent.shipped ?? null);
-  if (shippedChanged && agent.shipped?.commits.length) {
+  const priorCommits = before.agent?.shipped?.commits ?? [];
+  const newlyShipped = agent.shipped?.commits.filter(
+    (commit) => !priorCommits.some((prior) => prior.sha === commit.sha && prior.release?.tag === commit.release?.tag),
+  );
+  if (newlyShipped?.length) {
     const conflict = await store.db
       .prepare(
         "SELECT ce.chat_id FROM changelog_entries ce JOIN json_each(?) commit_sha" +
           " ON substr(commit_sha.value, 1, length(ce.verified_sha)) = lower(ce.verified_sha)" +
           " WHERE ce.chat_id GLOB ? AND length(ce.verified_sha) >= 7 LIMIT 1",
       )
-      .bind(JSON.stringify(agent.shipped.commits.map((commit) => commit.sha)), chat + "[-_]*")
+      .bind(JSON.stringify(newlyShipped.map((commit) => commit.sha)), chat + "[-_]*")
       .first();
     if (conflict) return 409;
   }

@@ -199,6 +199,7 @@ func TestIssue99ReplyRejectsFollowupCommitWithoutChangingLocalParent(t *testing.
 	ghAPI = func(repo, path string) ([]byte, error) {
 		return []byte(`{"sha":"` + sha + `","html_url":"https://github.com/acme/notes/commit/` + sha + `","commit":{"message":"Lint"}}`), nil
 	}
+	var attempts int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/runner/agent" {
 			t.Errorf("unexpected request %s", r.URL.Path)
@@ -212,6 +213,11 @@ func TestIssue99ReplyRejectsFollowupCommitWithoutChangingLocalParent(t *testing.
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Chat != parent ||
 			len(payload.Shipped.Commits) != 1 || payload.Shipped.Commits[0].SHA != sha {
 			t.Errorf("expected the full SHA for the parent reply: %+v, %v", payload, err)
+		}
+		attempts++
+		if attempts == 1 {
+			http.Error(w, "temporary failure", http.StatusBadGateway)
+			return
 		}
 		http.Error(w, `{"error":"Commit belongs to a follow-up."}`, http.StatusConflict)
 	}))
@@ -227,9 +233,11 @@ func TestIssue99ReplyRejectsFollowupCommitWithoutChangingLocalParent(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = cmdReply(context.Background(), cfg, []string{
-		"--chat", parent, "--ships", "acme/notes@" + sha[:8], "--text", "Shipped",
-	})
+	args := []string{"--chat", parent, "--ships", "acme/notes@" + sha[:8], "--text", "Shipped"}
+	if err := cmdReply(context.Background(), cfg, args); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("expected temporary error, got %v", err)
+	}
+	err = cmdReply(context.Background(), cfg, args)
 	if err == nil || !strings.Contains(err.Error(), "follow-up") {
 		t.Fatalf("expected follow-up conflict, got %v", err)
 	}

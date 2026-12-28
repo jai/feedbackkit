@@ -753,6 +753,12 @@ test("issue99 follow-up reports preserve the released entry, its area and proof"
   const parent = (await feed()).entries.find((row: { chat_id: string }) => row.chat_id === id);
   assert.equal(parent.release_tag, original.release_tag);
   assert.equal(parent.verified_sha, original.verified_sha);
+  // Adding a different commit must not reclassify the previously accepted parent commit.
+  assert.equal((await sendReply()).status, 200);
+  assert.equal(
+    (await feed()).entries.find((row: { chat_id: string }) => row.chat_id === id).release_tag,
+    release.release_tag,
+  );
   assert.equal((await post({ chat_id: id + "_../bad" })).status, 400);
   assert.equal((await post({ chat_id: "fb_ffffffffffffffff_lint" })).status, 404);
   assert.equal((await upload(id + "_")).status, 400);
