@@ -14,7 +14,7 @@ import (
 )
 
 func TestBuilderStall(t *testing.T) {
-	for _, name := range []string{"static", "working alias", "idle prompt", "spinner", "transcript", "rearmed", "done", "blocked", "failed", "pending", "custom", "finished chat", "resumed transcript", "transient", "moved", "sample failure", "paused"} {
+	for _, name := range []string{"static", "working alias", "idle prompt", "missing status", "spinner", "transcript", "rearmed", "done", "blocked", "failed", "pending", "custom", "finished chat", "resumed transcript", "transient", "moved", "sample failure", "paused"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := tickConfig(t, "")
 			cfg.OrchestratorEnabled = true
@@ -54,6 +54,9 @@ func TestBuilderStall(t *testing.T) {
 			transcriptExists = func(string) bool { return true }
 			path := writeTranscript(t, root, m.Dir, m.SessionID, userLine("first"))
 			pane := &tickPane{screen: "checking CI\n❯ ", status: `[{"state":"working"}]`}
+			if name == "missing status" {
+				pane.status = "[]"
+			}
 			if name == "idle prompt" {
 				pane.status = `[{"state":"idle","updated_at":"2026-01-01T00:00:00Z"}]`
 			}
@@ -73,8 +76,12 @@ func TestBuilderStall(t *testing.T) {
 				if err != nil || len(got) != want {
 					t.Fatalf("at %d min: wanted %d events, got %+v (%v)", minutes, want, got, err)
 				}
+				status := "stalled"
+				if name == "idle prompt" {
+					status = "stale"
+				}
 				for _, ev := range got {
-					if ev.Kind != "builder_blocked" || ev.Status != "stalled" || !strings.Contains(ev.Summary, "checking CI") || ev.ChatID != m.ChatID {
+					if ev.Kind != "builder_blocked" || ev.Status != status || !strings.Contains(ev.Summary, "checking CI") || ev.ChatID != m.ChatID {
 						t.Fatal(ev)
 					}
 				}
@@ -83,6 +90,12 @@ func TestBuilderStall(t *testing.T) {
 				}
 			}
 			tick(0, 0)
+			if name == "idle prompt" {
+				tick(14, 0)
+				tick(15, 1)
+				tick(60, 1)
+				return
+			}
 			if name == "custom" {
 				tick(4, 0)
 				tick(5, 1)
@@ -139,7 +152,7 @@ func TestBuilderStall(t *testing.T) {
 					tick(minute, 0)
 				}
 				tick(210, 1)
-			case "static", "working alias", "idle prompt", "rearmed":
+			case "static", "working alias", "missing status", "rearmed":
 				tick(60, 1)
 				tick(61, 1)
 				tick(120, 1)
@@ -162,12 +175,17 @@ func TestBuilderStall(t *testing.T) {
 
 func TestCodexTranscriptBelongsToBuilder(t *testing.T) {
 	home := t.TempDir()
-	m := state.RunManifest{Agent: "codex", Dir: t.TempDir(), CreatedAt: time.Now()}
+	physical := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "run")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Fatal(err)
+	}
+	m := state.RunManifest{Agent: "codex", Dir: alias, CreatedAt: time.Now()}
 	dir := filepath.Join(home, "sessions", m.CreatedAt.Local().Format("2006/01/02"))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for name, cwd := range map[string]string{"rollout-1.jsonl": m.Dir, "rollout-2.jsonl": t.TempDir()} {
+	for name, cwd := range map[string]string{"rollout-1.jsonl": physical, "rollout-2.jsonl": t.TempDir()} {
 		line := fmt.Sprintf(`{"type":"session_meta","payload":{"cwd":%q,"timestamp":%q}}`, cwd, m.CreatedAt.UTC().Format(time.RFC3339Nano))
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(line+"\n"), 0600); err != nil {
 			t.Fatal(err)
@@ -176,4 +194,49 @@ func TestCodexTranscriptBelongsToBuilder(t *testing.T) {
 	if got := codexBuilderTranscript(home, m); got != filepath.Join(dir, "rollout-1.jsonl") {
 		t.Fatal(got)
 	}
+}
+
+func TestWorkingStallUpdatesManifestAndLiveActivity(t *testing.T) {
+	cfg, posts, mu := testWorkerServer(t)
+	cfg.OrchestratorEnabled = true
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	m := state.RunManifest{ChatID: "fb_activity", Dir: filepath.Join(cfg.RunsDir, "fb_activity"),
+		Status: state.StatusActive, Agent: "agy", RexSessionID: "session:1", RexBlockID: "block:1", CreatedAt: start}
+	if err := state.Save(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: m.ChatID, Login: "test", App: "demo", Working: true, Activity: ActivityBuilderWorking}); err != nil {
+		t.Fatal(err)
+	}
+	fake := newTickRex(false)
+	pane := &tickPane{screen: "CI waiting", status: `[{"state":"working"}]`}
+	fake.panes[m.RexBlockID] = pane
+	tick := func(minutes int) state.RunManifest {
+		t.Helper()
+		current, err := state.Load(m.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := checkBuilder(context.Background(), cfg, fake.client(), current, start.Add(time.Duration(minutes)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		current, err = state.Load(m.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return current
+	}
+	tick(0)
+	for _, minute := range []int{60, 61, 120} {
+		current := tick(minute)
+		if current.StuckReason == "" || current.Stage != ActivityBuilderStalled || current.Status != state.StatusActive {
+			t.Fatal(current)
+		}
+		assertLastActivity(t, posts, mu, 1, true, ActivityBuilderStalled)
+	}
+	pane.screen = "CI finished"
+	if current := tick(121); current.StuckReason != "" || current.Stage == ActivityBuilderStalled {
+		t.Fatal(current)
+	}
+	assertLastActivity(t, posts, mu, 2, true, ActivityBuilderWorking)
 }

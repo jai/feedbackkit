@@ -401,6 +401,9 @@ func deriveBuilderActivity(m state.RunManifest, ps *rex.ProgramStatusRecord, blo
 	if ps != nil && ps.State == "blocked" {
 		return builderBlockedActivity(ps.Kind), true
 	}
+	if m.StuckReason == progressStallReason {
+		return ActivityBuilderStalled, true
+	}
 	if stage := normalizeActivity(m.Stage); stage != "" && !isRunnerManagedActivity(stage) {
 		return stage, true
 	}

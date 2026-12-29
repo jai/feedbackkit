@@ -562,7 +562,7 @@ func TestBuilderWatchStaleAndDeadDetection(t *testing.T) {
 		assertLastActivity(t, posts, mu, 1, true, ActivityBuilderStalled)
 	})
 
-	t.Run("idle without reporting waits for a full observation interval", func(t *testing.T) {
+	t.Run("idle without reporting waits for grace period then flags stale", func(t *testing.T) {
 		cfg, posts, mu := testWorkerServer(t)
 		ctx := context.Background()
 		chatID := "fb_idle_stale"
@@ -613,18 +613,12 @@ func TestBuilderWatchStaleAndDeadDetection(t *testing.T) {
 		}
 		mu.Unlock()
 
-		// An old idle status alone does not prove a static pane.
+		// 16m after idle -> past grace period, flagged stale!
 		reason, err := checkBuilder(ctx, cfg, idleRC, m, idleAt.Add(16*time.Minute))
-		if err != nil || reason != "" {
-			t.Fatalf("within observation interval: reason=%q err=%v", reason, err)
+		if err != nil || !strings.Contains(reason, "went done without reporting") {
+			t.Fatalf("past grace: reason=%q err=%v", reason, err)
 		}
-		if _, err := checkBuilder(ctx, cfg, idleRC, m, idleAt.Add(65*time.Minute)); err != nil {
-			t.Fatal(err)
-		}
-		events, _, err := inbox.New(cfg.StateDir).Pending()
-		if err != nil || len(events) != 1 || events[0].Status != "stalled" {
-			t.Fatal(events, err)
-		}
+		assertLastActivity(t, posts, mu, 1, true, ActivityBuilderStalled)
 	})
 
 	t.Run("finished chat is not resurrected to working by background poll", func(t *testing.T) {

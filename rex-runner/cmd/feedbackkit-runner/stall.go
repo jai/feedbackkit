@@ -16,14 +16,18 @@ import (
 )
 
 const defaultBuilderStallAfter = time.Hour
+const progressStallReason = "no screen change or transcript growth"
+const remoteSampleBackoff = 5 * time.Minute
 
 // Keep watchdog observations separate from run.json. A spinner must not
 // change the report timestamp used to authorize cleanup.
 type builderProgress struct {
-	Screen       [32]byte
-	Transcript   transcriptSample
-	LastProgress time.Time
-	Notified     bool
+	Screen            [32]byte
+	Transcript        transcriptSample
+	LastProgress      time.Time
+	Notified          bool
+	NextSample        time.Time
+	SampleUnavailable bool
 }
 
 func readBuilderProgress(path string) (builderProgress, error) {
@@ -42,9 +46,9 @@ func readBuilderProgress(path string) (builderProgress, error) {
 	return previous, nil
 }
 
-func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunManifest, now time.Time, screen string) error {
+func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunManifest, now time.Time, screen string) (bool, error) {
 	if cfg.StateDir == "" || screen == "" {
-		return nil
+		return false, nil
 	}
 	after := cfg.BuilderStallAfter
 	if after <= 0 {
@@ -60,17 +64,35 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 	// until the screen settles, then compare the latest transcript size.
 	before, err := readBuilderProgress(path)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if m.Host != "" && before.Screen != fingerprint && !before.LastProgress.IsZero() {
-		sample = before.Transcript
-	} else {
+	chat := baseFeedbackChatID(m.ChatID)
+	if chat == "" {
+		chat = m.ChatID
+	}
+	rec, err := state.LoadChat(cfg.StateDir, chat)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	paused := err == nil && !rec.Working
+	sample = before.Transcript
+	nextSample := before.NextSample
+	unavailable := before.SampleUnavailable
+	changed := before.Screen != fingerprint
+	if !paused && (m.Host == "" || (!now.Before(nextSample) && (!changed || before.LastProgress.IsZero()))) {
 		sample, sampleErr = builderTranscript(ctx, cfg, m)
-		if sampleErr != nil {
+		unavailable = sampleErr != nil
+		if unavailable {
 			sample = before.Transcript
 		}
+		if m.Host != "" && (unavailable || before.Notified) {
+			nextSample = now.Add(remoteSampleBackoff).UTC()
+		} else {
+			nextSample = time.Time{}
+		}
 	}
-	return state.WithRunLock(m.Dir, func() error {
+	stalled := false
+	err = state.WithRunLock(m.Dir, func() error {
 		current, err := state.Load(m.Dir)
 		if err != nil {
 			return err
@@ -82,30 +104,30 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 		if err != nil || previous != before {
 			return err
 		}
-		chat := baseFeedbackChatID(m.ChatID)
-		if chat == "" {
-			chat = m.ChatID
-		}
-		if rec, err := state.LoadChat(cfg.StateDir, chat); err == nil && !rec.Working {
+		if paused {
 			if previous.LastProgress.IsZero() {
 				return nil
 			}
 			previous.LastProgress = now.UTC()
 			return state.WriteAtomic(path, previous)
-		} else if err != nil && !os.IsNotExist(err) {
-			return err
 		}
 		if previous.LastProgress.IsZero() || now.Before(previous.LastProgress) || previous.Screen != fingerprint || sample.grewSince(previous.Transcript) {
-			return state.WriteAtomic(path, builderProgress{Screen: fingerprint, Transcript: sample, LastProgress: now.UTC()})
+			return state.WriteAtomic(path, builderProgress{Screen: fingerprint, Transcript: sample, LastProgress: now.UTC(), NextSample: nextSample, SampleUnavailable: unavailable})
 		}
-		if sample != previous.Transcript {
+		if sample != previous.Transcript || !nextSample.Equal(previous.NextSample) || unavailable != previous.SampleUnavailable {
+			previous.NextSample = nextSample
+			previous.SampleUnavailable = unavailable
 			// Truncation is not progress. Track the new size so the next append counts.
 			previous.Transcript = sample
 			if err := state.WriteAtomic(path, previous); err != nil {
 				return err
 			}
 		}
-		if previous.Notified || now.Sub(previous.LastProgress) < after {
+		if previous.Notified {
+			stalled = true
+			return nil
+		}
+		if now.Sub(previous.LastProgress) < after {
 			return nil
 		}
 		event := inbox.Event{
@@ -115,7 +137,7 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 			Summary:   fmt.Sprintf("No screen change or transcript growth for %s. Screen: %s", now.Sub(previous.LastProgress).Truncate(time.Second), screenTail(screen, 10)),
 			CreatedAt: now.UTC(),
 		}
-		if sampleErr != nil {
+		if unavailable {
 			event.Summary = fmt.Sprintf("No screen change for %s. Transcript unavailable. Screen: %s", now.Sub(previous.LastProgress).Truncate(time.Second), screenTail(screen, 10))
 		}
 		// If the process stopped after appending but before saving the marker,
@@ -128,6 +150,7 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 		}
 		for _, prior := range recent {
 			if prior.ID == event.ID {
+				stalled = true
 				previous.Notified = true
 				return state.WriteAtomic(path, previous)
 			}
@@ -135,7 +158,12 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 		if _, err := q.Append(event); err != nil {
 			return err
 		}
+		stalled = true
 		previous.Notified = true
+		if m.Host != "" {
+			previous.NextSample = now.Add(remoteSampleBackoff).UTC()
+		}
 		return state.WriteAtomic(path, previous)
 	})
+	return stalled, err
 }

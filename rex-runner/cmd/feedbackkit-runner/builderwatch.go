@@ -101,6 +101,12 @@ func builderBuildHostRule(h buildHostConfig, onWorker bool) string {
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
 const transcriptGrace = 2 * time.Minute
 
+// builderIdleGrace is how long an active builder may report OSC 7501 idle/done without
+// calling `rex-runner report` before it is flagged as stale. Long enough to cover
+// background CI watches without false-flagging, while dead tabs and exited processes
+// are still caught immediately on the next tick.
+const builderIdleGrace = 15 * time.Minute
+
 // transcriptExists reports whether a Claude session wrote its transcript under any ~/.claude* config dir.
 // A variable so tests can stub it.
 var transcriptExists = func(sessionID string) bool {
@@ -164,10 +170,10 @@ func builderExitedScreenReason(screen string) string {
 	return ""
 }
 
-// Explicit blocks and errors are actionable immediately. Idle prompts are
-// judged by the same progress observations as working panes.
+// builderStatusStallReason inspects an active builder's OSC 7501 status record for blocked,
+// error, or prolonged idle/done states without a `rex-runner report`.
 // Returns (stableReason, inboxStatus, liveActivity).
-func builderStatusStallReason(ps *rex.ProgramStatusRecord) (string, string, string) {
+func builderStatusStallReason(m state.RunManifest, ps *rex.ProgramStatusRecord, now time.Time) (string, string, string) {
 	if ps == nil {
 		return "", "", ""
 	}
@@ -180,6 +186,11 @@ func builderStatusStallReason(ps *rex.ProgramStatusRecord) (string, string, stri
 		return "the builder is waiting for input", "stuck", act
 	case "error":
 		return "the builder reported an error without filing a report", "stale", ActivityBuilderStalled
+	case "idle", "done":
+		if !ps.UpdatedAt.IsZero() && now.Sub(ps.UpdatedAt) >= builderIdleGrace &&
+			(m.CreatedAt.IsZero() || now.Sub(m.CreatedAt) >= builderIdleGrace) {
+			return fmt.Sprintf("the builder went %s without reporting", ps.State), "stale", ActivityBuilderStalled
+		}
 	}
 	return "", "", ""
 }
@@ -270,10 +281,20 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 				reason = r
 				inboxStatus = "stale"
 				stuckAct = ActivityBuilderStalled
-			} else if r, st, act := builderStatusStallReason(ps); r != "" {
+			} else if r, st, act := builderStatusStallReason(m, ps, now); r != "" {
 				reason = r
 				inboxStatus = st
 				stuckAct = act
+			} else if ps == nil || ps.State == "" || ps.State == string(state.StatusWorking) {
+				stalled, err := observeBuilderProgress(ctx, cfg, m, now, screen)
+				if err != nil {
+					log.Printf("builder progress %s: %v", m.ChatID, err)
+				}
+				if stalled || (err != nil && m.StuckReason == progressStallReason) {
+					reason = progressStallReason
+					inboxStatus = "stalled"
+					stuckAct = ActivityBuilderStalled
+				}
 			}
 		}
 
@@ -283,14 +304,14 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 				if fresh, loadErr := state.Load(m.Dir); loadErr == nil && fresh.IsWorking() {
 					cleared := fresh
 					cleared.StuckReason = ""
+					if fresh.StuckReason == progressStallReason {
+						cleared.Stage = ActivityBuilderWorking
+					}
 					if err := state.SaveIfUnchanged(fresh, cleared); err != nil {
 						return "", err
 					}
 					m = cleared
 				}
-			}
-			if err := observeBuilderProgress(ctx, cfg, m, now, screen); err != nil {
-				log.Printf("builder progress %s: %v", m.ChatID, err)
 			}
 			blockTitle := ""
 			if ps == nil || (cleanBuilderLabel(ps.Title) == "" && cleanBuilderLabel(ps.Msg) == "") {
@@ -327,6 +348,11 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 	}
 	if _, actErr := setChatActivity(ctx, cfg, m.ChatID, true, stuckAct, onlyIfWorking()); actErr != nil {
 		log.Printf("builder stale activity %s: %v", m.ChatID, actErr)
+	}
+	// The progress watcher queues its event under the run lock and keeps
+	// its own deduplication marker across restarts and pane moves.
+	if inboxStatus == "stalled" {
+		return reason, nil
 	}
 	summary := fmt.Sprintf("feedbackkit-runner check, not the builder: %s. It is marked active but is not working.", reason)
 	if tail := screenTail(screen, 10); tail != "" {

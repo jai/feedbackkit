@@ -99,6 +99,11 @@ func localBuilderTranscript(cfg config.Config, m state.RunManifest) (transcriptS
 // Cache a verified path so each tick only stats the builder's own file.
 var codexTranscriptPaths sync.Map
 
+type codexTranscriptLookup struct {
+	Path    string
+	RetryAt time.Time
+}
+
 // Codex chooses its session ID at launch. Match the session_meta working
 // directory, not the newest transcript of an unrelated agent on this host.
 func codexBuilderTranscript(home string, m state.RunManifest) string {
@@ -110,20 +115,28 @@ func codexBuilderTranscript(home string, m state.RunManifest) string {
 		Created   int64
 	}{home, m.Dir, m.CreatedAt.UnixNano()}
 	if cached, ok := codexTranscriptPaths.Load(key); ok {
-		path := cached.(string)
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			return path
+		lookup := cached.(codexTranscriptLookup)
+		if lookup.Path == "" && time.Now().Before(lookup.RetryAt) {
+			return ""
+		}
+		if info, err := os.Stat(lookup.Path); err == nil && info.Mode().IsRegular() {
+			return lookup.Path
 		}
 		codexTranscriptPaths.Delete(key)
+	}
+	if resolved, err := filepath.EvalSymlinks(m.Dir); err == nil {
+		m.Dir = resolved
 	}
 	// A launch can cross midnight. Bound discovery to the launch dates.
 	for _, day := range []time.Time{m.CreatedAt.Local().AddDate(0, 0, 1), m.CreatedAt.Local()} {
 		dir := filepath.Join(home, "sessions", day.Format("2006/01/02"))
 		if path := findCodexTranscript(dir, m); path != "" {
-			codexTranscriptPaths.Store(key, path)
+			codexTranscriptPaths.Store(key, codexTranscriptLookup{Path: path})
 			return path
 		}
 	}
+	// A new session may not have written its first record yet.
+	codexTranscriptPaths.Store(key, codexTranscriptLookup{RetryAt: time.Now().Add(time.Minute)})
 	return ""
 }
 
@@ -152,8 +165,14 @@ func findCodexTranscript(dir string, m state.RunManifest) string {
 		}
 		err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&header)
 		f.Close()
-		if err == nil && header.Type == "session_meta" && header.Payload.Source != "exec" &&
-			!header.Payload.Timestamp.Before(m.CreatedAt) && filepath.Clean(header.Payload.Cwd) == filepath.Clean(m.Dir) {
+		if err != nil || header.Type != "session_meta" || header.Payload.Source == "exec" || header.Payload.Timestamp.Before(m.CreatedAt) {
+			continue
+		}
+		cwd := header.Payload.Cwd
+		if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+			cwd = resolved
+		}
+		if filepath.Clean(cwd) == filepath.Clean(m.Dir) {
 			return path
 		}
 	}
