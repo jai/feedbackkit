@@ -65,7 +65,7 @@ func TestDoneReportChecksShippedWindow(t *testing.T) {
 }
 
 func TestShippedBuilderWindow(t *testing.T) {
-	for _, name := range []string{"idle", "working", "blocked", "other process", "moved", "shared", "duplicate", "replaced", "coordinator", "orchestrator", "draft", "missing exit", "another holder", "dirty", "unpushed", "wrong branch", "preview", "resumed", "late holder", "late working", "duplicate claim", "active task", "claude", "agy"} {
+	for _, name := range []string{"idle", "working", "blocked", "other process", "moved", "shared", "duplicate", "replaced", "coordinator", "orchestrator", "draft", "missing exit", "another holder", "dirty", "unpushed", "wrong branch", "preview", "resumed", "late holder", "late working", "duplicate claim", "active task", "claude", "agy", "unknown status", "replaced agent", "wrong session", "busy before enter"} {
 		t.Run(name, func(t *testing.T) {
 			m := shippedBuilder(t)
 			session, label, blocks := "session", m.ChatID, `{"block_id":"block"}`
@@ -90,6 +90,12 @@ func TestShippedBuilderWindow(t *testing.T) {
 				other.RexWindowID = m.RexWindowID
 				other.Status = state.StatusActive
 				if err := state.Save(other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "replaced agent" {
+				m.ReportedPID = 321
+				if err := state.Save(m); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -121,6 +127,12 @@ func TestShippedBuilderWindow(t *testing.T) {
 							return []byte(`{"records":[{"state":"idle"},{"id":"task","state":"working"}]}`), nil
 						}
 						status := "idle"
+						if name == "unknown status" {
+							status = "unknown"
+						}
+						if name == "busy before enter" && reads > 2 {
+							status = "working"
+						}
 						if name == "late working" && reads > 1 {
 							status = "working"
 						}
@@ -145,7 +157,7 @@ func TestShippedBuilderWindow(t *testing.T) {
 					}
 					return []byte("› "), nil
 				case "api":
-					if !strings.Contains(string(stdin), "/exit") || (!wantClose && name != "missing exit" && name != "late holder") {
+					if !strings.Contains(string(stdin), "/exit") || (!wantClose && name != "missing exit" && name != "late holder" && name != "busy before enter") {
 						t.Fatal("unsafe input")
 					}
 					return nil, nil
@@ -162,6 +174,9 @@ func TestShippedBuilderWindow(t *testing.T) {
 			opts.Windows = windowChecks(config.Config{RunsDir: opts.RunsDir}, rc, func(_ context.Context, run state.RunManifest, pid int) error {
 				if exited {
 					return nil
+				}
+				if name == "wrong session" {
+					return checkOtherPIDs(run, "123 codex resume other\n", pid)
 				}
 				return checkOtherPIDs(run, "123 codex resume "+run.SessionID+"\n", pid)
 			})
@@ -225,19 +240,26 @@ func TestVerifyWindowCommit(t *testing.T) {
 		{m.PR, "ahead", true}, {m.PR, "identical", true}, {m.PR, "behind", false}, {m.PR, "diverged", false},
 		{"https://github.com/other/repo/commit/1234567", "ahead", false}, {"", "ahead", false},
 		{"https://github.com/owner/repo/pull/12", "ahead", true},
+		{"https://github.com/owner/repo/pull/12/files", "ahead", true},
+		{"https://github.com/owner/repo/pull/13", "ahead", false},
 	} {
 		m.PR = tc.ref
 		lookup := func(repo, path string) ([]byte, error) {
 			switch path {
 			case "repos/owner/repo/compare/abcdef0123456789abcdef0123456789abcdef01...123456789abcdef0123456789abcdef012345678":
 				return []byte(`{"status":"behind"}`), nil
+			case "repos/owner/repo/pulls/13":
+				return []byte(`{"merged":false}`), nil
 			case "repos/owner/repo/pulls/12":
-				return []byte(`{"merged":true,"merge_commit_sha":"123456789abcdef0123456789abcdef012345678"}`), nil
+				return []byte(`{"merged":true,"merge_commit_sha":"123456789abcdef0123456789abcdef012345678","head":{"sha":"0123456789abcdef0123456789abcdef01234567"}}`), nil
 			case "repos/owner/repo/compare/123456789abcdef0123456789abcdef012345678...main":
 				return []byte(fmt.Sprintf(`{"status":%q}`, tc.status)), nil
 			}
 			t.Fatal("unexpected API path", path)
 			return nil, nil
+		}
+		if tc.verified && strings.Contains(tc.ref, "/pull/") && verifyReportedRevision(context.Background(), m, "0123456789abcdef0123456789abcdef01234567", lookup) != nil {
+			t.Error("rejected head of squash-merged PR")
 		}
 		if tc.verified && verifyReportedRevision(context.Background(), m, "abcdef0123456789abcdef0123456789abcdef01", lookup) == nil {
 			t.Error("accepted newer checkout on side branch")
@@ -245,5 +267,24 @@ func TestVerifyWindowCommit(t *testing.T) {
 		if err := verifyReportedRevision(context.Background(), m, "123456789abcdef0123456789abcdef012345678", lookup); (err == nil) != tc.verified {
 			t.Errorf("%s %s: %v", tc.ref, tc.status, err)
 		}
+	}
+}
+
+func TestDoneReportPinsForegroundAgent(t *testing.T) {
+	m := shippedBuilder(t)
+	t.Setenv("REX_BLOCK", m.RexBlockID)
+	rc := rex.NewClient("fake")
+	rc.Exec = func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "block call -s session -b block process" {
+			t.Fatal(args)
+		}
+		return []byte(`{"foreground":{"pid":123,"name":"codex"}}`), nil
+	}
+	if pid := reportingPID(context.Background(), rc, m); pid != 123 {
+		t.Fatal(pid)
+	}
+	t.Setenv("REX_BLOCK", "other")
+	if pid := reportingPID(context.Background(), rc, m); pid != 0 {
+		t.Fatal(pid)
 	}
 }

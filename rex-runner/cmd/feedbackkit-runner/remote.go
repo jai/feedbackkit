@@ -571,6 +571,9 @@ func forwardReport(ctx context.Context, w workerConfig, m state.RunManifest, arg
 	}
 	fmt.Print(string(out))
 	m.Status, m.Summary, m.Stage = state.RunStatus(status), summary, stage
+	if m.Status != state.StatusDone {
+		m.ReportedPID = 0
+	}
 	if pr != "" {
 		m.PR = pr
 	}

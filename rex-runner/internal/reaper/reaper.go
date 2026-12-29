@@ -268,7 +268,10 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			}
 		}
 		if reason := opts.inUse(ctx, m); reason != "" {
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: windowNote + reason})
+			if windowNote != "" {
+				reason = windowNote + "; " + reason
+			}
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
 			continue
 		}
 		if m.Status == state.StatusReaped {

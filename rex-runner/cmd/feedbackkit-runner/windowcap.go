@@ -85,10 +85,10 @@ func builderPaneIdle(ctx context.Context, rc *rex.Client, sessionID, blockID str
 	idle := false
 	for _, record := range records {
 		switch record.State {
-		case "working", "blocked", "error":
-			return false
 		case "idle", "done":
 			idle = idle || record.ID == ""
+		default:
+			return false
 		}
 	}
 	return idle

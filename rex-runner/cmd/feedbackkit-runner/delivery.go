@@ -296,6 +296,9 @@ func submitInbox(ctx context.Context, rc *rex.Client, tab rex.CreatedWindow, pid
 	if err := sameAgent(); err != nil {
 		return false, err
 	}
+	if text == "/exit" && !builderPaneIdle(ctx, rc, tab.SessionID, tab.BlockID) {
+		return false, errors.New("builder no longer idle")
+	}
 	if err := rc.PressEnter(ctx, tab.SessionID, tab.BlockID); err != nil {
 		return true, fmt.Errorf("submit inbox: %w", err)
 	}

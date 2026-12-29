@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -20,7 +21,7 @@ import (
 
 // The Worker identifies the shipped run. Verify the reported revision
 // independently: an evaluation outcome alone says nothing about ancestry.
-var reportedPull = regexp.MustCompile(`^https://github.com/([\w.-]+/[\w.-]+)/pull/([0-9]+)$`)
+var reportedPull = regexp.MustCompile(`^https://github.com/([\w.-]+/[\w.-]+)/pull/([0-9]+)(?:/files)?$`)
 
 func verifyWindowCommit(ctx context.Context, m state.RunManifest, head string) error {
 	return verifyReportedRevision(ctx, m, head, func(repo, path string) ([]byte, error) {
@@ -42,7 +43,7 @@ func verifyReportedRevision(ctx context.Context, m state.RunManifest, head strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ref := strings.TrimSpace(m.PR)
+	ref := strings.TrimSuffix(strings.TrimSpace(m.PR), "/")
 	sha := extractCommitSHA(ref)
 	if head == "" {
 		return errors.New("missing checkout HEAD")
@@ -71,7 +72,7 @@ func verifyReportedRevision(ctx context.Context, m state.RunManifest, head strin
 	if !bareSHARe.MatchString(sha) || !repoCommitRefRe.MatchString(m.Repo+"@"+sha) {
 		return errors.New("missing reported commit")
 	}
-	if head != "" && head != sha {
+	if head != sha {
 		if reviewed != "" {
 			if head != reviewed {
 				return errors.New("checkout differs from merged pull request")
@@ -93,6 +94,19 @@ func verifyReportedRevision(ctx context.Context, m state.RunManifest, head strin
 		return errors.New("reported commit not verified on default branch")
 	}
 	return nil
+}
+
+func reportingPID(ctx context.Context, rc *rex.Client, m state.RunManifest) int {
+	if m.RexBlockID == "" || m.RexBlockID != os.Getenv("REX_BLOCK") {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	proc, err := rc.BlockProcess(ctx, m.RexSessionID, m.RexBlockID)
+	if err != nil || proc == nil || proc.Foreground == nil || !matchesBuilderAgent(m.Agent, proc.Foreground) {
+		return 0
+	}
+	return proc.Foreground.PID
 }
 
 func matchesBuilderAgent(agent string, fg *rex.BlockForeground) bool {
@@ -117,11 +131,11 @@ func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Cont
 				return true
 			}
 			if live[m.RexSessionID] == nil {
+				live[m.RexSessionID] = map[string]bool{}
 				windows, err := rc.ListWindows(ctx, m.RexSessionID)
 				if err != nil {
 					return false
 				}
-				live[m.RexSessionID] = map[string]bool{}
 				for _, w := range windows {
 					live[m.RexSessionID][w.WindowID] = true
 				}
@@ -140,7 +154,10 @@ func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Cont
 				return reaper.BuilderWindow{}, err
 			}
 			for _, other := range runs {
-				if other.Dir != m.Dir && (other.RexBlockID == m.RexBlockID || other.RexWindowID == m.RexWindowID) {
+				if other.Dir == m.Dir || other.Host != m.Host || other.RexSessionID != m.RexSessionID || other.Status == state.StatusReaped {
+					continue
+				}
+				if other.RexBlockID == m.RexBlockID || other.RexWindowID == m.RexWindowID {
 					return reaper.BuilderWindow{}, errors.New("window claimed by another run")
 				}
 			}
@@ -162,10 +179,13 @@ func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Cont
 				if err != nil || proc == nil {
 					return errors.New("builder exit unconfirmed")
 				}
-				if proc.Foreground == nil && proc.LastExit != nil {
-					return nil
+				if proc.Foreground == nil {
+					if proc.LastExit != nil {
+						return nil
+					}
+					return errors.New("builder exit unconfirmed")
 				}
-				if proc.Foreground != nil && proc.Foreground.PID != pid {
+				if proc.Foreground.PID != pid {
 					return errors.New("foreground changed while exiting")
 				}
 				select {
@@ -184,6 +204,8 @@ func closeReportedWindow(ctx context.Context, cfg config.Config, rc *rex.Client,
 	if m.Status != state.StatusDone || m.Host != "" || m.Worker || !runID.MatchString(m.ChatID) || cfg.RunnerToken == "" || cfg.WorkerURL == "" {
 		return false
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	inventory, err := reaper.ReadRemoteInventory(cfg.RunsDir)
 	if err != nil || remoteInventoryOverlaps(inventory, m.App, m.ChatID, false) {
 		return false

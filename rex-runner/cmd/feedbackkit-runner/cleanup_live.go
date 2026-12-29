@@ -46,6 +46,7 @@ func checkOtherPIDs(m state.RunManifest, rows string, idlePID int) error {
 	if err != nil {
 		return errors.New("cannot resolve run folder")
 	}
+	foundIdle := idlePID == 0
 	for _, line := range strings.Split(rows, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -56,6 +57,12 @@ func checkOtherPIDs(m state.RunManifest, rows string, idlePID int) error {
 		if err != nil || pid < 0 || !ok {
 			return errors.New("incomplete process listing")
 		}
+		if pid == idlePID && pid != 0 {
+			foundIdle = true
+		}
+		if pid == idlePID && pid != 0 && m.SessionID != "" && !strings.Contains(cmd, m.SessionID) {
+			return errors.New("foreground belongs to another session")
+		}
 		if pid == os.Getpid() || pid == 0 || pid == idlePID {
 			continue
 		}
@@ -64,6 +71,9 @@ func checkOtherPIDs(m state.RunManifest, rows string, idlePID int) error {
 			strings.Contains(cmd, m.Dir) || strings.Contains(cmd, physical) {
 			return fmt.Errorf("run or session held by PID %d", pid)
 		}
+	}
+	if !foundIdle {
+		return errors.New("foreground missing from process listing")
 	}
 	return nil
 }
@@ -122,6 +132,9 @@ func inspectBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest, al
 					}
 					if proc.Foreground != nil {
 						fg := proc.Foreground
+						if allowIdle && m.ReportedPID != 0 && m.ReportedPID != fg.PID {
+							return result, errors.New("builder foreground changed after report")
+						}
 						if allowIdle && fg.PID > 0 && matchesBuilderAgent(m.Agent, fg) && builderPaneIdle(ctx, rc, s.SessionID, b.BlockID) {
 							result.IdlePID = fg.PID
 							continue
