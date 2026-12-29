@@ -79,7 +79,8 @@ func TestManagedShippedWindow(t *testing.T) {
 				opts.Windows.Inspect = func(context.Context, state.RunManifest) (BuilderWindow, error) {
 					return BuilderWindow{Present: true, IdlePID: 123}, nil
 				}
-				opts.Windows.Exit = func(context.Context, state.RunManifest, int) error {
+				opts.Windows.SubmitExit = func(context.Context, state.RunManifest, int) error { return nil }
+				opts.Windows.WaitForExit = func(context.Context, state.RunManifest, int) error {
 					opts.CheckGit = func(context.Context, string) (bool, string) { return false, "dirty" }
 					return nil
 				}

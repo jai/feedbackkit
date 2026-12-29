@@ -35,7 +35,7 @@ func TestOnlySubmitInboxTypesIntoATab(t *testing.T) {
 			for n := range ast.Preorder(decl) {
 				switch v := n.(type) {
 				case *ast.SelectorExpr:
-					if (v.Sel.Name == "Paste" || v.Sel.Name == "PressEnter") && in != "main.submitInbox" {
+					if (v.Sel.Name == "Paste" || v.Sel.Name == "PressEnter" || v.Sel.Name == "UndoExit") && in != "main.submitInbox" {
 						t.Errorf("%s: %s outside submitInbox", fset.Position(v.Pos()), v.Sel.Name)
 					}
 				case *ast.BasicLit:
@@ -43,7 +43,7 @@ func TestOnlySubmitInboxTypesIntoATab(t *testing.T) {
 						continue
 					}
 					s, _ := strconv.Unquote(v.Value)
-					allowed := s == "send-key" && (in == "rex.DismissDialog" || in == "rex.PressEnter") || s == "block.event" && in == "rex.Paste"
+					allowed := s == "send-key" && (in == "rex.DismissDialog" || in == "rex.PressEnter" || in == "rex.UndoExit") || s == "block.event" && in == "rex.Paste"
 					if (s == "send" || s == "send-key" || s == "block.event") && !allowed {
 						t.Errorf("%s: direct %q in %s", fset.Position(v.Pos()), s, in)
 					}

@@ -23,7 +23,8 @@ type WindowChecks struct {
 	Live         func(context.Context, state.RunManifest) bool
 	Inspect      func(context.Context, state.RunManifest) (BuilderWindow, error)
 	VerifyCommit func(context.Context, state.RunManifest, string) error
-	Exit         func(context.Context, state.RunManifest, int) error
+	SubmitExit   func(context.Context, state.RunManifest, int) error
+	WaitForExit  func(context.Context, state.RunManifest, int) error
 }
 
 func (opts Options) closeShippedWindow(ctx context.Context, run *state.RunManifest, checkGit GitCheck) (string, error) {
@@ -68,13 +69,16 @@ func (opts Options) closeShippedWindow(ctx context.Context, run *state.RunManife
 		return "", err
 	}
 	if window.IdlePID != 0 {
+		if err := checks.SubmitExit(ctx, m, window.IdlePID); err != nil {
+			return "", err
+		}
 		// The directory lock is already held. Keep the report timestamp intact.
 		m.ExitRequestedBlock = m.RexBlockID
 		if err := state.WriteAtomic(state.ManifestPath(m.Dir), m); err != nil {
 			return "", err
 		}
 		*run = m
-		if err := checks.Exit(ctx, m, window.IdlePID); err != nil {
+		if err := checks.WaitForExit(ctx, m, window.IdlePID); err != nil {
 			return "", err
 		}
 		// An agent may write files on exit. Check again before closing.

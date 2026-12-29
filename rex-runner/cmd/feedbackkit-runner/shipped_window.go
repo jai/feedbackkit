@@ -175,13 +175,14 @@ func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Cont
 			}
 			return win, processes(ctx, m, win.IdlePID)
 		},
-		Exit: func(ctx context.Context, m state.RunManifest, pid int) error {
+		SubmitExit: func(ctx context.Context, m state.RunManifest, pid int) error {
+			tab := rex.CreatedWindow{SessionID: m.RexSessionID, WindowID: m.RexWindowID, BlockID: m.RexBlockID}
+			_, err := submitInbox(ctx, rc, tab, pid, "/exit")
+			return err
+		},
+		WaitForExit: func(ctx context.Context, m state.RunManifest, pid int) error {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			tab := rex.CreatedWindow{SessionID: m.RexSessionID, WindowID: m.RexWindowID, BlockID: m.RexBlockID}
-			if _, err := submitInbox(ctx, rc, tab, pid, "/exit"); err != nil {
-				return err
-			}
 			for {
 				proc, err := rc.BlockProcess(ctx, m.RexSessionID, m.RexBlockID)
 				if err != nil || proc == nil {

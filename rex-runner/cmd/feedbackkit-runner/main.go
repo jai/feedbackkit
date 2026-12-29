@@ -1518,9 +1518,6 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 		if len(media) > 0 {
 			return errors.New("remote reports cannot reference controller-local media")
 		}
-		if state.RunStatus(*statusStr) == state.StatusDone {
-			m.ReportedPID = reportingPID(ctx, rex.NewClient(cfg.RexBinary).OnServer(p.Worker.Rex), m)
-		}
 		return forwardReport(ctx, *p.Worker, m, args, *statusStr, *summary, *stage, *pr)
 	}
 	if *statusStr == string(state.StatusDone) {

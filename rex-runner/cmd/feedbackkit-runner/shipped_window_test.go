@@ -87,6 +87,11 @@ func TestShippedBuilderWindow(t *testing.T) {
 			}
 			var exited, closed bool
 			var reads int
+			var box string
+			var pastes, backspaces int
+			if name == "draft" {
+				box = "unsent"
+			}
 			if name == "duplicate claim" {
 				other := issue14Run(t, filepath.Dir(m.Dir), "_other", time.Minute)
 				other.RexWindowID = m.RexWindowID
@@ -132,7 +137,7 @@ func TestShippedBuilderWindow(t *testing.T) {
 						if name == "unknown status" {
 							status = "unknown"
 						}
-						if name == "busy before enter" && reads > 2 {
+						if name == "busy before enter" && box == "/exit" {
 							status = "working"
 						}
 						if name == "late working" && reads > 1 {
@@ -154,16 +159,32 @@ func TestShippedBuilderWindow(t *testing.T) {
 					}
 					return []byte(fmt.Sprintf(`{"foreground":{"pid":123,"name":%q}}`, m.Agent)), nil
 				case "capture":
-					if name == "draft" {
-						return []byte("› unsent"), nil
-					}
-					return []byte("› "), nil
+					return []byte("› " + box), nil
 				case "api":
 					if !strings.Contains(string(stdin), "/exit") || (!wantClose && name != "missing exit" && name != "late holder" && name != "busy before enter") {
 						t.Fatal("unsafe input")
 					}
+					pastes++
+					box += "/exit"
+					if name == "busy before enter" && pastes > 1 {
+						t.Fatal("repeated paste")
+					}
 					return nil, nil
 				case "send-key":
+					if args[len(args)-1] == "backspace" {
+						for _, key := range args[5:] {
+							if key != "backspace" || len(box) == 0 {
+								t.Fatal("unsafe undo", args)
+							}
+							box = box[:len(box)-1]
+							backspaces++
+						}
+						return nil, nil
+					}
+					if box != "/exit" || args[len(args)-1] != "enter" {
+						t.Fatal("unsafe submission", args)
+					}
+					box = ""
 					exited = true
 					return nil, nil
 				}
@@ -221,12 +242,18 @@ func TestShippedBuilderWindow(t *testing.T) {
 			if name == "agy" && (len(ds) != 1 || !strings.Contains(ds[0].Reason, "does not support verified /exit")) {
 				t.Fatal(ds)
 			}
-			if name == "busy before enter" {
-				reads = 0
-				retry, err := sweepRuns(context.Background(), cfg, opts, new(string))
-				if err != nil || len(retry) != 1 || !strings.Contains(retry[0].Reason, "exit already requested") || exited || closed {
-					t.Fatal(retry, err)
-				}
+			saved, loadErr := state.Load(m.Dir)
+			if loadErr != nil || (saved.ExitRequestedBlock != "") != exited {
+				t.Fatal("exit intent must follow Enter", saved, loadErr)
+			}
+			if name == "busy before enter" && (pastes != 1 || backspaces != 5 || box != "") {
+				t.Fatal("interrupted paste left input armed", pastes, backspaces, box)
+			}
+			if name == "busy before enter" && !strings.Contains(ds[0].Reason, "builder no longer idle") {
+				t.Fatal(ds)
+			}
+			if name == "draft" && (pastes != 0 || backspaces != 0 || box != "unsent") {
+				t.Fatal("existing draft changed", pastes, backspaces, box)
 			}
 			if wantClose {
 				if _, stat := os.Stat(filepath.Join(m.Dir, "repo")); !os.IsNotExist(stat) {

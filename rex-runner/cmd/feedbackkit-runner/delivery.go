@@ -289,15 +289,35 @@ func submitInbox(ctx context.Context, rc *rex.Client, tab rex.CreatedWindow, pid
 	if err := sameAgent(); err != nil {
 		return false, err
 	}
+	if text == "/exit" && !builderPaneIdle(ctx, rc, tab.SessionID, tab.BlockID, pid) {
+		return false, errors.New("builder no longer idle before paste")
+	}
+	// A turn can start while the paste is in flight. Even a timed-out
+	// submission needs a bounded chance to retract the command.
+	abort := func(cause error) (bool, error) {
+		if text == "/exit" {
+			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboxSubmitTimeout)
+			defer cancel()
+			if err := rc.UndoExit(undoCtx, tab.SessionID, tab.BlockID, pid); err != nil {
+				return false, errors.Join(cause, err)
+			}
+		}
+		return false, cause
+	}
 	if err := rc.Paste(ctx, tab.SessionID, tab.BlockID, text); err != nil {
-		return false, fmt.Errorf("paste inbox: %w", err)
+		return abort(fmt.Errorf("paste inbox: %w", err))
 	}
 	// An agent that exited meanwhile must not have a shell run the text.
 	if err := sameAgent(); err != nil {
-		return false, err
+		return abort(err)
 	}
-	if text == "/exit" && !builderPaneIdle(ctx, rc, tab.SessionID, tab.BlockID, pid) {
-		return false, errors.New("builder no longer idle")
+	if text == "/exit" {
+		if err := rc.CheckExitDraft(ctx, tab.SessionID, tab.BlockID); err != nil {
+			return abort(err)
+		}
+		if !builderPaneIdle(ctx, rc, tab.SessionID, tab.BlockID, pid) {
+			return abort(errors.New("builder no longer idle"))
+		}
 	}
 	if err := rc.PressEnter(ctx, tab.SessionID, tab.BlockID); err != nil {
 		return true, fmt.Errorf("submit inbox: %w", err)

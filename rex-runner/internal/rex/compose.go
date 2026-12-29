@@ -61,6 +61,43 @@ func (c *Client) PressEnter(ctx context.Context, sessionID, blockID string) erro
 	return err
 }
 
+// CheckExitDraft checks the parsed composer, excluding slash-menu suggestions.
+func (c *Client) CheckExitDraft(ctx context.Context, sessionID, blockID string) error {
+	draft, err := c.Draft(ctx, sessionID, blockID)
+	if err != nil || draft != "/exit" {
+		return errors.New("cannot confirm pasted /exit")
+	}
+	return nil
+}
+
+// UndoExit removes only our own unsubmitted command from the same agent.
+func (c *Client) UndoExit(ctx context.Context, sessionID, blockID string, pid int) error {
+	proc, err := c.BlockProcess(ctx, sessionID, blockID)
+	if err != nil || proc == nil || proc.Foreground == nil || proc.Foreground.PID != pid {
+		return errors.New("foreground changed, cannot safely undo /exit")
+	}
+	draft, err := c.Draft(ctx, sessionID, blockID)
+	if err != nil {
+		return err
+	}
+	if draft == "" {
+		return nil
+	}
+	if draft != "/exit" {
+		return errors.New("draft changed, cannot safely undo /exit")
+	}
+	_, err = c.Exec(ctx, nil, c.Bin, "send-key", "-s", sessionID, "-b", blockID,
+		"backspace", "backspace", "backspace", "backspace", "backspace")
+	if err != nil {
+		return err
+	}
+	draft, err = c.Draft(ctx, sessionID, blockID)
+	if err != nil || draft != "" {
+		return errors.New("could not confirm empty input after undoing /exit")
+	}
+	return nil
+}
+
 // draftOn finds the lowest input box on a screen and returns its text.
 func draftOn(screen string) (string, error) {
 	lines := strings.Split(screen, "\n")
