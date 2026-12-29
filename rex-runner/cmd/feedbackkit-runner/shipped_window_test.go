@@ -139,7 +139,12 @@ func TestShippedBuilderWindow(t *testing.T) {
 			}
 			opts.CheckGit = func(context.Context, string) (bool, string) { return true, "clean" }
 			opts.CheckBuilder = func(ctx context.Context, m state.RunManifest) error { return checkRexBuilder(ctx, rc, m) }
-			opts.Windows = windowChecks(config.Config{RunsDir: opts.RunsDir}, rc, func(context.Context, state.RunManifest, int) error { return nil })
+			opts.Windows = windowChecks(config.Config{RunsDir: opts.RunsDir}, rc, func(_ context.Context, run state.RunManifest, pid int) error {
+				if exited {
+					return nil
+				}
+				return checkOtherPIDs(run, "123 codex resume "+run.SessionID+"\n", pid)
+			})
 			opts.Windows.VerifyCommit = func(context.Context, state.RunManifest) error { return nil }
 			opts.CloseWindow = rc.CloseWindow
 			opts.DryRun = name == "preview"

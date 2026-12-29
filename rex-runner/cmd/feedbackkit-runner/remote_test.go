@@ -347,3 +347,11 @@ func TestLostSSHResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteWindowOnlyCannotPruneOnOldWorker(t *testing.T) {
+	m := state.RunManifest{ChatID: "fb_demo", RexBlockID: "block"}
+	req := remoteReapRequest(m, reaper.Options{WindowOnly: true})
+	if req.ReapV3 != nil || req.CloseShipped == nil || !req.CloseShipped.options(config.Config{}, &workerConfig{}).WindowOnly {
+		t.Fatal("window-only request could prune checkout")
+	}
+}

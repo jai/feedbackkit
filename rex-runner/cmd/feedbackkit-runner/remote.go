@@ -220,6 +220,8 @@ type workerRequest struct {
 	// A legacy worker would ignore the new flags and stop held processes.
 	// Use a distinct operation so it refuses the request instead.
 	ReapV3 *reapRequest
+	// Older workers would ignore WindowOnly and prune the checkout.
+	CloseShipped *reapRequest
 }
 
 func gateDigest(cfg config.Config) (string, error) {
@@ -418,6 +420,10 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 		}
 		return relinquishHere(m, dir)
 	}
+	if req.CloseShipped != nil {
+		req.CloseShipped.WindowOnly = true
+		return reapHere(ctx, cfg, w, *req.CloseShipped)
+	}
 	if req.ReapV3 != nil {
 		return reapHere(ctx, cfg, w, *req.ReapV3)
 	}
@@ -585,7 +591,7 @@ type reapRequest struct {
 }
 
 func remoteReapRequest(m state.RunManifest, opts reaper.Options) workerRequest {
-	return workerRequest{ReapV3: &reapRequest{
+	r := &reapRequest{
 		runIdentity:       runIdentity{m.ChatID, m.RexBlockID},
 		App:               m.App,
 		ControllerUpdated: m.UpdatedAt,
@@ -596,7 +602,11 @@ func remoteReapRequest(m state.RunManifest, opts reaper.Options) workerRequest {
 		WindowOnly:        opts.WindowOnly,
 		StopHeld:          opts.StopHeld,
 		IncludeActive:     opts.IncludeActive,
-	}}
+	}
+	if opts.WindowOnly {
+		return workerRequest{CloseShipped: r}
+	}
+	return workerRequest{ReapV3: r}
 }
 
 func (r reapRequest) options(cfg config.Config, w *workerConfig) reaper.Options {

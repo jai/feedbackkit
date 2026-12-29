@@ -42,7 +42,7 @@ func freeBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, s
 	}
 	slices.SortStableFunc(runs, func(a, b state.RunManifest) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	for _, m := range runs {
-		if m.Status != state.StatusDone || m.RexSessionID != sessionID || !live[m.RexWindowID] {
+		if !finishedForWindowCap(m.Status) || m.RexSessionID != sessionID || !live[m.RexWindowID] {
 			continue
 		}
 		if closeReportedWindow(ctx, cfg, rc, m) {
@@ -50,6 +50,10 @@ func freeBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, s
 		}
 	}
 	return fmt.Errorf("Rex session has reached its %d-window cap; no verified builder tab to close", rexWindowCap)
+}
+
+func finishedForWindowCap(status state.RunStatus) bool {
+	return status == state.StatusDone
 }
 
 func builderPaneIdle(ctx context.Context, rc *rex.Client, sessionID, blockID string) bool {
