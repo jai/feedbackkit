@@ -13,7 +13,7 @@ import (
 )
 
 func TestManagedShippedWindow(t *testing.T) {
-	for _, name := range []string{"shipped", "preview", "active", "blocked", "failed", "unreported", "pending", "dirty", "unpushed", "held", "changed", "unverified", "purged", "stale shipment", "previously shipped", "close error", "late dirt", "shipment revoked", "budget"} {
+	for _, name := range []string{"shipped", "preview", "active", "blocked", "failed", "unreported", "pending", "dirty", "unpushed", "held", "changed", "unverified", "purged", "stale shipment", "previously shipped", "close error", "late dirt", "shipment revoked", "budget", "late hold"} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			now := time.Now().UTC()
@@ -68,6 +68,13 @@ func TestManagedShippedWindow(t *testing.T) {
 				m.CreatedAt = now.Add(-time.Hour)
 			case "close error":
 				opts.CloseWindow = func(context.Context, string, string) error { return errors.New("close refused") }
+			case "late hold":
+				opts.CheckProcesses = func(context.Context, string) ([]int, error) {
+					if closed > 0 {
+						return []int{124}, nil
+					}
+					return nil, nil
+				}
 			case "late dirt":
 				opts.Windows.Inspect = func(context.Context, state.RunManifest) (BuilderWindow, error) {
 					return BuilderWindow{Present: true, IdlePID: 123}, nil
@@ -96,8 +103,11 @@ func TestManagedShippedWindow(t *testing.T) {
 				t.Fatal(ds, err)
 			}
 			want := 0
-			if name == "shipped" || name == "previously shipped" || name == "budget" {
+			if name == "shipped" || name == "previously shipped" || name == "budget" || name == "late hold" {
 				want = 1
+			}
+			if name == "late hold" && !strings.Contains(ds[0].Reason, "closed window w; folder held") {
+				t.Fatal(ds)
 			}
 			if closed != want {
 				t.Fatalf("closed %d windows, want %d: %+v", closed, want, ds)

@@ -1384,7 +1384,7 @@ func spawnHere(ctx context.Context, cfg config.Config, job spawnJob, worker *wor
 		created, err = rc.NewSession(ctx, workerSession, job.ChatID, runDir, cmdArgs)
 		m.RexSessionID = created.SessionID
 	} else {
-		created, err = openBuilderWindow(ctx, cfg, rc, session, job.ChatID, runDir, cmdArgs)
+		created, err = openBuilderWindow(ctx, cfg, rc, session, job.ChatID, runDir, cmdArgs, reportedWindowOptions(cfg, rc))
 	}
 	if err != nil {
 		if createdManifest {
@@ -1719,7 +1719,14 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 	}
 	if pendingReport != nil && m.Status == state.StatusDone && m.Host == "" {
 		if saved, err := state.Load(m.Dir); err == nil && saved.Status == state.StatusDone && !saved.ReportPending {
-			closeReportedWindow(ctx, cfg, rex.NewClient(cfg.RexBinary), saved)
+			windowCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			note, err := closeReportedWindow(windowCtx, cfg, reportedWindowOptions(cfg, rex.NewClient(cfg.RexBinary)), saved)
+			cancel()
+			if err != nil {
+				log.Printf("report %s: window held: %v", saved.ChatID, err)
+			} else {
+				log.Printf("report %s: %s", saved.ChatID, note)
+			}
 		}
 	}
 	if target == inbox.TargetOrchestrator {

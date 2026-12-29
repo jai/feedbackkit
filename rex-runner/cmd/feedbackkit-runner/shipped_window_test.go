@@ -1,16 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,21 +35,18 @@ func shippedBuilder(t *testing.T) state.RunManifest {
 
 func TestDoneReportChecksShippedWindow(t *testing.T) {
 	m := shippedBuilder(t)
+	t.Setenv("REX_BLOCK", m.RexBlockID)
+	var logs bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(old) })
 	m.Status = state.StatusActive
 	if err := state.Save(m); err != nil {
 		t.Fatal(err)
 	}
-	var checked atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/runner/cleanup" {
-			var req map[string]string
-			if json.NewDecoder(r.Body).Decode(&req) == nil && req["run"] == m.ChatID {
-				saved, err := state.Load(m.Dir)
-				if err != nil || saved.Status != state.StatusDone || saved.ReportPending {
-					t.Error("report not yet durable", saved, err)
-				}
-				checked.Store(true)
-			}
+			t.Error("attempted to close a builder during its report")
 			_ = json.NewEncoder(w).Encode(worker.CleanupState{State: "active", Shipped: time.Now().UnixMilli()})
 			return
 		}
@@ -59,8 +57,12 @@ func TestDoneReportChecksShippedWindow(t *testing.T) {
 	if err := cmdReport(context.Background(), cfg, []string{"--chat", m.ChatID, "--status", "done", "--summary", "shipped"}); err != nil {
 		t.Fatal(err)
 	}
-	if !checked.Load() {
-		t.Fatal("done report left shipped window open without checking eligibility")
+	saved, err := state.Load(m.Dir)
+	if err != nil || saved.Status != state.StatusDone || saved.ReportPending {
+		t.Fatal("report not yet durable", saved, err)
+	}
+	if !strings.Contains(logs.String(), "window held: agent still in its reporting turn") {
+		t.Fatal(logs.String())
 	}
 }
 
@@ -105,7 +107,7 @@ func TestShippedBuilderWindow(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			wantClose := name == "idle" || name == "claude" || name == "agy"
+			wantClose := name == "idle" || name == "claude"
 			rc := rex.NewClient("fake")
 			rc.Exec = func(_ context.Context, stdin []byte, _ string, args ...string) ([]byte, error) {
 				switch args[0] {
@@ -213,8 +215,18 @@ func TestShippedBuilderWindow(t *testing.T) {
 			defer server.Close()
 			cfg := config.Config{RunsDir: opts.RunsDir, WorkerURL: server.URL, RunnerToken: "test"}
 			ds, err := sweepRuns(context.Background(), cfg, opts, new(string))
-			if name == "preview" && (len(ds) != 1 || !strings.Contains(ds[0].Reason, "would close window window") || len(ds[0].RemovedPaths) == 0) {
+			if name == "preview" && (len(ds) != 1 || !strings.Contains(ds[0].Reason, "would send /exit then close window window") || len(ds[0].RemovedPaths) == 0) {
 				t.Fatal(ds)
+			}
+			if name == "agy" && (len(ds) != 1 || !strings.Contains(ds[0].Reason, "does not support verified /exit")) {
+				t.Fatal(ds)
+			}
+			if name == "busy before enter" {
+				reads = 0
+				retry, err := sweepRuns(context.Background(), cfg, opts, new(string))
+				if err != nil || len(retry) != 1 || !strings.Contains(retry[0].Reason, "exit already requested") || exited || closed {
+					t.Fatal(retry, err)
+				}
 			}
 			if wantClose {
 				if _, stat := os.Stat(filepath.Join(m.Dir, "repo")); !os.IsNotExist(stat) {

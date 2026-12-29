@@ -67,6 +67,9 @@ func logReapPass(logf func(string, ...any), decisions []reaper.Decision, err err
 		case "skipped":
 			skipped++
 			skipReasons[d.Reason]++
+			if strings.HasPrefix(d.Reason, "closed window ") {
+				outcomes = append(outcomes, fmt.Sprintf("%s: %s", d.ChatID, d.Reason))
+			}
 		case "kept", "reaped", "wiped":
 			if d.Action == "kept" {
 				kept++

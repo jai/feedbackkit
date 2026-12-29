@@ -36,6 +36,8 @@ type RunManifest struct {
 	ReportPending bool `json:"report_pending,omitempty"`
 	// Pin the agent that reported done even when its harness has no session ID.
 	ReportedPID int `json:"reported_pid,omitempty"`
+	// Persist before typing so a lost reply or an exit dialog cannot cause a second submission.
+	ExitRequestedBlock string `json:"exit_requested_block,omitempty"`
 	// Host and RemoteDir belong to a controller index. Worker marks the actual remote checkout.
 	DispatchID        string `json:"dispatch_id,omitempty"`
 	Host              string `json:"host,omitempty"`

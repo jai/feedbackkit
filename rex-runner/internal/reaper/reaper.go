@@ -244,7 +244,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		}
 		var windowNote string
 		if windowShipped {
-			note, err := current.closeShippedWindow(ctx, m, checkGit)
+			note, err := current.closeShippedWindow(ctx, &m, checkGit)
 			if err != nil {
 				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
 				continue
@@ -267,11 +267,14 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 				continue
 			}
 		}
-		if reason := opts.inUse(ctx, m); reason != "" {
+		withWindow := func(reason string) string {
 			if windowNote != "" {
-				reason = windowNote + "; " + reason
+				return windowNote + "; " + reason
 			}
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
+			return reason
+		}
+		if reason := opts.inUse(ctx, m); reason != "" {
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: withWindow(reason)})
 			continue
 		}
 		if m.Status == state.StatusReaped {
@@ -281,7 +284,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			continue
 		}
 		if reason := opts.processSkipReason(ctx, m.Dir); reason != "" {
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: withWindow(reason)})
 			continue
 		}
 		clean, reason := checkGit(ctx, m.Dir)
@@ -290,13 +293,13 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			var planErr error
 			plan, planErr = planRunCleanup(current.RunsDir, m.Dir)
 			if planErr != nil {
-				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "folder refused: " + planErr.Error()})
+				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: withWindow("folder refused: " + planErr.Error())})
 				continue
 			}
 		}
 		// Git inspection and walking a large checkout can take minutes.
 		if skip := opts.processSkipReason(ctx, m.Dir); skip != "" {
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: skip})
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: withWindow(skip)})
 			continue
 		}
 		before := m
@@ -314,12 +317,12 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 					continue
 				}
 			}
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "kept", Reason: reason})
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "kept", Reason: withWindow(reason)})
 			continue
 		}
 
 		if reason := current.recheck(ctx, m); reason != "" {
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: withWindow(reason)})
 			continue
 		}
 		why := fmt.Sprintf("%s, idle past TTL, git clean/pushed", m.Status)
@@ -349,7 +352,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		m.KeptReason = ""
 		m.StuckReason = ""
 		if err := state.SaveIfUnchanged(before, m); err != nil {
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: withWindow(err.Error())})
 			continue
 		}
 

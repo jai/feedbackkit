@@ -132,10 +132,13 @@ func inspectBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest, al
 					}
 					if proc.Foreground != nil {
 						fg := proc.Foreground
+						if allowIdle && !supportsAgentExit(m.Agent) {
+							return result, errors.New("agent does not support verified /exit")
+						}
 						if allowIdle && m.ReportedPID != 0 && m.ReportedPID != fg.PID {
 							return result, errors.New("builder foreground changed after report")
 						}
-						if allowIdle && fg.PID > 0 && matchesBuilderAgent(m.Agent, fg) && builderPaneIdle(ctx, rc, s.SessionID, b.BlockID) {
+						if allowIdle && fg.PID > 0 && matchesBuilderAgent(m.Agent, fg) && builderPaneIdle(ctx, rc, s.SessionID, b.BlockID, fg.PID) {
 							result.IdlePID = fg.PID
 							continue
 						}

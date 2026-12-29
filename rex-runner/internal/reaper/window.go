@@ -26,7 +26,8 @@ type WindowChecks struct {
 	Exit         func(context.Context, state.RunManifest, int) error
 }
 
-func (opts Options) closeShippedWindow(ctx context.Context, m state.RunManifest, checkGit GitCheck) (string, error) {
+func (opts Options) closeShippedWindow(ctx context.Context, run *state.RunManifest, checkGit GitCheck) (string, error) {
+	m := *run
 	checks := opts.Windows
 	window, err := checks.Inspect(ctx, m)
 	if err != nil || !window.Present {
@@ -42,9 +43,15 @@ func (opts Options) closeShippedWindow(ctx context.Context, m state.RunManifest,
 	if err := checks.VerifyCommit(ctx, m, head); err != nil {
 		return "", err
 	}
+	if window.IdlePID != 0 && m.ExitRequestedBlock == m.RexBlockID {
+		return "", errors.New("exit already requested, awaiting confirmation")
+	}
 	if opts.DryRun {
 		if err := opts.confirmWindow(ctx, m, window); err != nil {
 			return "", err
+		}
+		if window.IdlePID != 0 {
+			return fmt.Sprintf("shipped, git clean/pushed; would send /exit then close window %s", m.RexWindowID), nil
 		}
 		return fmt.Sprintf("shipped, git clean/pushed; would close window %s", m.RexWindowID), nil
 	}
@@ -61,6 +68,12 @@ func (opts Options) closeShippedWindow(ctx context.Context, m state.RunManifest,
 		return "", err
 	}
 	if window.IdlePID != 0 {
+		// The directory lock is already held. Keep the report timestamp intact.
+		m.ExitRequestedBlock = m.RexBlockID
+		if err := state.WriteAtomic(state.ManifestPath(m.Dir), m); err != nil {
+			return "", err
+		}
+		*run = m
 		if err := checks.Exit(ctx, m, window.IdlePID); err != nil {
 			return "", err
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -109,6 +108,15 @@ func reportingPID(ctx context.Context, rc *rex.Client, m state.RunManifest) int 
 	return proc.Foreground.PID
 }
 
+func supportsAgentExit(agent string) bool {
+	switch agent {
+	case "codex", "claude":
+		return true
+	default:
+		return false
+	}
+}
+
 func matchesBuilderAgent(agent string, fg *rex.BlockForeground) bool {
 	switch agent {
 	case "codex":
@@ -154,7 +162,7 @@ func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Cont
 				return reaper.BuilderWindow{}, err
 			}
 			for _, other := range runs {
-				if other.Dir == m.Dir || other.Host != m.Host || other.RexSessionID != m.RexSessionID || other.Status == state.StatusReaped {
+				if other.Dir == m.Dir || other.Host != m.Host || (other.RexSessionID != "" && other.RexSessionID != m.RexSessionID) || other.Status == state.StatusReaped {
 					continue
 				}
 				if other.RexBlockID == m.RexBlockID || other.RexWindowID == m.RexWindowID {
@@ -198,32 +206,43 @@ func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Cont
 	}
 }
 
-// A report may still be running inside its own agent. Try only this window,
-// and leave a busy pane for the next sweep. Never prune a reporting checkout.
-func closeReportedWindow(ctx context.Context, cfg config.Config, rc *rex.Client, m state.RunManifest) bool {
-	if m.Status != state.StatusDone || m.Host != "" || m.Worker || !runID.MatchString(m.ChatID) || cfg.RunnerToken == "" || cfg.WorkerURL == "" {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	inventory, err := reaper.ReadRemoteInventory(cfg.RunsDir)
-	if err != nil || remoteInventoryOverlaps(inventory, m.App, m.ChatID, false) {
-		return false
-	}
-	if filepath.Base(m.Dir) != m.ChatID {
-		return false
-	}
-	opts := reaper.Options{
+// A targeted close uses the same authorization as the managed sweep.
+func reportedWindowOptions(cfg config.Config, rc *rex.Client) reaper.Options {
+	return reaper.Options{
 		RunsDir: cfg.RunsDir, WindowOnly: true,
-		Match:       func(run state.RunManifest) bool { return run == m },
 		Check:       cleanupGuard(worker.NewClient(cfg.WorkerURL, cfg.RunnerToken), worker.CleanupRequest{}),
 		Windows:     windowChecks(cfg, rc, checkLiveProcesses),
 		CloseWindow: rc.CloseWindow,
 	}
-	ds, err := reaper.Sweep(ctx, opts)
-	if err != nil || len(ds) != 1 || ds[0].Action != "window" {
-		return false
+}
+
+func closeReportedWindow(ctx context.Context, cfg config.Config, opts reaper.Options, m state.RunManifest) (string, error) {
+	if m.Status != state.StatusDone || m.Host != "" || m.Worker || !runID.MatchString(m.ChatID) || filepath.Base(m.Dir) != m.ChatID {
+		return "", errors.New("not a local done builder")
 	}
-	fmt.Printf("%s: %s\n", m.ChatID, ds[0].Reason)
-	return true
+	if m.RexBlockID != "" && os.Getenv("REX_BLOCK") == m.RexBlockID {
+		return "", errors.New("agent still in its reporting turn")
+	}
+	if cfg.RunnerToken == "" || cfg.WorkerURL == "" {
+		return "", errors.New("shipment verification unavailable")
+	}
+	inventory, err := reaper.ReadRemoteInventory(cfg.RunsDir)
+	if err != nil {
+		return "", err
+	}
+	if remoteInventoryOverlaps(inventory, m.App, m.ChatID, false) {
+		return "", errors.New("overlapping remote inventory")
+	}
+	opts.Match = func(run state.RunManifest) bool { return run == m }
+	ds, err := reaper.Sweep(ctx, opts)
+	if err != nil {
+		return "", err
+	}
+	if len(ds) != 1 {
+		return "", errors.New("window missing, changed or ineligible")
+	}
+	if ds[0].Action != "window" {
+		return "", errors.New(ds[0].Reason)
+	}
+	return ds[0].Reason, nil
 }
