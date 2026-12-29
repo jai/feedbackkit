@@ -14,7 +14,7 @@ import (
 )
 
 func TestBuilderStall(t *testing.T) {
-	for _, name := range []string{"static", "working alias", "idle prompt", "spinner", "transcript", "rearmed", "done", "blocked", "failed", "pending", "custom", "finished chat", "resumed transcript", "transient"} {
+	for _, name := range []string{"static", "working alias", "idle prompt", "spinner", "transcript", "rearmed", "done", "blocked", "failed", "pending", "custom", "finished chat", "resumed transcript", "transient", "moved", "sample failure", "paused"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := tickConfig(t, "")
 			cfg.OrchestratorEnabled = true
@@ -35,6 +35,9 @@ func TestBuilderStall(t *testing.T) {
 				m.Status = state.StatusFailed
 			case "pending":
 				m.ReportPending = true
+			case "sample failure":
+				m.Agent = "codex"
+				m.CodexAccount = "unavailable"
 			}
 			if err := state.Save(m); err != nil {
 				t.Fatal(err)
@@ -93,6 +96,28 @@ func TestBuilderStall(t *testing.T) {
 				tick(60, 0)
 				pane.transient = ""
 				tick(61, 1)
+			case "sample failure":
+				tick(60, 1)
+				tick(120, 1)
+			case "moved":
+				tick(60, 1)
+				m.RexBlockID = "block:2"
+				fake.panes[m.RexBlockID] = pane
+				if err := state.Save(m); err != nil {
+					t.Fatal(err)
+				}
+				tick(61, 1)
+				tick(121, 1)
+			case "paused":
+				if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: m.ChatID}); err != nil {
+					t.Fatal(err)
+				}
+				tick(120, 0)
+				if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: m.ChatID, Working: true}); err != nil {
+					t.Fatal(err)
+				}
+				tick(121, 0)
+				tick(180, 1)
 			case "resumed transcript":
 				tick(60, 1)
 				if err := os.WriteFile(path, []byte(strings.Repeat("progress\n", 10)), 0600); err != nil {
@@ -143,7 +168,7 @@ func TestCodexTranscriptBelongsToBuilder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, cwd := range map[string]string{"rollout-1.jsonl": m.Dir, "rollout-2.jsonl": t.TempDir()} {
-		line := fmt.Sprintf(`{"type":"session_meta","payload":{"cwd":%q}}`, cwd)
+		line := fmt.Sprintf(`{"type":"session_meta","payload":{"cwd":%q,"timestamp":%q}}`, cwd, m.CreatedAt.UTC().Format(time.RFC3339Nano))
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(line+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}

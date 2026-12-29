@@ -1,13 +1,14 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
@@ -95,14 +96,38 @@ func localBuilderTranscript(cfg config.Config, m state.RunManifest) (transcriptS
 	return transcriptSample{File: filepath.Base(path), Bytes: info.Size()}, nil
 }
 
+// Cache a verified path so each tick only stats the builder's own file.
+var codexTranscriptPaths sync.Map
+
 // Codex chooses its session ID at launch. Match the session_meta working
 // directory, not the newest transcript of an unrelated agent on this host.
 func codexBuilderTranscript(home string, m state.RunManifest) string {
 	if m.CreatedAt.IsZero() {
 		return ""
 	}
-	day := m.CreatedAt.Local().Format("2006/01/02")
-	dir := filepath.Join(home, "sessions", day)
+	key := struct {
+		Home, Dir string
+		Created   int64
+	}{home, m.Dir, m.CreatedAt.UnixNano()}
+	if cached, ok := codexTranscriptPaths.Load(key); ok {
+		path := cached.(string)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+		codexTranscriptPaths.Delete(key)
+	}
+	// A launch can cross midnight. Bound discovery to the launch dates.
+	for _, day := range []time.Time{m.CreatedAt.Local().AddDate(0, 0, 1), m.CreatedAt.Local()} {
+		dir := filepath.Join(home, "sessions", day.Format("2006/01/02"))
+		if path := findCodexTranscript(dir, m); path != "" {
+			codexTranscriptPaths.Store(key, path)
+			return path
+		}
+	}
+	return ""
+}
+
+func findCodexTranscript(dir string, m state.RunManifest) string {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return ""
@@ -117,15 +142,18 @@ func codexBuilderTranscript(home string, m state.RunManifest) string {
 		if err != nil {
 			continue
 		}
-		line, err := bufio.NewReaderSize(f, 64<<10).ReadSlice('\n')
-		f.Close()
 		var header struct {
 			Type    string `json:"type"`
 			Payload struct {
-				Cwd string `json:"cwd"`
+				Cwd       string    `json:"cwd"`
+				Timestamp time.Time `json:"timestamp"`
+				Source    string    `json:"source"`
 			} `json:"payload"`
 		}
-		if err == nil && json.Unmarshal(line, &header) == nil && header.Type == "session_meta" && filepath.Clean(header.Payload.Cwd) == filepath.Clean(m.Dir) {
+		err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&header)
+		f.Close()
+		if err == nil && header.Type == "session_meta" && header.Payload.Source != "exec" &&
+			!header.Payload.Timestamp.Before(m.CreatedAt) && filepath.Clean(header.Payload.Cwd) == filepath.Clean(m.Dir) {
 			return path
 		}
 	}

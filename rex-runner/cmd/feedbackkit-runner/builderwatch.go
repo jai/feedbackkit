@@ -281,15 +281,16 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 		if reason == "" {
 			if m.StuckReason != "" {
 				if fresh, loadErr := state.Load(m.Dir); loadErr == nil && fresh.IsWorking() {
-					fresh.StuckReason = ""
-					if err := state.SaveIfUnchanged(m, fresh); err != nil {
+					cleared := fresh
+					cleared.StuckReason = ""
+					if err := state.SaveIfUnchanged(fresh, cleared); err != nil {
 						return "", err
 					}
-					m = fresh
+					m = cleared
 				}
 			}
 			if err := observeBuilderProgress(ctx, cfg, m, now, screen); err != nil {
-				return "", err
+				log.Printf("builder progress %s: %v", m.ChatID, err)
 			}
 			blockTitle := ""
 			if ps == nil || (cleanBuilderLabel(ps.Title) == "" && cleanBuilderLabel(ps.Msg) == "") {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -25,6 +26,22 @@ type builderProgress struct {
 	Notified     bool
 }
 
+func readBuilderProgress(path string) (builderProgress, error) {
+	var previous builderProgress
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return previous, nil
+	}
+	if err != nil {
+		return previous, err
+	}
+	if err := json.Unmarshal(raw, &previous); err != nil {
+		log.Printf("resetting unreadable builder progress record")
+		return builderProgress{}, nil
+	}
+	return previous, nil
+}
+
 func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunManifest, now time.Time, screen string) error {
 	if cfg.StateDir == "" || screen == "" {
 		return nil
@@ -33,13 +50,26 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 	if after <= 0 {
 		after = defaultBuilderStallAfter
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", m.Dir, m.Host, m.RexSessionID, m.RexBlockID, m.CreatedAt.UnixNano()))))
+	// A resumed session can move to another block without making progress.
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", m.Dir, m.Host, m.CreatedAt.UnixNano()))))
 	path := filepath.Join(cfg.StateDir, "builder-progress", key+".json")
-	sample, err := builderTranscript(ctx, cfg, m)
+	fingerprint := sha256.Sum256([]byte(screen))
+	var sample transcriptSample
+	var sampleErr error
+	// A changing remote pane already proves progress. Avoid an SSH round trip
+	// until the screen settles, then compare the latest transcript size.
+	before, err := readBuilderProgress(path)
 	if err != nil {
 		return err
 	}
-	fingerprint := sha256.Sum256([]byte(screen))
+	if m.Host != "" && before.Screen != fingerprint && !before.LastProgress.IsZero() {
+		sample = before.Transcript
+	} else {
+		sample, sampleErr = builderTranscript(ctx, cfg, m)
+		if sampleErr != nil {
+			sample = before.Transcript
+		}
+	}
 	return state.WithRunLock(m.Dir, func() error {
 		current, err := state.Load(m.Dir)
 		if err != nil {
@@ -48,13 +78,21 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 		if !current.IsWorking() || current.RexBlockID != m.RexBlockID || current.RexSessionID != m.RexSessionID || !current.CreatedAt.Equal(m.CreatedAt) {
 			return nil
 		}
-		var previous builderProgress
-		raw, err := os.ReadFile(path)
-		if err == nil {
-			if err := json.Unmarshal(raw, &previous); err != nil {
-				return err
+		previous, err := readBuilderProgress(path)
+		if err != nil || previous != before {
+			return err
+		}
+		chat := baseFeedbackChatID(m.ChatID)
+		if chat == "" {
+			chat = m.ChatID
+		}
+		if rec, err := state.LoadChat(cfg.StateDir, chat); err == nil && !rec.Working {
+			if previous.LastProgress.IsZero() {
+				return nil
 			}
-		} else if !os.IsNotExist(err) {
+			previous.LastProgress = now.UTC()
+			return state.WriteAtomic(path, previous)
+		} else if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		if previous.LastProgress.IsZero() || now.Before(previous.LastProgress) || previous.Screen != fingerprint || sample.grewSince(previous.Transcript) {
@@ -70,21 +108,15 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 		if previous.Notified || now.Sub(previous.LastProgress) < after {
 			return nil
 		}
-		chat := baseFeedbackChatID(m.ChatID)
-		if chat == "" {
-			chat = m.ChatID
-		}
-		if rec, err := state.LoadChat(cfg.StateDir, chat); err == nil && !rec.Working {
-			return nil
-		} else if err != nil && !os.IsNotExist(err) {
-			return err
-		}
 		event := inbox.Event{
 			ID:   fmt.Sprintf("stall-%s-%d", key, previous.LastProgress.UnixNano()),
 			Kind: "builder_blocked", Status: "stalled", ChatID: m.ChatID, App: m.App, Repo: m.Repo,
 			RunDir: m.Location(), RexWindow: m.RexWindowLabel,
 			Summary:   fmt.Sprintf("No screen change or transcript growth for %s. Screen: %s", now.Sub(previous.LastProgress).Truncate(time.Second), screenTail(screen, 10)),
 			CreatedAt: now.UTC(),
+		}
+		if sampleErr != nil {
+			event.Summary = fmt.Sprintf("No screen change for %s. Transcript unavailable. Screen: %s", now.Sub(previous.LastProgress).Truncate(time.Second), screenTail(screen, 10))
 		}
 		// If the process stopped after appending but before saving the marker,
 		// the same observation must not generate a second inbox event.
