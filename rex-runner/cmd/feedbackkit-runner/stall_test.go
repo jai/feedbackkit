@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+)
+
+func TestBuilderStall(t *testing.T) {
+	for _, name := range []string{"static", "working alias", "idle prompt", "spinner", "transcript", "rearmed", "done", "blocked", "failed", "pending"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := tickConfig(t, "")
+			cfg.OrchestratorEnabled = true
+			start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			m := state.RunManifest{ChatID: "fb_stall", Dir: filepath.Join(cfg.RunsDir, "fb_stall"), Status: state.StatusActive,
+				Agent: "claude", SessionID: "12345678-1234-1234-1234-123456789abc", RexSessionID: "session:1", RexBlockID: "block:1", CreatedAt: start}
+			switch name {
+			case "working alias":
+				m.Status = "working"
+			case "done":
+				m.Status = state.StatusDone
+			case "blocked":
+				m.Status = state.StatusBlocked
+			case "failed":
+				m.Status = state.StatusFailed
+			case "pending":
+				m.ReportPending = true
+			}
+			if err := state.Save(m); err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			oldDirs, oldExists := claudeConfigDirs, transcriptExists
+			t.Cleanup(func() { claudeConfigDirs, transcriptExists = oldDirs, oldExists })
+			claudeConfigDirs = func() []string { return []string{root} }
+			transcriptExists = func(string) bool { return true }
+			path := writeTranscript(t, root, m.Dir, m.SessionID, userLine("first"))
+			pane := &tickPane{screen: "checking CI\n❯ ", status: `[{"state":"working"}]`}
+			if name == "idle prompt" {
+				pane.status = `[{"state":"idle","updated_at":"2026-01-01T00:00:00Z"}]`
+			}
+			fake := newTickRex(false)
+			fake.panes[m.RexBlockID] = pane
+			queue := inbox.ForTarget(cfg.StateDir, inbox.TargetOrchestrator)
+			tick := func(minutes int, want int) {
+				t.Helper()
+				current, err := state.Load(m.Dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = checkBuilder(context.Background(), cfg, fake.client(), current, start.Add(time.Duration(minutes)*time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				got, _, err := queue.Pending()
+				if err != nil || len(got) != want {
+					t.Fatalf("at %d min: wanted %d events, got %+v (%v)", minutes, want, got, err)
+				}
+				for _, ev := range got {
+					if ev.Kind != "builder_blocked" || ev.Status != "stalled" || !strings.Contains(ev.Summary, "checking CI") || ev.ChatID != m.ChatID {
+						t.Fatal(ev)
+					}
+				}
+				if main, _, err := inbox.New(cfg.StateDir).Pending(); err != nil || len(main) > 0 {
+					t.Fatal(main, err)
+				}
+			}
+			tick(0, 0)
+			tick(59, 0)
+			switch name {
+			case "spinner", "transcript":
+				for _, minute := range []int{60, 90, 120, 150} {
+					if name == "spinner" {
+						pane.screen = fmt.Sprintf("checking CI %dm\n❯ ", minute)
+					} else {
+						if err := os.WriteFile(path, []byte(strings.Repeat("progress\n", minute)), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					tick(minute, 0)
+				}
+				tick(210, 1)
+			case "static", "working alias", "idle prompt", "rearmed":
+				tick(60, 1)
+				tick(61, 1)
+				tick(120, 1)
+				if name == "rearmed" {
+					pane.screen = "checking CI again\n❯ "
+					tick(121, 1)
+					tick(180, 1)
+					tick(181, 2)
+					tick(182, 2)
+				}
+			default:
+				tick(61, 0)
+			}
+		})
+	}
+}
