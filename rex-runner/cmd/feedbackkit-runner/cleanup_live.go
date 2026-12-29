@@ -25,15 +25,23 @@ func builderGuard(rc *rex.Client) reaper.BuilderCheck {
 		if err := checkRexBuilder(ctx, rc, m); err != nil {
 			return err
 		}
-		rows, err := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "pid=,command=").Output()
-		if err != nil || len(rows) == 0 {
-			return errors.New("cannot inspect builder processes")
-		}
-		return checkBuilderPIDs(m, string(rows))
+		return checkLiveProcesses(ctx, m, 0)
 	}
 }
 
+func checkLiveProcesses(ctx context.Context, m state.RunManifest, idlePID int) error {
+	rows, err := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "pid=,command=").Output()
+	if err != nil || len(rows) == 0 {
+		return errors.New("cannot inspect builder processes")
+	}
+	return checkOtherPIDs(m, string(rows), idlePID)
+}
+
 func checkBuilderPIDs(m state.RunManifest, rows string) error {
+	return checkOtherPIDs(m, rows, 0)
+}
+
+func checkOtherPIDs(m state.RunManifest, rows string, idlePID int) error {
 	physical, err := filepath.EvalSymlinks(m.Dir)
 	if err != nil {
 		return errors.New("cannot resolve run folder")
@@ -48,7 +56,7 @@ func checkBuilderPIDs(m state.RunManifest, rows string) error {
 		if err != nil || pid < 0 || !ok {
 			return errors.New("incomplete process listing")
 		}
-		if pid == os.Getpid() || pid == 0 {
+		if pid == os.Getpid() || pid == 0 || pid == idlePID {
 			continue
 		}
 		if (m.SessionID != "" && strings.Contains(cmd, m.SessionID)) ||
@@ -63,28 +71,37 @@ func checkBuilderPIDs(m state.RunManifest, rows string) error {
 // A closed block alone is insufficient. The caller also checks live PIDs by
 // agent session and path, including older Orca sessions without Rex metadata.
 func checkRexBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest) error {
+	_, err := inspectBuilder(ctx, rc, m, false)
+	return err
+}
+
+func inspectBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest, allowIdle bool) (reaper.BuilderWindow, error) {
+	var result reaper.BuilderWindow
 	if m.RexSessionID == "" && m.RexWindowID == "" && m.RexBlockID == "" && m.SessionID != "" {
-		return nil
+		return result, nil
 	}
 	if m.RexSessionID == "" || m.RexBlockID == "" {
-		return errors.New("incomplete builder session identity")
+		return result, errors.New("incomplete builder session identity")
 	}
 	sessions, err := rc.ListSessions(ctx)
 	if err != nil || sessions == nil {
-		return errors.New("cannot inspect Rex sessions")
+		return result, errors.New("cannot inspect Rex sessions")
 	}
 	found := false
 	for _, s := range sessions {
 		if s.SessionID == "" {
-			return errors.New("unknown Rex session")
+			return result, errors.New("unknown Rex session")
 		}
 		windows, err := rc.ListWindows(ctx, s.SessionID)
 		if err != nil || windows == nil {
-			return errors.New("cannot inspect Rex windows")
+			return result, errors.New("cannot inspect Rex windows")
 		}
 		for _, w := range windows {
+			if allowIdle && w.Label == m.ChatID && (s.SessionID != m.RexSessionID || w.WindowID != m.RexWindowID) {
+				return result, errors.New("builder label duplicated or moved")
+			}
 			if s.SessionID == m.RexSessionID && w.WindowID == m.RexWindowID && (len(w.Layers) != 1 || len(w.Layers[0].Blocks) != 1 || w.Layers[0].Blocks[0].BlockID != m.RexBlockID) {
-				return errors.New("builder window changed or shared")
+				return result, errors.New("builder window changed or shared")
 			}
 			for _, layer := range w.Layers {
 				for _, b := range layer.Blocks {
@@ -92,25 +109,34 @@ func checkRexBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest) e
 						continue
 					}
 					if found || m.RexSessionID != s.SessionID || (m.RexWindowID != "" && w.WindowID != m.RexWindowID) {
-						return errors.New("builder block moved or duplicated")
+						return result, errors.New("builder block moved or duplicated")
+					}
+					if allowIdle && (w.Label != m.ChatID || m.RexWindowLabel != m.ChatID) {
+						return result, errors.New("builder window label changed")
 					}
 					found = true
+					result.Present = true
 					proc, err := rc.BlockProcess(ctx, s.SessionID, b.BlockID)
 					if err != nil || proc == nil {
-						return errors.New("cannot inspect Rex block")
+						return result, errors.New("cannot inspect Rex block")
 					}
 					if proc.Foreground != nil {
-						return fmt.Errorf("Rex foreground PID %d", proc.Foreground.PID)
+						fg := proc.Foreground
+						if allowIdle && fg.PID > 0 && matchesBuilderAgent(m.Agent, fg) && builderPaneIdle(ctx, rc, s.SessionID, b.BlockID) {
+							result.IdlePID = fg.PID
+							continue
+						}
+						return result, fmt.Errorf("Rex foreground PID %d", proc.Foreground.PID)
 					}
 					if proc.LastExit == nil {
-						return errors.New("builder exit unconfirmed")
+						return result, errors.New("builder exit unconfirmed")
 					}
 				}
 			}
 		}
 	}
 	if !found && m.SessionID == "" {
-		return errors.New("missing Rex block without agent session identity")
+		return result, errors.New("missing Rex block without agent session identity")
 	}
-	return nil
+	return result, nil
 }

@@ -73,6 +73,9 @@ type Options struct {
 	Cursor      *string
 	CheckGit    GitCheck
 	CloseWindow WindowCloser
+	// Windows enables managed closure independently of folder cleanup.
+	Windows    *WindowChecks
+	WindowOnly bool
 	// StopProcesses defaults to DefaultStopProcesses.
 	StopProcesses ProcessStopper
 	// CheckProcesses defaults to DefaultCheckProcesses.
@@ -93,7 +96,9 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		// The managed runner never takes over a live or unreported builder.
 		opts.IncludeActive = false
 		opts.StopHeld = false
-		opts.CloseWindow = nil
+		if opts.Windows == nil || opts.PurgeAt != 0 {
+			opts.CloseWindow = nil
+		}
 	}
 	checkGit := opts.CheckGit
 	if checkGit == nil {
@@ -194,8 +199,17 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: fmt.Sprintf("idle %s < ttl %s", age.Truncate(time.Second), opts.TTL)})
 			continue
 		}
-		if !take(m.Dir) {
-			break
+		window := opts.Check != nil && opts.CloseWindow != nil && m.Status == state.StatusDone &&
+			strings.HasPrefix(m.ChatID, "fb_") && m.RexWindowID != "" && m.RexBlockID != "" && m.RexSessionID != ""
+		if opts.WindowOnly && !window {
+			continue
+		}
+		// The checkout budget must not postpone closing a verified window.
+		if !opts.WindowOnly && !take(m.Dir) {
+			if !window {
+				continue
+			}
+			current.WindowOnly = true
 		}
 		if opts.Check != nil {
 			shipped, err := opts.Check(ctx, m)
@@ -205,8 +219,15 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			}
 			current.Shipped = shipped
 		}
-		if young && (current.Shipped <= 0 || current.Shipped < m.UpdatedAt.UnixMilli()) {
+		shipped := current.Shipped > 0 && current.Shipped >= m.UpdatedAt.UnixMilli()
+		// A report may follow the evaluation. The window path verifies the
+		// exact reported commit separately, even when cleanup must wait.
+		windowShipped := window && current.Shipped > 0 && !m.CreatedAt.IsZero() && current.Shipped >= m.CreatedAt.UnixMilli()
+		if young && !shipped && !windowShipped {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "awaiting shipment or idle TTL"})
+			continue
+		}
+		if current.WindowOnly && !windowShipped {
 			continue
 		}
 		if m.Host != "" {
@@ -217,6 +238,21 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			}
 			decisions = append(decisions, d)
 			continue
+		}
+		var windowNote string
+		if windowShipped {
+			note, err := current.closeShippedWindow(ctx, m, checkGit)
+			if err != nil {
+				decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: err.Error()})
+				continue
+			}
+			windowNote = note
+			if current.WindowOnly || (young && !shipped) || (opts.DryRun && note != "") {
+				if note != "" {
+					decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "window", Reason: note})
+				}
+				continue
+			}
 		}
 		if reason := opts.inUse(ctx, m); reason != "" {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
@@ -274,6 +310,9 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		if young {
 			why = "shipped, git clean/pushed"
 		}
+		if windowNote != "" {
+			why += "; " + windowNote
+		}
 		if opts.DryRun {
 			if len(plan.relPaths) > 0 {
 				why += fmt.Sprintf("; would remove %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes))
@@ -298,7 +337,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 			continue
 		}
 
-		if opts.CloseWindow != nil && m.RexSessionID != "" && m.RexWindowID != "" {
+		if opts.Check == nil && opts.CloseWindow != nil && m.RexSessionID != "" && m.RexWindowID != "" {
 			_ = opts.CloseWindow(ctx, m.RexSessionID, m.RexWindowID)
 		}
 		if err := opts.releaseFolder(ctx, m.Dir); err != nil {

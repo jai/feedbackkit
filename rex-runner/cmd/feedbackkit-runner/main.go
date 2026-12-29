@@ -1710,6 +1710,11 @@ func receiveReport(ctx context.Context, cfg config.Config, args []string, remote
 	} else if actErr := updateReportActivity(ctx, cfg, *chatID, *statusStr, *stage); actErr != nil {
 		log.Printf("report activity %s: %v", *chatID, actErr)
 	}
+	if pendingReport != nil && m.Status == state.StatusDone && m.Host == "" {
+		if saved, err := state.Load(m.Dir); err == nil && saved.Status == state.StatusDone && !saved.ReportPending {
+			closeReportedWindow(ctx, cfg, rex.NewClient(cfg.RexBinary), saved)
+		}
+	}
 	if target == inbox.TargetOrchestrator {
 		fmt.Printf("queued %s (%s) for orchestrator\n", ev.ID, ev.Kind)
 	} else {
@@ -1885,6 +1890,9 @@ func cmdReap(ctx context.Context, cfg config.Config, args []string) error {
 	reapedRuns := 0
 	for _, d := range decisions {
 		action := d.Action
+		if *dryRun && action == "window" {
+			action = "would-close"
+		}
 		if *dryRun && (action == "reaped" || action == "wiped") {
 			action = "would-remove"
 			if len(d.RemovedPaths) == 0 {

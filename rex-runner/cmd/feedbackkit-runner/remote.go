@@ -578,6 +578,7 @@ type reapRequest struct {
 	Shipped, PurgeAt  int64
 	runIdentity
 	DryRun        bool
+	WindowOnly    bool
 	StopHeld      bool
 	IncludeActive bool
 	TTL           time.Duration
@@ -592,16 +593,20 @@ func remoteReapRequest(m state.RunManifest, opts reaper.Options) workerRequest {
 		PurgeAt:           opts.PurgeAt,
 		TTL:               opts.TTL,
 		DryRun:            opts.DryRun,
+		WindowOnly:        opts.WindowOnly,
 		StopHeld:          opts.StopHeld,
 		IncludeActive:     opts.IncludeActive,
 	}}
 }
 
 func (r reapRequest) options(cfg config.Config, w *workerConfig) reaper.Options {
+	rc := rex.NewClient(cfg.RexBinary).OnServer(w.Rex)
 	return reaper.Options{
+		Windows:      windowChecks(cfg, rc, checkLiveProcesses),
+		WindowOnly:   r.WindowOnly,
 		RunsDir:      cfg.RunsDir,
 		WorkerChat:   r.ChatID,
-		CheckBuilder: builderGuard(rex.NewClient(cfg.RexBinary).OnServer(w.Rex)),
+		CheckBuilder: builderGuard(rc),
 		Match: func(m state.RunManifest) bool {
 			return m.App == r.App && (r.PurgeAt == 0 || (!m.CreatedAt.IsZero() && m.CreatedAt.UnixMilli() <= r.PurgeAt))
 		},
@@ -620,7 +625,7 @@ func (r reapRequest) options(cfg config.Config, w *workerConfig) reaper.Options 
 		DryRun:        r.DryRun,
 		StopHeld:      r.StopHeld,
 		IncludeActive: r.IncludeActive,
-		CloseWindow:   rex.NewClient(cfg.RexBinary).OnServer(w.Rex).CloseWindow,
+		CloseWindow:   rc.CloseWindow,
 	}
 }
 
@@ -656,6 +661,9 @@ func reapHere(ctx context.Context, cfg config.Config, w *workerConfig, r reapReq
 	decisions, err := reaper.Sweep(ctx, r.options(cfg, w))
 	if err != nil {
 		return err
+	}
+	if len(decisions) == 0 && r.WindowOnly {
+		return json.NewEncoder(os.Stdout).Encode(reaper.Decision{ChatID: r.ChatID, Action: "skipped", Reason: "window absent"})
 	}
 	if len(decisions) != 1 {
 		return errors.New("no matching remote builder")

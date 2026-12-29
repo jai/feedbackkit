@@ -14,7 +14,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
-func TestBuilderSpawnFreesOnlyTheOldestIdleFinishedTabAtCapacity(t *testing.T) {
+func TestBuilderSpawnProtectsUnverifiedTabsAtCapacity(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		count  int
@@ -22,7 +22,7 @@ func TestBuilderSpawnFreesOnlyTheOldestIdleFinishedTabAtCapacity(t *testing.T) {
 		closed string
 	}{
 		{"below capacity", 63, true, ""},
-		{"full with eligible finished tabs", 64, true, "stopped"},
+		{"full with unverified finished tabs", 64, true, ""},
 		{"full with no eligible tabs", 64, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

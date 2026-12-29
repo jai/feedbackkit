@@ -12,7 +12,7 @@ import (
 )
 
 func TestManagedShippedWindow(t *testing.T) {
-	for _, name := range []string{"shipped", "preview", "active", "blocked", "failed", "unreported", "pending", "dirty", "unpushed", "held", "changed", "unverified", "purged", "stale shipment"} {
+	for _, name := range []string{"shipped", "preview", "active", "blocked", "failed", "unreported", "pending", "dirty", "unpushed", "held", "changed", "unverified", "purged", "stale shipment", "previously shipped", "close error", "late dirt", "shipment revoked", "budget"} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			now := time.Now().UTC()
@@ -33,6 +33,12 @@ func TestManagedShippedWindow(t *testing.T) {
 					closed++
 					return nil
 				},
+			}
+			opts.Windows = &WindowChecks{
+				Inspect: func(ctx context.Context, m state.RunManifest) (BuilderWindow, error) {
+					return BuilderWindow{Present: true}, opts.CheckBuilder(ctx, m)
+				},
+				VerifyCommit: func(context.Context, state.RunManifest) error { return nil },
 			}
 			switch name {
 			case "active":
@@ -56,16 +62,40 @@ func TestManagedShippedWindow(t *testing.T) {
 			case "purged":
 				shipped = 0
 				opts.PurgeAt = now.UnixMilli()
+			case "previously shipped":
+				shipped = now.Add(-2 * time.Minute).UnixMilli()
+				m.CreatedAt = now.Add(-time.Hour)
+			case "close error":
+				opts.CloseWindow = func(context.Context, string, string) error { return errors.New("close refused") }
+			case "late dirt":
+				opts.Windows.Inspect = func(context.Context, state.RunManifest) (BuilderWindow, error) {
+					return BuilderWindow{Present: true, IdlePID: 123}, nil
+				}
+				opts.Windows.Exit = func(context.Context, state.RunManifest, int) error {
+					opts.CheckGit = func(context.Context, string) (bool, string) { return false, "dirty" }
+					return nil
+				}
+			case "shipment revoked":
+				opts.CheckGit = func(context.Context, string) (bool, string) { shipped = 0; return true, "clean" }
+			case "budget":
+				opts.MaxRuns = 1
+				writeRun(t, state.RunManifest{Dir: filepath.Join(root, "fb_other"), ChatID: "fb_other", Status: state.StatusDone, Summary: "other"}, now, "repo/file")
 			case "stale shipment":
 				shipped = now.Add(-time.Hour).UnixMilli()
 			}
 			writeRun(t, m, now.Add(-time.Minute), "repo/file")
+			if name == "previously shipped" {
+				m.UpdatedAt = now.Add(-time.Minute)
+				if err := state.WriteAtomic(state.ManifestPath(m.Dir), m); err != nil {
+					t.Fatal(err)
+				}
+			}
 			ds, err := Sweep(context.Background(), opts)
-			if err != nil || len(ds) != 1 {
+			if err != nil || len(ds) != 1 && name != "budget" {
 				t.Fatal(ds, err)
 			}
 			want := 0
-			if name == "shipped" {
+			if name == "shipped" || name == "previously shipped" || name == "budget" {
 				want = 1
 			}
 			if closed != want {

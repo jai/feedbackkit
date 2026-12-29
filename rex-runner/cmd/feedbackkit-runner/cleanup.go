@@ -75,6 +75,8 @@ func logReapPass(logf func(string, ...any), decisions []reaper.Decision, err err
 				bytesFreed += d.BytesFreed
 			}
 			outcomes = append(outcomes, fmt.Sprintf("%s: %s (%s)", d.ChatID, d.Action, d.Reason))
+		case "window":
+			outcomes = append(outcomes, fmt.Sprintf("%s: %s", d.ChatID, d.Reason))
 		case "empty":
 			empty++
 		}
@@ -110,7 +112,11 @@ func sweepRunsWithLog(ctx context.Context, cfg config.Config, opts reaper.Option
 		return nil, err
 	}
 	if opts.CheckBuilder == nil {
-		opts.CheckBuilder = builderGuard(rex.NewClient(cfg.RexBinary))
+		rc := rex.NewClient(cfg.RexBinary)
+		opts.CheckBuilder = builderGuard(rc)
+		if opts.CloseWindow != nil {
+			opts.Windows = windowChecks(cfg, rc, checkLiveProcesses)
+		}
 	}
 	var wc *worker.Client
 	if cfg.RunnerToken != "" && cfg.WorkerURL != "" {

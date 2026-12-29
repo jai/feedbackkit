@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
+	"github.com/jai/feedbackkit/rex-runner/internal/rex"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
+	"github.com/jai/feedbackkit/rex-runner/internal/worker"
+)
+
+// The Worker identifies the shipped run. Verify the reported revision
+// independently: an evaluation outcome alone says nothing about ancestry.
+var reportedPull = regexp.MustCompile(`^https://github.com/([\w.-]+/[\w.-]+)/pull/([0-9]+)$`)
+
+func verifyWindowCommit(ctx context.Context, m state.RunManifest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ref := strings.TrimSpace(m.PR)
+	sha := extractCommitSHA(ref)
+	if pull := reportedPull.FindStringSubmatch(ref); pull != nil && pull[1] == m.Repo {
+		raw, err := ghAPI(m.Repo, "repos/"+m.Repo+"/pulls/"+pull[2])
+		if err != nil {
+			return err
+		}
+		var pr struct {
+			Merged bool   `json:"merged"`
+			SHA    string `json:"merge_commit_sha"`
+		}
+		if json.Unmarshal(raw, &pr) != nil || !pr.Merged {
+			return errors.New("reported pull request not merged")
+		}
+		sha = pr.SHA
+	} else if !bareSHARe.MatchString(ref) && ref != m.Repo+"@"+sha && ref != "https://github.com/"+m.Repo+"/commit/"+sha {
+		return errors.New("unverified report reference")
+	}
+	if !bareSHARe.MatchString(sha) || !repoCommitRefRe.MatchString(m.Repo+"@"+sha) {
+		return errors.New("missing reported commit")
+	}
+	branch, err := issueGitHub.DefaultBranch(m.Repo)
+	if err != nil {
+		return err
+	}
+	on, err := onBranch(m.Repo, sha, branch)
+	if err != nil || !on {
+		return errors.New("reported commit not verified on default branch")
+	}
+	return nil
+}
+
+func matchesBuilderAgent(agent string, fg *rex.BlockForeground) bool {
+	switch agent {
+	case "codex":
+		return fg.Is("codex")
+	case "claude":
+		return fg.Is("claude", "claude-switch")
+	case "agy":
+		return fg.Is("agy", "antigravity")
+	}
+	return false
+}
+
+func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Context, state.RunManifest, int) error) *reaper.WindowChecks {
+	return &reaper.WindowChecks{
+		VerifyCommit: verifyWindowCommit,
+		Inspect: func(ctx context.Context, m state.RunManifest) (reaper.BuilderWindow, error) {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if !runID.MatchString(m.ChatID) || m.ChatID == mainTabSpec(cfg).WindowLabel || m.ChatID == orchestratorTabSpec(cfg).WindowLabel {
+				return reaper.BuilderWindow{}, errors.New("protected window label")
+			}
+			runs, err := state.ListAll(cfg.RunsDir)
+			if err != nil {
+				return reaper.BuilderWindow{}, err
+			}
+			for _, other := range runs {
+				if other.Dir != m.Dir && (other.RexBlockID == m.RexBlockID || other.RexWindowID == m.RexWindowID) {
+					return reaper.BuilderWindow{}, errors.New("window claimed by another run")
+				}
+			}
+			win, err := inspectBuilder(ctx, rc, m, true)
+			if err != nil || !win.Present {
+				return win, err
+			}
+			return win, processes(ctx, m, win.IdlePID)
+		},
+		Exit: func(ctx context.Context, m state.RunManifest, pid int) error {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			tab := rex.CreatedWindow{SessionID: m.RexSessionID, WindowID: m.RexWindowID, BlockID: m.RexBlockID}
+			if _, err := submitInbox(ctx, rc, tab, pid, "/exit"); err != nil {
+				return err
+			}
+			for {
+				proc, err := rc.BlockProcess(ctx, m.RexSessionID, m.RexBlockID)
+				if err != nil {
+					return err
+				}
+				if proc.Foreground == nil && proc.LastExit != nil {
+					return nil
+				}
+				if proc.Foreground != nil && proc.Foreground.PID != pid {
+					return errors.New("foreground changed while exiting")
+				}
+				select {
+				case <-ctx.Done():
+					return errors.New("builder exit unconfirmed")
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		},
+	}
+}
+
+// A report may still be running inside its own agent. Try only this window,
+// and leave a busy pane for the next sweep. Never prune a reporting checkout.
+func closeReportedWindow(ctx context.Context, cfg config.Config, rc *rex.Client, m state.RunManifest) bool {
+	if m.Status != state.StatusDone || m.Host != "" || m.Worker || !runID.MatchString(m.ChatID) || cfg.RunnerToken == "" || cfg.WorkerURL == "" {
+		return false
+	}
+	inventory, err := reaper.ReadRemoteInventory(cfg.RunsDir)
+	if err != nil || remoteInventoryOverlaps(inventory, m.App, m.ChatID, false) {
+		return false
+	}
+	if filepath.Base(m.Dir) != m.ChatID {
+		return false
+	}
+	opts := reaper.Options{
+		RunsDir: cfg.RunsDir, WindowOnly: true,
+		Match:       func(run state.RunManifest) bool { return run == m },
+		Check:       cleanupGuard(worker.NewClient(cfg.WorkerURL, cfg.RunnerToken), worker.CleanupRequest{}),
+		Windows:     windowChecks(cfg, rc, checkLiveProcesses),
+		CloseWindow: rc.CloseWindow,
+	}
+	ds, err := reaper.Sweep(ctx, opts)
+	if err != nil || len(ds) != 1 || ds[0].Action != "window" {
+		return false
+	}
+	fmt.Printf("%s: %s\n", m.ChatID, ds[0].Reason)
+	return true
+}

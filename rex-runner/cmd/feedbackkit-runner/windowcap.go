@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 
@@ -21,7 +20,7 @@ func openBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, s
 			return err
 		}
 		if len(windows) >= rexWindowCap {
-			if err := freeBuilderWindow(ctx, cfg.RunsDir, rc, sessionID, windows); err != nil {
+			if err := freeBuilderWindow(ctx, cfg, rc, sessionID, windows); err != nil {
 				return err
 			}
 		}
@@ -31,52 +30,26 @@ func openBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, s
 	return created, err
 }
 
-// freeBuilderWindow closes one old idle tab at capacity. Run files and unpushed work stay on disk.
-func freeBuilderWindow(ctx context.Context, runsDir string, rc *rex.Client, sessionID string, windows []rex.Window) error {
-	runs, err := state.ListAll(runsDir)
+// At capacity, use the same shipment and checkout checks as the regular sweep.
+func freeBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, sessionID string, windows []rex.Window) error {
+	live := map[string]bool{}
+	for _, win := range windows {
+		live[win.WindowID] = true
+	}
+	runs, err := state.ListAll(cfg.RunsDir)
 	if err != nil {
 		return err
 	}
-	live := make(map[string]rex.Window, len(windows))
-	for _, win := range windows {
-		live[win.WindowID] = win
-	}
-	protected := map[string]bool{}
-	for _, run := range runs {
-		if run.RexSessionID == sessionID && !finishedForWindowCap(run.Status) {
-			protected[run.RexWindowID] = true
-		}
-	}
 	slices.SortStableFunc(runs, func(a, b state.RunManifest) int { return a.CreatedAt.Compare(b.CreatedAt) })
-	for _, run := range runs {
-		win, exists := live[run.RexWindowID]
-		if !exists || protected[run.RexWindowID] || run.RexSessionID != sessionID || !finishedForWindowCap(run.Status) {
+	for _, m := range runs {
+		if m.Status != state.StatusDone || m.RexSessionID != sessionID || !live[m.RexWindowID] {
 			continue
 		}
-		// A split tab may contain another task. Require the original, sole builder pane.
-		if run.RexBlockID == "" || len(win.Layers) != 1 || len(win.Layers[0].Blocks) != 1 ||
-			win.Layers[0].Blocks[0].BlockID != run.RexBlockID {
-			continue
+		if closeReportedWindow(ctx, cfg, rc, m) {
+			return nil
 		}
-		current, err := state.Load(run.Dir)
-		if err != nil || !finishedForWindowCap(current.Status) || current.RexSessionID != sessionID ||
-			current.RexWindowID != run.RexWindowID || current.RexBlockID != run.RexBlockID {
-			continue
-		}
-		if !builderPaneIdle(ctx, rc, sessionID, run.RexBlockID) {
-			continue
-		}
-		if err := rc.CloseWindow(ctx, sessionID, run.RexWindowID); err != nil {
-			return fmt.Errorf("free a Rex window for the build: %w", err)
-		}
-		log.Printf("Rex session at capacity: closed idle builder tab for %s", run.ChatID)
-		return nil
 	}
-	return fmt.Errorf("Rex session has reached its %d-window cap; no idle finished builder tab to close", rexWindowCap)
-}
-
-func finishedForWindowCap(status state.RunStatus) bool {
-	return status == state.StatusDone || status == state.StatusStopped || status == state.StatusFailed
+	return fmt.Errorf("Rex session has reached its %d-window cap; no verified builder tab to close", rexWindowCap)
 }
 
 func builderPaneIdle(ctx context.Context, rc *rex.Client, sessionID, blockID string) bool {
@@ -102,7 +75,7 @@ func builderPaneIdle(ctx context.Context, rc *rex.Client, sessionID, blockID str
 	idle := false
 	for _, record := range records {
 		switch record.State {
-		case "working", "blocked":
+		case "working", "blocked", "error":
 			return false
 		case "idle", "done":
 			idle = idle || record.ID == ""
