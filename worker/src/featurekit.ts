@@ -65,7 +65,7 @@ import {
 import { createLiveRoom, handleAcp, type LiveRooms, notifyChat } from "@jai/agentchat-live";
 import { liveAdapter, type LiveWho } from "./live.ts";
 import { migrate } from "./migrate.ts";
-import { agentPush, type ApnsKey, checkKey, type Device, type Push, sendPush } from "./push.ts";
+import { agentPushes, type ApnsKey, checkKey, type Device, fixedPush, isOnRepo, type Push, sendPush } from "./push.ts";
 import { runnerWake, wakeRunner } from "./runner-wake.ts";
 import { verifyToken } from "./token.ts";
 import { clientRefOf } from "./util.ts";
@@ -597,11 +597,17 @@ async function runnerRoute(
   await chatChanged(env, chat);
   // The chat's name as it stands after the table: the runner keeps this, not the title it asked for.
   const after = await chatSide(sender.store, chat);
-  const push =
+  const pushes =
     before && body?.followup_activity !== true
-      ? agentPush(sender.app, chat, after?.title ?? before.title, before.agent, agent)
-      : null;
-  if (push) {
+      ? agentPushes(
+          { app: sender.app, repo: sender.config.repo },
+          chat,
+          after?.title ?? before.title,
+          before.agent,
+          agent,
+        )
+      : [];
+  for (const push of pushes) {
     await later(pushTo(env, sender, push));
   }
   return Response.json({ ok: true, title: after?.title, title_set_by: after?.titleSetBy });
@@ -701,7 +707,12 @@ export async function serveFeatureKit(request: Request, env: FeatureKitEnv, ctx?
   }
   if (pathname === "/runner/changelog/entry" && request.method === "POST") {
     return hasBearer(request, env.RUNNER_TOKEN)
-      ? runnerUpsertChangelogEntry(request, env, Date.now())
+      ? runnerUpsertChangelogEntry(request, env, Date.now(), async ({ app, login, chat, title, release, url }) => {
+          const config = parseApps(env.APPS)[app];
+          if (config && isOnRepo(url, config.repo)) {
+            await later(pushTo(env, { app, login, config }, fixedPush(app, chat, title, release)));
+          }
+        })
       : new Response("unauthorized\n", { status: 401 });
   }
   if (pathname === "/runner/changelog/unreleased" && request.method === "GET") {

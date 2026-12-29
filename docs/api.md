@@ -215,6 +215,7 @@ team's key, to the app's bundle id (`topic` in `APPS`; an app without one gets n
 | An agent takes the chat: its coding thread is found | visible: the chat's title, "An agent has taken this and is starting." | `{chat, app, kind: "taken"}` |
 | The agent writes something new | visible: the chat's title, its newest words (180 characters) | `{chat, app, kind: "reply"}` |
 | The agent asks the sender a question (`asks` on its side) | visible and time-sensitive: the chat's title, "Needs you" under it, the question | `{chat, app, kind: "reply", asks: true}` |
+| A release of the app carries everything the chat shipped (a follow-up's and a kit's fix too), once | visible: the chat's title, "Fixed in <release>"; with the agent's newest words when it wrote some at the same time | `{chat, app, kind: "fixed"}` |
 | A message is claimed, delivered or fails | silent (`content-available`) | `{chat, app, kind: "status", status}` |
 
 - Visible pushes carry `thread-id` = the chat, so a chat's pushes group together, and `mutable-content`.
