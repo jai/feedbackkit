@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -30,12 +31,13 @@ const (
 
 // Config holds runtime paths and options for feedbackkit-runner.
 type Config struct {
-	SessionName   string
-	CoordWindow   string
-	CoordDir      string
-	CoordAgent    string
-	CoordLauncher string
-	CoordModel    string
+	BuilderStallAfter time.Duration
+	SessionName       string
+	CoordWindow       string
+	CoordDir          string
+	CoordAgent        string
+	CoordLauncher     string
+	CoordModel        string
 	// CoordEffort is the Claude effort level of the coordinator tab. Empty leaves it to Claude Code.
 	CoordEffort     string
 	ClaudeSwitchBin string

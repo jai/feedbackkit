@@ -212,6 +212,7 @@ func viaSSH(ctx context.Context, host, runner, command string, payload any) ([]b
 }
 
 type workerRequest struct {
+	Transcript *runIdentity
 	Lookup     *pendingDispatch
 	GateDigest string
 	Handoff    *runIdentity
@@ -408,6 +409,13 @@ func cmdWorker(ctx context.Context, cfg config.Config) error {
 	}
 	if req.Lookup != nil {
 		return lookupDispatch(cfg, *req.Lookup)
+	}
+	if req.Transcript != nil {
+		sample, err := remoteTranscript(cfg, *req.Transcript)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(sample)
 	}
 	if id := req.Handoff; id != nil {
 		if !runID.MatchString(id.ChatID) || id.Block == "" {

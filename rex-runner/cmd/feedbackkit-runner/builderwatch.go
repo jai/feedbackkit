@@ -101,12 +101,6 @@ func builderBuildHostRule(h buildHostConfig, onWorker bool) string {
 // transcriptGrace is how long a Claude builder may run before it must have written a transcript.
 const transcriptGrace = 2 * time.Minute
 
-// builderIdleGrace is how long an active builder may report OSC 7501 idle/done without
-// calling `rex-runner report` before it is flagged as stale. Long enough to cover
-// background CI watches without false-flagging, while dead tabs and exited processes
-// are still caught immediately on the next tick.
-const builderIdleGrace = 15 * time.Minute
-
 // transcriptExists reports whether a Claude session wrote its transcript under any ~/.claude* config dir.
 // A variable so tests can stub it.
 var transcriptExists = func(sessionID string) bool {
@@ -170,10 +164,10 @@ func builderExitedScreenReason(screen string) string {
 	return ""
 }
 
-// builderStatusStallReason inspects an active builder's OSC 7501 status record for blocked,
-// error, or prolonged idle/done states without a `rex-runner report`.
+// Explicit blocks and errors are actionable immediately. Idle prompts are
+// judged by the same progress observations as working panes.
 // Returns (stableReason, inboxStatus, liveActivity).
-func builderStatusStallReason(m state.RunManifest, ps *rex.ProgramStatusRecord, now time.Time) (string, string, string) {
+func builderStatusStallReason(ps *rex.ProgramStatusRecord) (string, string, string) {
 	if ps == nil {
 		return "", "", ""
 	}
@@ -186,11 +180,6 @@ func builderStatusStallReason(m state.RunManifest, ps *rex.ProgramStatusRecord, 
 		return "the builder is waiting for input", "stuck", act
 	case "error":
 		return "the builder reported an error without filing a report", "stale", ActivityBuilderStalled
-	case "idle", "done":
-		if !ps.UpdatedAt.IsZero() && now.Sub(ps.UpdatedAt) >= builderIdleGrace &&
-			(m.CreatedAt.IsZero() || now.Sub(m.CreatedAt) >= builderIdleGrace) {
-			return fmt.Sprintf("the builder went %s without reporting", ps.State), "stale", ActivityBuilderStalled
-		}
 	}
 	return "", "", ""
 }
@@ -220,7 +209,7 @@ func followMovedBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest
 		return m, false
 	}
 	fresh, err := state.Load(m.Dir)
-	if err != nil || fresh.Status != state.StatusActive || fresh.RexBlockID != m.RexBlockID {
+	if err != nil || !fresh.IsWorking() || fresh.RexBlockID != m.RexBlockID {
 		return m, false
 	}
 	fresh.RexBlockID = block
@@ -236,7 +225,7 @@ func followMovedBuilder(ctx context.Context, rc *rex.Client, m state.RunManifest
 // a builder_blocked event the first time a builder is stuck, idle without reporting,
 // exited, or missing its tab.
 func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m state.RunManifest, now time.Time) (string, error) {
-	if m.Status != state.StatusActive || m.RexSessionID == "" || m.RexBlockID == "" {
+	if !m.IsWorking() || m.RexSessionID == "" || m.RexBlockID == "" {
 		return "", nil
 	}
 
@@ -281,7 +270,7 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 				reason = r
 				inboxStatus = "stale"
 				stuckAct = ActivityBuilderStalled
-			} else if r, st, act := builderStatusStallReason(m, ps, now); r != "" {
+			} else if r, st, act := builderStatusStallReason(ps); r != "" {
 				reason = r
 				inboxStatus = st
 				stuckAct = act
@@ -291,11 +280,16 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 		// Healthy builder: clear any previous stuck note and sync live stage if it changed.
 		if reason == "" {
 			if m.StuckReason != "" {
-				if fresh, loadErr := state.Load(m.Dir); loadErr == nil && fresh.Status == state.StatusActive {
+				if fresh, loadErr := state.Load(m.Dir); loadErr == nil && fresh.IsWorking() {
 					fresh.StuckReason = ""
-					_ = state.Save(fresh)
+					if err := state.SaveIfUnchanged(m, fresh); err != nil {
+						return "", err
+					}
 					m = fresh
 				}
+			}
+			if err := observeBuilderProgress(ctx, cfg, m, now, screen); err != nil {
+				return "", err
 			}
 			blockTitle := ""
 			if ps == nil || (cleanBuilderLabel(ps.Title) == "" && cleanBuilderLabel(ps.Msg) == "") {
@@ -321,13 +315,13 @@ func checkBuilder(ctx context.Context, cfg config.Config, rc *rex.Client, m stat
 	}
 	// Reload before saving: the builder may have reported while the pane was being read.
 	fresh, err := state.Load(m.Dir)
-	if err != nil || fresh.Status != state.StatusActive {
+	if err != nil || !fresh.IsWorking() {
 		return "", err
 	}
 	m = fresh
 	m.StuckReason = reason
 	m.Stage = stuckAct
-	if err := state.Save(m); err != nil {
+	if err := state.SaveIfUnchanged(fresh, m); err != nil {
 		return reason, err
 	}
 	if _, actErr := setChatActivity(ctx, cfg, m.ChatID, true, stuckAct, onlyIfWorking()); actErr != nil {
@@ -360,7 +354,7 @@ func checkBuilders(ctx context.Context, cfg config.Config, rc *rex.Client) {
 	// One Rex client per server reads every active builder's pane; checkBuilder reads on its own only what that lacks.
 	var active []state.RunManifest
 	for _, m := range runs {
-		if m.Status == state.StatusActive {
+		if m.IsWorking() {
 			active = append(active, m)
 		}
 	}

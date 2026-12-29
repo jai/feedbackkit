@@ -2092,9 +2092,14 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	reapEvery := fs.Duration("reap-every", 10*time.Minute, "periodic deterministic reaper interval")
 	reapTTL := fs.Duration("reap-ttl", 24*time.Hour, "idle TTL before reaping")
 	reapMaxPerTick := fs.Int("reap-max-per-tick", 8, "maximum eligible runs reaped per serve tick")
+	stallAfter := fs.Duration("builder-stall-after", defaultBuilderStallAfter, "time without pane changes or transcript growth before reporting a stalled builder")
 	_ = fs.Parse(args)
+	if *stallAfter <= 0 {
+		return errors.New("--builder-stall-after must be positive")
+	}
 
 	baseCfg := cfg
+	baseCfg.BuilderStallAfter = *stallAfter
 	baseClaimApps := config.ParseAppList(*claimApps)
 	reloadCfg := func() config.Config {
 		c := config.ApplyRuntimeOverrides(baseCfg)

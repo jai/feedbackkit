@@ -20,6 +20,7 @@ type RunStatus string
 
 const (
 	StatusActive       RunStatus = "active"
+	StatusWorking      RunStatus = "working"
 	StatusBlocked      RunStatus = "blocked"
 	StatusDone         RunStatus = "done"
 	StatusStopped      RunStatus = "stopped"
@@ -82,6 +83,11 @@ type RunManifest struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// IsWorking includes the legacy working spelling for the builder watchdog.
+func (m RunManifest) IsWorking() bool {
+	return !m.ReportPending && (m.Status == StatusActive || m.Status == StatusWorking)
+}
+
 // IsTerminal reports whether the run no longer needs resuming on reboot.
 func (m RunManifest) IsTerminal() bool {
 	return m.Status == StatusRelinquished || m.Status == StatusDone || m.Status == StatusStopped || m.Status == StatusReaped || m.Status == StatusFailed
@@ -134,7 +140,14 @@ func save(m RunManifest, expected *RunManifest) error {
 			return err
 		}
 	}
-	dir, err := os.Open(m.Dir)
+	return WithRunLock(m.Dir, func() error {
+		return saveLocked(m, expected)
+	})
+}
+
+// WithRunLock serializes observations with reports and handoffs for this run.
+func WithRunLock(runDir string, fn func() error) error {
+	dir, err := os.Open(runDir)
 	if err != nil {
 		return err
 	}
@@ -142,6 +155,10 @@ func save(m RunManifest, expected *RunManifest) error {
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
+	return fn()
+}
+
+func saveLocked(m RunManifest, expected *RunManifest) error {
 	old, err := Load(m.Dir)
 	if expected != nil && (err != nil || old != *expected) {
 		return errors.New("run changed during inspection")

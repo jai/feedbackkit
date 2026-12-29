@@ -238,13 +238,13 @@ func setChatActivity(ctx context.Context, cfg config.Config, chatID string, work
 		}
 		wc := worker.NewClient(cfg.WorkerURL, cfg.RunnerToken)
 		payload := worker.AgentSidePayload{
-			App:              rec.App,
-			Login:            rec.Login,
-			Chat:             rec.ChatID,
-			Messages:         msgs,
-			IsWorking:        working,
-			Activity:         actPtr,
-			Thread:           nil,
+			App:       rec.App,
+			Login:     rec.Login,
+			Chat:      rec.ChatID,
+			Messages:  msgs,
+			IsWorking: working,
+			Activity:  actPtr,
+			Thread:    nil,
 			// Older Workers replace the entire snapshot, even for follow-up activity.
 			Shipped:          rec.Shipped,
 			FollowupActivity: followup,
@@ -466,7 +466,7 @@ func (t *builderTracker) findRunByBlock(runsDir, blockID string) (state.RunManif
 	t.mu.Unlock()
 	if dir != "" {
 		if m, err := state.Load(dir); err == nil && m.RexBlockID == blockID {
-			if m.Status == state.StatusActive {
+			if m.IsWorking() {
 				return m, true
 			}
 			t.mu.Lock()
@@ -482,12 +482,12 @@ func (t *builderTracker) findRunByBlock(runsDir, blockID string) (state.RunManif
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, r := range runs {
-		if r.Status == state.StatusActive && r.RexBlockID != "" {
+		if r.IsWorking() && r.RexBlockID != "" {
 			t.blockToDir[r.RexBlockID] = r.Dir
 		}
 	}
 	if dir = t.blockToDir[blockID]; dir != "" {
-		if m, err := state.Load(dir); err == nil && m.Status == state.StatusActive && m.RexBlockID == blockID {
+		if m, err := state.Load(dir); err == nil && m.IsWorking() && m.RexBlockID == blockID {
 			return m, true
 		}
 	}

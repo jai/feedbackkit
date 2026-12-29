@@ -22,6 +22,11 @@ Nondestructive Go binary (`feedbackkit-runner`, with backwards-compatible `rex-r
 
 ## Safe cleanup
 
+Every 30 seconds, `serve` checks working builders for screen changes and transcript growth. After 60 minutes
+without either, it sends one `builder_blocked` event with status `stalled` and the last screen lines. Another
+event requires fresh progress followed by another stall. Set `--builder-stall-after` to a positive duration
+such as `90m` to change the threshold. The check leaves the builder running.
+
 Every 10 minutes, `serve` checks up to eight eligible runs by default, resuming after the last one checked.
 It considers reported terminal runs idle for 24 hours and leftovers from earlier reaps. An active progress update,
 an incomplete handback or a failed launch without a report cannot qualify by age.

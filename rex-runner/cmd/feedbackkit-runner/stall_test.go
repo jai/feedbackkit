@@ -14,10 +14,13 @@ import (
 )
 
 func TestBuilderStall(t *testing.T) {
-	for _, name := range []string{"static", "working alias", "idle prompt", "spinner", "transcript", "rearmed", "done", "blocked", "failed", "pending"} {
+	for _, name := range []string{"static", "working alias", "idle prompt", "spinner", "transcript", "rearmed", "done", "blocked", "failed", "pending", "custom", "finished chat", "resumed transcript", "transient"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := tickConfig(t, "")
 			cfg.OrchestratorEnabled = true
+			if name == "custom" {
+				cfg.BuilderStallAfter = 5 * time.Minute
+			}
 			start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			m := state.RunManifest{ChatID: "fb_stall", Dir: filepath.Join(cfg.RunsDir, "fb_stall"), Status: state.StatusActive,
 				Agent: "claude", SessionID: "12345678-1234-1234-1234-123456789abc", RexSessionID: "session:1", RexBlockID: "block:1", CreatedAt: start}
@@ -35,6 +38,11 @@ func TestBuilderStall(t *testing.T) {
 			}
 			if err := state.Save(m); err != nil {
 				t.Fatal(err)
+			}
+			if name == "finished chat" {
+				if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: m.ChatID, Working: false}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			root := t.TempDir()
 			oldDirs, oldExists := claudeConfigDirs, transcriptExists
@@ -72,8 +80,28 @@ func TestBuilderStall(t *testing.T) {
 				}
 			}
 			tick(0, 0)
+			if name == "custom" {
+				tick(4, 0)
+				tick(5, 1)
+				tick(10, 1)
+				return
+			}
 			tick(59, 0)
 			switch name {
+			case "transient":
+				pane.transient = "timeout"
+				tick(60, 0)
+				pane.transient = ""
+				tick(61, 1)
+			case "resumed transcript":
+				tick(60, 1)
+				if err := os.WriteFile(path, []byte(strings.Repeat("progress\n", 10)), 0600); err != nil {
+					t.Fatal(err)
+				}
+				tick(61, 1)
+				tick(120, 1)
+				tick(121, 2)
+				tick(122, 2)
 			case "spinner", "transcript":
 				for _, minute := range []int{60, 90, 120, 150} {
 					if name == "spinner" {
@@ -99,7 +127,28 @@ func TestBuilderStall(t *testing.T) {
 				}
 			default:
 				tick(61, 0)
+				if fake.total() != 0 && name != "finished chat" {
+					t.Fatal("polled a non-working builder")
+				}
 			}
 		})
+	}
+}
+
+func TestCodexTranscriptBelongsToBuilder(t *testing.T) {
+	home := t.TempDir()
+	m := state.RunManifest{Agent: "codex", Dir: t.TempDir(), CreatedAt: time.Now()}
+	dir := filepath.Join(home, "sessions", m.CreatedAt.Local().Format("2006/01/02"))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, cwd := range map[string]string{"rollout-1.jsonl": m.Dir, "rollout-2.jsonl": t.TempDir()} {
+		line := fmt.Sprintf(`{"type":"session_meta","payload":{"cwd":%q}}`, cwd)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(line+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := codexBuilderTranscript(home, m); got != filepath.Join(dir, "rollout-1.jsonl") {
+		t.Fatal(got)
 	}
 }
