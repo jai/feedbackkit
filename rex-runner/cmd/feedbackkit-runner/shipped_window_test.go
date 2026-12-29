@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -65,7 +66,7 @@ func TestDoneReportChecksShippedWindow(t *testing.T) {
 }
 
 func TestShippedBuilderWindow(t *testing.T) {
-	for _, name := range []string{"idle", "working", "blocked", "other process", "moved", "shared", "duplicate", "replaced", "coordinator", "orchestrator", "draft", "missing exit", "another holder", "dirty", "unpushed", "wrong branch", "preview", "resumed"} {
+	for _, name := range []string{"idle", "working", "blocked", "other process", "moved", "shared", "duplicate", "replaced", "coordinator", "orchestrator", "draft", "missing exit", "another holder", "dirty", "unpushed", "wrong branch", "preview", "resumed", "late holder", "late working", "duplicate claim", "active task", "claude", "agy"} {
 		t.Run(name, func(t *testing.T) {
 			m := shippedBuilder(t)
 			session, label, blocks := "session", m.ChatID, `{"block_id":"block"}`
@@ -84,6 +85,22 @@ func TestShippedBuilderWindow(t *testing.T) {
 				windows += "," + windows
 			}
 			var exited, closed bool
+			var reads int
+			if name == "duplicate claim" {
+				other := issue14Run(t, filepath.Dir(m.Dir), "_other", time.Minute)
+				other.RexWindowID = m.RexWindowID
+				other.Status = state.StatusActive
+				if err := state.Save(other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "claude" || name == "agy" {
+				m.Agent = name
+				if err := state.Save(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantClose := name == "idle" || name == "claude" || name == "agy"
 			rc := rex.NewClient("fake")
 			rc.Exec = func(_ context.Context, stdin []byte, _ string, args ...string) ([]byte, error) {
 				switch args[0] {
@@ -100,7 +117,14 @@ func TestShippedBuilderWindow(t *testing.T) {
 					return nil, nil
 				case "block":
 					if args[len(args)-1] == "program_status" {
+						reads++
+						if name == "active task" {
+							return []byte(`{"records":[{"state":"idle"},{"id":"task","state":"working"}]}`), nil
+						}
 						status := "idle"
+						if name == "late working" && reads > 1 {
+							status = "working"
+						}
 						if name == "working" || name == "blocked" {
 							status = name
 						}
@@ -115,14 +139,14 @@ func TestShippedBuilderWindow(t *testing.T) {
 					if name == "other process" {
 						return []byte(`{"foreground":{"pid":123,"name":"sh"}}`), nil
 					}
-					return []byte(`{"foreground":{"pid":123,"name":"codex"}}`), nil
+					return []byte(fmt.Sprintf(`{"foreground":{"pid":123,"name":%q}}`, m.Agent)), nil
 				case "capture":
 					if name == "draft" {
 						return []byte("› unsent"), nil
 					}
 					return []byte("› "), nil
 				case "api":
-					if !strings.Contains(string(stdin), "/exit") || (name != "idle" && name != "missing exit") {
+					if !strings.Contains(string(stdin), "/exit") || (!wantClose && name != "missing exit" && name != "late holder") {
 						t.Fatal("unsafe input")
 					}
 					return nil, nil
@@ -134,9 +158,6 @@ func TestShippedBuilderWindow(t *testing.T) {
 			}
 			opts := issue14Options(filepath.Dir(m.Dir))
 			shipped := time.Now().Add(time.Minute).UnixMilli()
-			opts.Check = func(context.Context, state.RunManifest) (int64, error) {
-				return shipped, nil
-			}
 			opts.CheckGit = func(context.Context, string) (bool, string) { return true, "clean" }
 			opts.CheckBuilder = func(ctx context.Context, m state.RunManifest) error { return checkRexBuilder(ctx, rc, m) }
 			opts.Windows = windowChecks(config.Config{RunsDir: opts.RunsDir}, rc, func(_ context.Context, run state.RunManifest, pid int) error {
@@ -145,16 +166,23 @@ func TestShippedBuilderWindow(t *testing.T) {
 				}
 				return checkOtherPIDs(run, "123 codex resume "+run.SessionID+"\n", pid)
 			})
-			opts.Windows.VerifyCommit = func(context.Context, state.RunManifest) error { return nil }
+			opts.Windows.VerifyCommit = func(context.Context, state.RunManifest, string) error { return nil }
 			opts.CloseWindow = rc.CloseWindow
 			opts.DryRun = name == "preview"
 			switch name {
 			case "dirty", "unpushed":
 				opts.CheckGit = func(context.Context, string) (bool, string) { return false, name }
+			case "late holder":
+				opts.CheckProcesses = func(context.Context, string) ([]int, error) {
+					if exited {
+						return []int{124}, nil
+					}
+					return []int{123}, nil
+				}
 			case "another holder":
 				opts.CheckProcesses = func(context.Context, string) ([]int, error) { return []int{123, 124}, nil }
 			case "wrong branch":
-				opts.Windows.VerifyCommit = func(context.Context, state.RunManifest) error { return errors.New("not on main") }
+				opts.Windows.VerifyCommit = func(context.Context, state.RunManifest, string) error { return errors.New("not on main") }
 			case "resumed":
 				opts.CheckGit = func(context.Context, string) (bool, string) {
 					m.Status = state.StatusActive
@@ -164,8 +192,22 @@ func TestShippedBuilderWindow(t *testing.T) {
 					return true, "clean"
 				}
 			}
-			ds, err := reaper.Sweep(context.Background(), opts)
-			if err != nil || closed != (name == "idle") || exited != (name == "idle" || name == "missing exit") {
+			// Exercise the same managed worker lookup as the serve sweep.
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(worker.CleanupState{State: "active", Shipped: shipped})
+			}))
+			defer server.Close()
+			cfg := config.Config{RunsDir: opts.RunsDir, WorkerURL: server.URL, RunnerToken: "test"}
+			ds, err := sweepRuns(context.Background(), cfg, opts, new(string))
+			if name == "preview" && (len(ds) != 1 || !strings.Contains(ds[0].Reason, "would close window window") || len(ds[0].RemovedPaths) == 0) {
+				t.Fatal(ds)
+			}
+			if wantClose {
+				if _, stat := os.Stat(filepath.Join(m.Dir, "repo")); !os.IsNotExist(stat) {
+					t.Fatal("checkout not cleaned after exit", stat)
+				}
+			}
+			if err != nil || closed != wantClose || exited != (wantClose || name == "late holder" || name == "missing exit") {
 				t.Fatalf("exit=%v close=%v: %+v %v", exited, closed, ds, err)
 			}
 		})
@@ -173,8 +215,8 @@ func TestShippedBuilderWindow(t *testing.T) {
 }
 
 func TestVerifyWindowCommit(t *testing.T) {
-	oldAPI, oldGH := ghAPI, issueGitHub
-	t.Cleanup(func() { ghAPI, issueGitHub = oldAPI, oldGH })
+	oldGH := issueGitHub
+	t.Cleanup(func() { issueGitHub = oldGH })
 	issueGitHub = issuestest.NewGitHub(map[string]bool{"owner/repo": false})
 	m := shippedBuilder(t)
 	for _, tc := range []struct {
@@ -186,8 +228,10 @@ func TestVerifyWindowCommit(t *testing.T) {
 		{"https://github.com/owner/repo/pull/12", "ahead", true},
 	} {
 		m.PR = tc.ref
-		ghAPI = func(repo, path string) ([]byte, error) {
+		lookup := func(repo, path string) ([]byte, error) {
 			switch path {
+			case "repos/owner/repo/compare/abcdef0123456789abcdef0123456789abcdef01...123456789abcdef0123456789abcdef012345678":
+				return []byte(`{"status":"behind"}`), nil
 			case "repos/owner/repo/pulls/12":
 				return []byte(`{"merged":true,"merge_commit_sha":"123456789abcdef0123456789abcdef012345678"}`), nil
 			case "repos/owner/repo/compare/123456789abcdef0123456789abcdef012345678...main":
@@ -196,7 +240,10 @@ func TestVerifyWindowCommit(t *testing.T) {
 			t.Fatal("unexpected API path", path)
 			return nil, nil
 		}
-		if err := verifyWindowCommit(context.Background(), m); (err == nil) != tc.verified {
+		if tc.verified && verifyReportedRevision(context.Background(), m, "abcdef0123456789abcdef0123456789abcdef01", lookup) == nil {
+			t.Error("accepted newer checkout on side branch")
+		}
+		if err := verifyReportedRevision(context.Background(), m, "123456789abcdef0123456789abcdef012345678", lookup); (err == nil) != tc.verified {
 			t.Errorf("%s %s: %v", tc.ref, tc.status, err)
 		}
 	}

@@ -206,7 +206,7 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		}
 		// The checkout budget must not postpone closing a verified window.
 		if !opts.WindowOnly && !take(m.Dir) {
-			if !window {
+			if !window || (opts.Windows.Live != nil && !opts.Windows.Live(ctx, m)) {
 				continue
 			}
 			current.WindowOnly = true
@@ -222,10 +222,13 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 		shipped := current.Shipped > 0 && current.Shipped >= m.UpdatedAt.UnixMilli()
 		// A report may follow the evaluation. The window path verifies the
 		// exact reported commit separately, even when cleanup must wait.
-		windowShipped := window && current.Shipped > 0 && !m.CreatedAt.IsZero() && current.Shipped >= m.CreatedAt.UnixMilli()
+		windowShipped := window && (shipped || (current.Shipped > 0 && !m.CreatedAt.IsZero() && current.Shipped >= m.CreatedAt.UnixMilli()))
 		if young && !shipped && !windowShipped {
 			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: "awaiting shipment or idle TTL"})
 			continue
+		}
+		if young && !shipped {
+			current.WindowOnly = true
 		}
 		if current.WindowOnly && !windowShipped {
 			continue
@@ -247,15 +250,25 @@ func Sweep(ctx context.Context, opts Options) ([]Decision, error) {
 				continue
 			}
 			windowNote = note
-			if current.WindowOnly || (young && !shipped) || (opts.DryRun && note != "") {
+			if current.WindowOnly || (opts.DryRun && note != "") {
 				if note != "" {
-					decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "window", Reason: note})
+					d := Decision{ChatID: m.ChatID, Action: "window", Reason: note}
+					if !current.WindowOnly {
+						plan, err := planRunCleanup(current.RunsDir, m.Dir)
+						if err == nil && len(plan.relPaths) > 0 {
+							d.Action = "reaped"
+							d.RemovedPaths = plan.relPaths
+							d.BytesFreed = plan.bytes
+							d.Reason += fmt.Sprintf("; would remove %s (%s)", strings.Join(plan.relPaths, ", "), FormatBytes(plan.bytes))
+						}
+					}
+					decisions = append(decisions, d)
 				}
 				continue
 			}
 		}
 		if reason := opts.inUse(ctx, m); reason != "" {
-			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: reason})
+			decisions = append(decisions, Decision{ChatID: m.ChatID, Action: "skipped", Reason: windowNote + reason})
 			continue
 		}
 		if m.Status == state.StatusReaped {

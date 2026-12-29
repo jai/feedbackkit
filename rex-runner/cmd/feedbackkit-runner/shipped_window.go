@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
+	"github.com/jai/feedbackkit/rex-runner/internal/issues"
 	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
@@ -21,37 +22,74 @@ import (
 // independently: an evaluation outcome alone says nothing about ancestry.
 var reportedPull = regexp.MustCompile(`^https://github.com/([\w.-]+/[\w.-]+)/pull/([0-9]+)$`)
 
-func verifyWindowCommit(ctx context.Context, m state.RunManifest) error {
+func verifyWindowCommit(ctx context.Context, m state.RunManifest, head string) error {
+	return verifyReportedRevision(ctx, m, head, func(repo, path string) ([]byte, error) {
+		return issues.GHDo(repo, "GET", path, nil)
+	})
+}
+
+func verifyReportedRevision(ctx context.Context, m state.RunManifest, head string, lookup func(string, string) ([]byte, error)) error {
+	contains := func(base, tip string) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		raw, err := lookup(m.Repo, "repos/"+m.Repo+"/compare/"+base+"..."+tip)
+		var cmp struct {
+			Status string `json:"status"`
+		}
+		return err == nil && json.Unmarshal(raw, &cmp) == nil && (cmp.Status == "ahead" || cmp.Status == "identical")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	ref := strings.TrimSpace(m.PR)
 	sha := extractCommitSHA(ref)
+	if head == "" {
+		return errors.New("missing checkout HEAD")
+	}
+	var reviewed string
 	if pull := reportedPull.FindStringSubmatch(ref); pull != nil && pull[1] == m.Repo {
-		raw, err := ghAPI(m.Repo, "repos/"+m.Repo+"/pulls/"+pull[2])
+		raw, err := lookup(m.Repo, "repos/"+m.Repo+"/pulls/"+pull[2])
 		if err != nil {
 			return err
 		}
 		var pr struct {
 			Merged bool   `json:"merged"`
 			SHA    string `json:"merge_commit_sha"`
+			Head   struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
 		}
 		if json.Unmarshal(raw, &pr) != nil || !pr.Merged {
 			return errors.New("reported pull request not merged")
 		}
 		sha = pr.SHA
+		reviewed = pr.Head.SHA
 	} else if !bareSHARe.MatchString(ref) && ref != m.Repo+"@"+sha && ref != "https://github.com/"+m.Repo+"/commit/"+sha {
 		return errors.New("unverified report reference")
 	}
 	if !bareSHARe.MatchString(sha) || !repoCommitRefRe.MatchString(m.Repo+"@"+sha) {
 		return errors.New("missing reported commit")
 	}
+	if head != "" && head != sha {
+		if reviewed != "" {
+			if head != reviewed {
+				return errors.New("checkout differs from merged pull request")
+			}
+		} else {
+			if !bareSHARe.MatchString(head) {
+				return errors.New("invalid checkout HEAD")
+			}
+			if !contains(head, sha) {
+				return errors.New("checkout HEAD not included in reported commit")
+			}
+		}
+	}
 	branch, err := issueGitHub.DefaultBranch(m.Repo)
 	if err != nil {
 		return err
 	}
-	on, err := onBranch(m.Repo, sha, branch)
-	if err != nil || !on {
+	if !contains(sha, branch) {
 		return errors.New("reported commit not verified on default branch")
 	}
 	return nil
@@ -70,7 +108,26 @@ func matchesBuilderAgent(agent string, fg *rex.BlockForeground) bool {
 }
 
 func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Context, state.RunManifest, int) error) *reaper.WindowChecks {
+	// Only the over-budget path uses a snapshot. Every action still
+	// requires fresh, cross-session identity checks.
+	live := map[string]map[string]bool{}
 	return &reaper.WindowChecks{
+		Live: func(ctx context.Context, m state.RunManifest) bool {
+			if m.Host != "" {
+				return true
+			}
+			if live[m.RexSessionID] == nil {
+				windows, err := rc.ListWindows(ctx, m.RexSessionID)
+				if err != nil {
+					return false
+				}
+				live[m.RexSessionID] = map[string]bool{}
+				for _, w := range windows {
+					live[m.RexSessionID][w.WindowID] = true
+				}
+			}
+			return live[m.RexSessionID][m.RexWindowID]
+		},
 		VerifyCommit: verifyWindowCommit,
 		Inspect: func(ctx context.Context, m state.RunManifest) (reaper.BuilderWindow, error) {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -102,8 +159,8 @@ func windowChecks(cfg config.Config, rc *rex.Client, processes func(context.Cont
 			}
 			for {
 				proc, err := rc.BlockProcess(ctx, m.RexSessionID, m.RexBlockID)
-				if err != nil {
-					return err
+				if err != nil || proc == nil {
+					return errors.New("builder exit unconfirmed")
 				}
 				if proc.Foreground == nil && proc.LastExit != nil {
 					return nil

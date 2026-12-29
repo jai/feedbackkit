@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
@@ -18,8 +20,9 @@ type BuilderWindow struct {
 }
 
 type WindowChecks struct {
+	Live         func(context.Context, state.RunManifest) bool
 	Inspect      func(context.Context, state.RunManifest) (BuilderWindow, error)
-	VerifyCommit BuilderCheck
+	VerifyCommit func(context.Context, state.RunManifest, string) error
 	Exit         func(context.Context, state.RunManifest, int) error
 }
 
@@ -29,19 +32,20 @@ func (opts Options) closeShippedWindow(ctx context.Context, m state.RunManifest,
 	if err != nil || !window.Present {
 		return "", err
 	}
-	if err := checks.VerifyCommit(ctx, m); err != nil {
+	if _, err := resolveRunDir(opts.RunsDir, m.Dir); err != nil {
 		return "", err
 	}
-	if clean, why := checkGit(ctx, m.Dir); !clean {
-		return "", fmt.Errorf("window protected: %s", why)
+	head, err := opts.windowHead(ctx, m, checkGit)
+	if err != nil {
+		return "", err
 	}
-	if opts.verified != nil && len(opts.verified) == 0 {
-		return "", errors.New("no checkout to verify")
-	}
-	if err := opts.confirmWindow(ctx, m, window); err != nil {
+	if err := checks.VerifyCommit(ctx, m, head); err != nil {
 		return "", err
 	}
 	if opts.DryRun {
+		if err := opts.confirmWindow(ctx, m, window); err != nil {
+			return "", err
+		}
 		return fmt.Sprintf("shipped, git clean/pushed; would close window %s", m.RexWindowID), nil
 	}
 	// Serialize competing reports and sweeps against manifest writes.
@@ -53,16 +57,20 @@ func (opts Options) closeShippedWindow(ctx context.Context, m state.RunManifest,
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return "", errors.New("run busy")
 	}
-	if latest, err := state.Load(m.Dir); err != nil || latest != m {
-		return "", errors.New("run changed during inspection")
+	if err := opts.confirmWindow(ctx, m, window); err != nil {
+		return "", err
 	}
 	if window.IdlePID != 0 {
 		if err := checks.Exit(ctx, m, window.IdlePID); err != nil {
 			return "", err
 		}
 		// An agent may write files on exit. Check again before closing.
-		if clean, why := checkGit(ctx, m.Dir); !clean {
-			return "", fmt.Errorf("window protected after exit: %s", why)
+		after, err := opts.windowHead(ctx, m, checkGit)
+		if err != nil {
+			return "", err
+		}
+		if after != head {
+			return "", errors.New("checkout changed during exit")
 		}
 		window.IdlePID = 0
 		if err := opts.confirmWindow(ctx, m, window); err != nil {
@@ -73,6 +81,39 @@ func (opts Options) closeShippedWindow(ctx context.Context, m state.RunManifest,
 		return "", fmt.Errorf("cannot close builder window: %w", err)
 	}
 	return "closed window " + m.RexWindowID, nil
+}
+
+// Bind the report to the checkout inspected by the managed Git guard.
+// A custom Git checker supplies its own verification through VerifyCommit.
+func (opts Options) windowHead(ctx context.Context, m state.RunManifest, checkGit GitCheck) (string, error) {
+	if clean, why := checkGit(ctx, m.Dir); !clean {
+		return "", fmt.Errorf("window protected: %s", why)
+	}
+	if opts.verified == nil {
+		return "", nil
+	}
+	dir, err := filepath.EvalSymlinks(m.Dir)
+	if err != nil {
+		return "", err
+	}
+	var head string
+	for repo := range opts.verified {
+		if !strings.HasPrefix(repo, dir+string(filepath.Separator)) {
+			continue
+		}
+		if head != "" {
+			return "", errors.New("multiple checkouts in run")
+		}
+		raw, err := runGit(ctx, repo, "rev-parse", "--verify", "HEAD")
+		if err != nil {
+			return "", err
+		}
+		head = strings.TrimSpace(raw)
+	}
+	if head == "" {
+		return "", errors.New("no checkout to verify")
+	}
+	return head, nil
 }
 
 func (opts Options) confirmWindow(ctx context.Context, m state.RunManifest, expected BuilderWindow) error {

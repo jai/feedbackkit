@@ -3,6 +3,7 @@ package reaper
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ func TestManagedShippedWindow(t *testing.T) {
 				Inspect: func(ctx context.Context, m state.RunManifest) (BuilderWindow, error) {
 					return BuilderWindow{Present: true}, opts.CheckBuilder(ctx, m)
 				},
-				VerifyCommit: func(context.Context, state.RunManifest) error { return nil },
+				VerifyCommit: func(context.Context, state.RunManifest, string) error { return nil },
 			}
 			switch name {
 			case "active":
@@ -108,5 +109,55 @@ func TestManagedShippedWindow(t *testing.T) {
 				t.Fatal("checkout removed")
 			}
 		})
+	}
+}
+
+func TestWindowBindsRealCheckoutToReport(t *testing.T) {
+	isolateStrictGitConfig(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	m := state.RunManifest{ChatID: "fb_test", Dir: filepath.Join(root, "fb_test"), Status: state.StatusDone, Summary: "done", RexSessionID: "s", RexBlockID: "b", RexWindowID: "w"}
+	if err := state.Save(m); err != nil {
+		t.Fatal(err)
+	}
+	repo := newRunWithCheckout(t, m.Dir, "repo")
+	head, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var closed bool
+	opts := Options{RunsDir: root, WindowOnly: true, CheckProcesses: noActiveProcesses,
+
+		Windows: &WindowChecks{
+			Inspect: func(context.Context, state.RunManifest) (BuilderWindow, error) {
+				return BuilderWindow{Present: true}, nil
+			},
+			VerifyCommit: func(_ context.Context, _ state.RunManifest, got string) error {
+				if got != strings.TrimSpace(head) {
+					return errors.New("checkout changed")
+				}
+				return nil
+			},
+		},
+		CloseWindow: func(context.Context, string, string) error { closed = true; return nil },
+	}
+	ship := time.Now().UnixMilli()
+	opts.Check = func(context.Context, state.RunManifest) (int64, error) { return ship, nil }
+	for _, name := range []string{"clean", "dirty", "unpushed", "side branch"} {
+		closed = false
+		switch name {
+		case "dirty":
+			if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		case "unpushed":
+			git(t, repo, "commit", "-am", "new")
+		case "side branch":
+			git(t, repo, "push", "origin", "HEAD:side")
+		}
+		ds, err := Sweep(ctx, opts)
+		if err != nil || closed != (name == "clean") {
+			t.Fatalf("%s: closed %v, %+v %v", name, closed, ds, err)
+		}
 	}
 }

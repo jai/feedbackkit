@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
@@ -32,6 +33,8 @@ func openBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, s
 
 // At capacity, use the same shipment and checkout checks as the regular sweep.
 func freeBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, sessionID string, windows []rex.Window) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	live := map[string]bool{}
 	for _, win := range windows {
 		live[win.WindowID] = true
@@ -42,6 +45,9 @@ func freeBuilderWindow(ctx context.Context, cfg config.Config, rc *rex.Client, s
 	}
 	slices.SortStableFunc(runs, func(a, b state.RunManifest) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	for _, m := range runs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if !finishedForWindowCap(m.Status) || m.RexSessionID != sessionID || !live[m.RexWindowID] {
 			continue
 		}
