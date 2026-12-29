@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,6 +59,13 @@ func observeBuilderProgress(ctx context.Context, cfg config.Config, m state.RunM
 		}
 		if previous.LastProgress.IsZero() || now.Before(previous.LastProgress) || previous.Screen != fingerprint || sample.grewSince(previous.Transcript) {
 			return state.WriteAtomic(path, builderProgress{Screen: fingerprint, Transcript: sample, LastProgress: now.UTC()})
+		}
+		if sample != previous.Transcript {
+			// Truncation is not progress. Track the new size so the next append counts.
+			previous.Transcript = sample
+			if err := state.WriteAtomic(path, previous); err != nil {
+				return err
+			}
 		}
 		if previous.Notified || now.Sub(previous.LastProgress) < after {
 			return nil

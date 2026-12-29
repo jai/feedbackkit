@@ -53,6 +53,9 @@ func localBuilderTranscript(cfg config.Config, m state.RunManifest) (transcriptS
 	var path string
 	switch m.Agent {
 	case "claude":
+		if m.SessionID == "" {
+			return transcriptSample{}, nil
+		}
 		if filepath.Base(m.SessionID) != m.SessionID {
 			return transcriptSample{}, errors.New("invalid transcript session")
 		}
