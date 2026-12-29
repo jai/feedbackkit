@@ -153,7 +153,7 @@ func TestWindowBindsRealCheckoutToReport(t *testing.T) {
 		case "unpushed":
 			git(t, repo, "commit", "-am", "new")
 		case "side branch":
-			git(t, repo, "push", "origin", "HEAD:side")
+			git(t, repo, "push", "origin", "HEAD:refs/heads/side")
 		}
 		ds, err := Sweep(ctx, opts)
 		if err != nil || closed != (name == "clean") {

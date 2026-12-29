@@ -16,7 +16,6 @@ import (
 
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/issues/issuestest"
-	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 	"github.com/jai/feedbackkit/rex-runner/internal/worker"
