@@ -290,9 +290,6 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 		if err != nil {
 			return fmt.Errorf("run %d: %w", r.ID, err)
 		}
-		if mac.kind == noMac {
-			continue
-		}
 		if r.builder(info.Default) {
 			get := api.Get
 			if poll, ok := api.(interface {
@@ -307,6 +304,9 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 			r.mac = mac.kind
 			r.ui = mac.ui
 			if len(jobs) == 0 {
+				if mac.kind == noMac {
+					continue
+				}
 				r.unresolved = mac.unresolved
 				r.remoteUnknown = mac.remoteUnknown
 				r.jobs = max(1, mac.reservation(budget.capacity))
@@ -317,6 +317,9 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 				}
 			}
 			budget.builders = append(budget.builders, r)
+			continue
+		}
+		if mac.kind == noMac {
 			continue
 		}
 		if r.Event == releaseEvent {

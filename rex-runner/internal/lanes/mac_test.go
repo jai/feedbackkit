@@ -44,6 +44,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 		{"main dispatch", "queued", "workflow_dispatch", "main", "xcode-27", ""},
 		{"main push", "queued", "push", "main", "xcode-27", ""},
 		{"Linux builder", "queued", "workflow_dispatch", "ci/other", "ubuntu-latest", ""},
+		{"live labels override a Linux estimate", "in_progress", "workflow_dispatch", "ci/labels", "ubuntu-latest", "run 42"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake("main")
@@ -67,7 +68,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 			}
 			f.runs["repos/o/r/contents/.github/workflows/other.yml?ref="+other] = f.commits[other].files[".github/workflows/other.yml"]
 			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"in_progress","labels":["ubuntu-latest"]},{"status":"queued","labels":["xcode-27"]}]}`
-			if tc.ref == "rc-before-build" || tc.ref == "ci/linux" || tc.ref == "ci/prerequisite" {
+			if tc.ref == "rc-before-build" || tc.ref == "ci/linux" || tc.ref == "ci/prerequisite" || tc.name == "Linux builder" {
 				f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"in_progress","labels":["ubuntu-latest"]}]}`
 			}
 			f.postResp = func(string, []byte) ([]byte, error) {
@@ -234,7 +235,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				}
 				if tc.newest == "second page" && id == 3 {
 					jobs = `{"total_count":101,"jobs":[` + queuedJobs212() + `{"id":100,"status":"queued"}]}`
-					f.runs[path+"/jobs?per_page=100&page=2"] = `{"total_count":101,"jobs":[{"id":101,"status":"in_progress"}]}`
+					f.runs[path+"/jobs?per_page=100&page=2"] = `{"total_count":101,"jobs":[{"id":101,"status":"in_progress","labels":["xcode-27"]}]}`
 				}
 				if tc.newest == "empty" && id == 3 {
 					jobs = `{"total_count":0,"jobs":[]}`
