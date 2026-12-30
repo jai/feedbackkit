@@ -91,6 +91,54 @@ func TestLanesCommandFlagsLanesThatCantRunBeforeTheMerge(t *testing.T) {
 	}
 }
 
+func TestPRHub212WaitingReasons(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	head := strings.Repeat("a", 40)
+	api := &macDispatchAPI{mapAPI: mapAPI{
+		"repos/o/r": `{"default_branch":"main"}`,
+		"repos/o/r/commits/ci": head,
+		"repos/o/r/compare/"+head+"..."+head+"?per_page=1": `{"merge_base_commit":{"sha":"`+head+`"}}`,
+		"repos/o/r/git/commits/"+head: `{"tree":{"sha":"tree"}}`,
+		"repos/o/r/git/trees/tree?recursive=1": `{"tree":[
+			{"path":".github/workflows/test-ui-a.yml","type":"blob","sha":"mac"},
+			{"path":".github/workflows/test-ui-b.yml","type":"blob","sha":"mac"},
+			{"path":".github/workflows/unit.yml","type":"blob","sha":"mac"}]}`,
+		"repos/o/r/git/blobs/mac": `{"encoding":"base64","content":"`+base64.StdEncoding.EncodeToString([]byte("on: [push, workflow_dispatch]\njobs:\n  test:\n    runs-on: xcode-27"))+`"}`,
+	}}
+	for _, status := range []string{"queued", "waiting", "requested", "pending", "in_progress"} {
+		api.mapAPI["repos/o/r/actions/runs?status="+status+"&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
+	}
+	old := newLanesAPI
+	newLanesAPI = func(context.Context, string) lanes.API { return api }
+	t.Cleanup(func() { newLanesAPI = old })
+	args := []string{"--repo","o/r","--base",head,"--head",head,"--dispatch","--ref","ci","--mac-pool-repos","o/r","--mac-pool-size","2"}
+	var out, errOut bytes.Buffer
+	if code := exitLanes(context.Background(), args, &out, &errOut); code != 0 {
+		t.Fatal(errOut.String())
+	}
+	plain := out.String()
+	out.Reset()
+	if code := exitLanes(context.Background(), append(args,"--json"), &out, &errOut); code != 0 {
+		t.Fatal(errOut.String())
+	}
+	var result struct {
+		Runs []struct {
+			File, Reason string
+			Waiting bool `json:"waiting_for_mac"`
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || len(result.Runs) != 3 {
+		t.Fatalf("dispatch JSON: %s (%v)", out.String(), err)
+	}
+	for i, want := range []string{"one builder UI", "slots available"} {
+		run := result.Runs[i+1]
+		if !run.Waiting || !strings.Contains(run.Reason, want) || !strings.Contains(plain, run.File+": "+run.Reason) {
+			t.Errorf("want %q for %s in JSON and text, got %+v, %s", want, run.File, run, plain)
+		}
+	}
+}
+
 func TestLanesCommandUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{},
