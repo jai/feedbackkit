@@ -137,9 +137,9 @@ func planMacDispatch(api API, repo, ref string, found []Lane, pool MacPool) (map
 	budget, err := readMacBudget(api, repo, pool, false)
 	if err != nil {
 		for _, lane := range mac {
-			waiting[lane.File] = Run{File:lane.File, Error:fmt.Sprintf("cannot verify Mac budget in %s: %v", repo,err)}
+			waiting[lane.File] = Run{File: lane.File, Error: fmt.Sprintf("cannot verify Mac budget in %s: %v", repo, err)}
 		}
-		return waiting,nil
+		return waiting, nil
 	}
 	if ref == budget.defaultBranch {
 		return protected(), nil
@@ -174,7 +174,9 @@ func planMacDispatch(api API, repo, ref string, found []Lane, pool MacPool) (map
 
 func readMacBudget(api API, repo string, pool MacPool, guard bool) (macBudget, error) {
 	var budget macBudget
-	budget.loadPool(api, repo, pool.Fallback, guard)
+	if !guard {
+		budget.loadPool(api, repo, pool.Fallback, false)
+	}
 	seen := map[string]bool{}
 	for _, member := range append([]string{repo}, pool.Repos...) {
 		key := strings.ToLower(member)
@@ -182,14 +184,56 @@ func readMacBudget(api API, repo string, pool MacPool, guard bool) (macBudget, e
 			continue
 		}
 		seen[key] = true
-		if err := budget.readRepo(api, member); err != nil {
+		runs, err := listMacCandidates(api, member)
+		if err != nil {
+			return macBudget{}, fmt.Errorf("pool member %s: %w", member, err)
+		}
+		// Dispatch always needs the default branch. An idle guard only
+		// needs the complete status lists, including older reruns.
+		if guard && len(runs) == 0 {
+			continue
+		}
+		if guard && budget.defaultBranch == "" {
+			budget.loadPool(api, repo, pool.Fallback, true)
+		}
+		if err := budget.readRepo(api, member, runs); err != nil {
 			return macBudget{}, fmt.Errorf("pool member %s: %w", member, err)
 		}
 	}
 	return budget, nil
 }
 
-func (budget *macBudget) readRepo(api API, repo string) error {
+func listMacCandidates(api API, repo string) ([]activeRun, error) {
+	var candidates []activeRun
+	// Read queued first. A run that moves to in_progress between pages still
+	// consumes one slot, and the guard checks its current state again.
+	for _, status := range []runStatus{queued, waiting, requested, pending, inProgress} {
+		for page := 1; ; page++ {
+			var list struct {
+				Total int         `json:"total_count"`
+				Runs  []activeRun `json:"workflow_runs"`
+			}
+			path := fmt.Sprintf("repos/%s/actions/runs?status=%s&per_page=100&page=%d", repo, status, page)
+			if err := getJSON(api, path, &list); err != nil {
+				return nil, err
+			}
+			for _, r := range list.Runs {
+				if r.builder("") || r.release() {
+					candidates = append(candidates, r)
+				}
+			}
+			if (page-1)*100+len(list.Runs) == list.Total && list.Total < 1000 {
+				break
+			}
+			if page >= 10 || len(list.Runs) != 100 {
+				return nil, fmt.Errorf("incomplete %s run listing for %s", status, repo)
+			}
+		}
+	}
+	return candidates, nil
+}
+
+func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error {
 	var info struct {
 		Default string `json:"default_branch"`
 	}
@@ -204,89 +248,69 @@ func (budget *macBudget) readRepo(api API, repo string) error {
 	}
 	seen := make(map[int64]bool)
 	files := make(map[string]map[string]string)
-	// Read queued first. A run that moves to in_progress between pages still
-	// consumes one slot, and the guard checks its current state again.
-	for _, status := range []runStatus{queued, waiting, requested, pending, inProgress} {
-		for page := 1; ; page++ {
-			var list struct {
-				Total int         `json:"total_count"`
-				Runs  []activeRun `json:"workflow_runs"`
-			}
-			path := fmt.Sprintf("repos/%s/actions/runs?status=%s&per_page=100&page=%d", repo, status, page)
-			if err := getJSON(api, path, &list); err != nil {
+	for _, r := range runs {
+		if seen[r.ID] || (!r.builder(info.Default) && !r.release()) {
+			continue
+		}
+		seen[r.ID] = true
+		r.repo = repo
+		if r.ID <= 0 || !fullSHA.MatchString(r.SHA) || !workflow.MatchString(r.Path) || r.Created.IsZero() {
+			return fmt.Errorf("incomplete workflow run %d", r.ID)
+		}
+		if files[r.SHA] == nil {
+			files[r.SHA] = make(map[string]string)
+		}
+		mac, err := needsMac(files[r.SHA], strings.TrimPrefix(r.Path, ".github/workflows/"), func(name string) (string, error) {
+			raw, err := api.Get("repos/"+repo+"/contents/.github/workflows/"+name+"?ref="+r.SHA, "application/vnd.github.raw+json")
+			return string(raw), err
+		})
+		if err != nil {
+			return fmt.Errorf("run %d: %w", r.ID, err)
+		}
+		if mac.kind == noMac {
+			continue
+		}
+		if r.builder(info.Default) {
+			jobs, err := runJobs(api, repo, r.ID)
+			if err != nil {
 				return err
 			}
-			for _, r := range list.Runs {
-				if seen[r.ID] || (!r.builder(info.Default) && !r.release()) {
-					continue
-				}
-				seen[r.ID] = true
-				r.repo = repo
-				if r.ID <= 0 || !fullSHA.MatchString(r.SHA) || !workflow.MatchString(r.Path) || r.Created.IsZero() {
-					return fmt.Errorf("incomplete workflow run %d", r.ID)
-				}
-				if files[r.SHA] == nil {
-					files[r.SHA] = make(map[string]string)
-				}
-				mac, err := needsMac(files[r.SHA], strings.TrimPrefix(r.Path, ".github/workflows/"), func(name string) (string, error) {
-					raw, err := api.Get("repos/"+repo+"/contents/.github/workflows/"+name+"?ref="+r.SHA, "application/vnd.github.raw+json")
-					return string(raw), err
-				})
-				if err != nil {
-					return fmt.Errorf("run %d: %w", r.ID, err)
-				}
-				if mac.kind == noMac {
-					continue
-				}
-				if r.builder(info.Default) {
-					jobs, err := runJobs(api, repo, r.ID)
-					if err != nil {
-						return err
-					}
-					if mac.kind == unknownMac && r.Status == inProgress {
-						mac.kind = jobMacRequirement(jobs)
-					}
-					if mac.kind == noMac {
-						continue
-					}
-					mac.jobs = activeMacJobs(jobs, mac.jobs)
-					r.mac = mac.kind
-					r.ui = mac.ui
-					r.unresolved = mac.unresolved
-					r.jobs = mac.reservation(budget.capacity)
-					budget.builders = append(budget.builders, r)
-					continue
-				}
-				if r.Event == releaseEvent {
-					budget.release = &r
-					continue
-				}
-				tag, err := hasRef(api, repo, "tags", strings.TrimPrefix(r.Branch, "refs/tags/"))
-				if err != nil {
-					return err
-				}
-				if !tag {
-					// A release tag can be removed while its run is queued.
-					// Only an existing branch proves this was a branch push.
-					branch, err := hasRef(api, repo, "heads", r.Branch)
-					if err != nil {
-						return err
-					}
-					if branch {
-						continue
-					}
-				}
-				// A release can start its Mac jobs after a Linux prerequisite.
-				// Keep the reservation for the entire active run.
-				budget.release = &r
+			if mac.kind == unknownMac && r.Status == inProgress {
+				mac.kind = jobMacRequirement(jobs)
 			}
-			if (page-1)*100+len(list.Runs) == list.Total && list.Total < 1000 {
-				break
+			if mac.kind == noMac {
+				continue
 			}
-			if page >= 10 || len(list.Runs) != 100 {
-				return fmt.Errorf("incomplete %s run listing for %s", status, repo)
+			mac.jobs = activeMacJobs(jobs, mac.jobs)
+			r.mac = mac.kind
+			r.ui = mac.ui
+			r.unresolved = mac.unresolved
+			r.jobs = mac.reservation(budget.capacity)
+			budget.builders = append(budget.builders, r)
+			continue
+		}
+		if r.Event == releaseEvent {
+			budget.release = &r
+			continue
+		}
+		tag, err := hasRef(api, repo, "tags", strings.TrimPrefix(r.Branch, "refs/tags/"))
+		if err != nil {
+			return err
+		}
+		if !tag {
+			// A release tag can be removed while its run is queued.
+			// Only an existing branch proves this was a branch push.
+			branch, err := hasRef(api, repo, "heads", r.Branch)
+			if err != nil {
+				return err
+			}
+			if branch {
+				continue
 			}
 		}
+		// A release can start its Mac jobs after a Linux prerequisite.
+		// Keep the reservation for the entire active run.
+		budget.release = &r
 	}
 	return nil
 }
@@ -391,8 +415,15 @@ type Cancellation struct {
 // GuardMac removes the newest excess dispatches. A run already doing work
 // consumes the slot regardless of age, even when GitHub calls it queued.
 func GuardMac(api API, repos []string, pool MacPool, notify func(Cancellation)) error {
+	_, err := PollMac(api, repos, pool, notify)
+	return err
+}
+
+// PollMac reports whether there is Mac work in the pool, including releases
+// and builders in repositories where cancellation is disabled.
+func PollMac(api API, repos []string, pool MacPool, notify func(Cancellation)) (bool, error) {
 	if len(repos) == 0 {
-		return nil
+		return false, nil
 	}
 	enabled := make(map[string]bool, len(repos))
 	for _, repo := range repos {
@@ -401,8 +432,15 @@ func GuardMac(api API, repos []string, pool MacPool, notify func(Cancellation)) 
 	pool.Repos = append(append([]string(nil), pool.Repos...), repos...)
 	budget, err := readMacBudget(api, repos[0], pool, true)
 	if err != nil {
-		return err
+		return false, err
 	}
+	if len(budget.builders) == 0 && budget.release == nil {
+		return false, nil
+	}
+	return true, budget.cancelExcess(api, enabled, notify)
+}
+
+func (budget macBudget) cancelExcess(api API, enabled map[string]bool, notify func(Cancellation)) error {
 	sort.Slice(budget.builders, func(i, j int) bool {
 		a, b := budget.builders[i], budget.builders[j]
 		if a.Created.Equal(b.Created) {

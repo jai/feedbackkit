@@ -2329,6 +2329,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 		guardTick = ticker.C
 	}
 	var guardBusy sync.Mutex
+	var guard guardSchedule
 	var issueBusy sync.Mutex
 	var syncReleasesBusy sync.Mutex
 	var reapBusy, filingBusy sync.Mutex
@@ -2398,7 +2399,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			if guardBusy.TryLock() {
 				go func(c config.Config) {
 					defer guardBusy.Unlock()
-					runMacGuard(ctx, c, rc, guardRepos, budget)
+					guard.run(ctx, c, rc, guardRepos, budget)
 				}(getCfg())
 			}
 		case <-syncReleasesTicker.C:

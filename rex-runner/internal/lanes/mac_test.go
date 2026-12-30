@@ -713,7 +713,7 @@ func TestPRHub212MissingMember(t *testing.T) {
 }
 
 func TestPRHub212OnePoolScanPerTick(t *testing.T) {
-	f, _ := macQueue212(t, "")
+	f, result := macQueue212(t, pool212)
 	members := []string{"o/r", "o/a", "o/b", "o/c"}
 	for _, repo := range members[1:] {
 		f.runs["repos/"+repo] = `{"default_branch":"main"}`
@@ -723,10 +723,19 @@ func TestPRHub212OnePoolScanPerTick(t *testing.T) {
 	}
 	for _, guarded := range [][]string{members[:1], members} {
 		f.gets = nil
-		err := GuardMac(f, guarded, MacPool{Fallback: 3, Repos: members}, func(Cancellation) {})
-		if err != nil || len(f.gets) != 25 || len(f.posts) != 0 {
-			t.Fatalf("%d guarded repos: want 25 GitHub GETs and no POSTs, got %d %v %v", len(guarded), len(f.gets), f.posts, err)
+		active, err := PollMac(f, guarded, MacPool{Fallback: 3, Repos: members}, func(Cancellation) {})
+		if err != nil || active || len(f.gets) != 20 || len(f.posts) != 0 {
+			t.Fatalf("%d guarded repos: want 20 GitHub GETs and no POSTs, got %d %v %v", len(guarded), len(f.gets), f.posts, err)
 		}
 		t.Logf("%d guarded repos: %d GETs per tick", len(guarded), len(f.gets))
+	}
+
+	f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":"workflow_dispatch","head_branch":"ci/other","head_sha":%q,"path":".github/workflows/test-unit-ios.yml","status":"in_progress","created_at":"2026-01-01T00:00:00Z"}]}`, result.Head)
+	f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"in_progress","labels":["xcode-27"]}]}`
+	f.gets = nil
+	active, err := PollMac(f, members[:1], MacPool{Fallback: 3, Repos: members}, func(Cancellation) {})
+	t.Logf("one active builder: %d GETs per tick", len(f.gets))
+	if err != nil || !active || len(f.gets) != 24 || len(f.posts) != 0 {
+		t.Fatalf("want 24 GETs and no POSTs, got %d %v %v", len(f.gets), f.posts, err)
 	}
 }

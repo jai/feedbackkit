@@ -27,6 +27,8 @@ type ghLanesAPI struct {
 	tok  string
 }
 
+func (a *ghLanesAPI) appToken() string { return a.tok }
+
 type cachedLanesToken struct {
 	value string
 	until time.Time
@@ -212,6 +214,15 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 
 // A local lock keeps two lanes commands from both observing an empty queue
 // before either has posted. Direct gh dispatches are handled by serve.
+func macDispatchLock() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	key := sha256.Sum256([]byte("xcode-27"))
+	return filepath.Join(cache, "feedbackkit-runner", "mac-dispatch", fmt.Sprintf("%x.lock", key)), nil
+}
+
 func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, pool lanes.MacPool) ([]lanes.Run, error) {
 	if macLane != "" {
 		var selected []lanes.Lane
@@ -229,16 +240,14 @@ func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, pool
 		if !lane.Mac {
 			continue
 		}
-		cache, err := os.UserCacheDir()
+		path, err := macDispatchLock()
 		if err != nil {
 			return nil, err
 		}
-		dir := filepath.Join(cache, "feedbackkit-runner", "mac-dispatch")
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return nil, err
 		}
-		key := sha256.Sum256([]byte("xcode-27"))
-		lock, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%x.lock", key)), os.O_CREATE|os.O_RDWR, 0600)
+		lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return nil, err
 		}
@@ -246,6 +255,12 @@ func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, pool
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			return nil, fmt.Errorf("nothing was started: Mac dispatch lock for %s: %w", result.Repo, err)
 		}
+		// Wake the local guard on its next minute tick, including after
+		// a partial dispatch or a lost response to the POST.
+		defer func() {
+			now := time.Now()
+			_ = os.Chtimes(path, now, now)
+		}()
 		break
 	}
 	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, pool, time.Now, func() { time.Sleep(3 * time.Second) })

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/lanes"
 )
@@ -136,8 +137,15 @@ func TestFeedbackKit106SelectDeferredMacLane(t *testing.T) {
 			t.Fatalf("invalid selection %s: %v, %v", name, err, api.posts)
 		}
 	}
+	schedule := guardSchedule{idleDelay: 5 * time.Minute, skip: 4}
+	if schedule.due() {
+		t.Fatal("idle guard should wait")
+	}
 	runs, err := dispatchLanes(api, result, "ci/x", "b.yml", lanes.MacPool{Fallback: 3})
 	if err != nil || len(runs) != 1 || runs[0].ID != 44 || len(api.posts) != 1 || api.posts[0] != "repos/o/r/actions/workflows/b.yml/dispatches" {
 		t.Fatalf("selected b.yml: %v, %v, %v", runs, api.posts, err)
+	}
+	if !schedule.due() || schedule.next(false) != time.Minute {
+		t.Fatal("local Mac dispatch should wake the guard and reset idle backoff")
 	}
 }

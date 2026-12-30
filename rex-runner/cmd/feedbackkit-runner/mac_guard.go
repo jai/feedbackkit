@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,8 +36,10 @@ func parseMacPool(size int, members string) (lanes.MacPool, error) {
 // Each repository gets its own installation credentials. Reuse its client
 // within a single check, even when several runs share the same workflow.
 type poolAPI struct {
-	ctx     context.Context
-	clients map[string]lanes.API
+	ctx                    context.Context
+	clients                map[string]lanes.API
+	lists                  *guardLists
+	gets, unchanged, posts int
 }
 
 func (p *poolAPI) client(path string) lanes.API {
@@ -48,10 +52,24 @@ func (p *poolAPI) client(path string) lanes.API {
 }
 
 func (p *poolAPI) Get(path, accept string) ([]byte, error) {
-	return p.client(path).Get(path, accept)
+	p.gets++
+	client := p.client(path)
+	// Only the polling lists may be revalidated. Run details, jobs,
+	// refs, capacity and all dispatch reads always use the fresh API.
+	if p.lists != nil && strings.Contains(path, "/actions/runs?status=") {
+		if app, ok := client.(interface{ appToken() string }); ok && app.appToken() != "" {
+			body, unchanged, err := p.lists.get(p.ctx, path, app.appToken())
+			if unchanged {
+				p.unchanged++
+			}
+			return body, err
+		}
+	}
+	return client.Get(path, accept)
 }
 
 func (p *poolAPI) Post(path string, body []byte) ([]byte, error) {
+	p.posts++
 	return p.client(path).Post(path, body)
 }
 
@@ -76,29 +94,130 @@ func macGuardRepos(flag string) ([]string, error) {
 	return repos, nil
 }
 
-func runMacGuard(ctx context.Context, cfg config.Config, rc *rex.Client, repos []string, pool lanes.MacPool) {
+type guardList struct {
+	etag string
+	body []byte
+}
+
+type guardLists struct {
+	base    string
+	entries map[string]guardList
+}
+
+func newGuardLists(base string) *guardLists {
+	return &guardLists{base: base, entries: make(map[string]guardList)}
+}
+
+func (lists *guardLists) get(ctx context.Context, path, token string) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, lists.base+path, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	cached := lists.entries[path]
+	if cached.etag != "" {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && cached.etag != "" {
+		return cached.body, true, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, false, err
+	}
+	if etag := resp.Header.Get("ETag"); etag != "" {
+		lists.entries[path] = guardList{etag: etag, body: body}
+	} else {
+		delete(lists.entries, path)
+	}
+	return body, false, nil
+}
+
+type guardSchedule struct {
+	idleDelay time.Duration
+	skip      int
+	dispatch  time.Time
+	lists     *guardLists
+}
+
+func (s *guardSchedule) next(active bool) time.Duration {
+	if active {
+		s.idleDelay = 0
+		return time.Minute
+	}
+	switch s.idleDelay {
+	case 0:
+		s.idleDelay = time.Minute
+	case time.Minute:
+		s.idleDelay = 2 * time.Minute
+	default:
+		s.idleDelay = 5 * time.Minute
+	}
+	return s.idleDelay
+}
+
+func (s *guardSchedule) due() bool {
+	if path, err := macDispatchLock(); err == nil {
+		if info, err := os.Stat(path); err == nil && info.ModTime().After(s.dispatch) {
+			s.dispatch = info.ModTime()
+			s.skip = 0
+			s.idleDelay = 0
+		}
+	}
+	if s.skip > 0 {
+		s.skip--
+		return false
+	}
+	return true
+}
+
+func (s *guardSchedule) run(ctx context.Context, cfg config.Config, rc *rex.Client, repos []string, pool lanes.MacPool) {
 	runs, err := state.ListAll(cfg.RunsDir)
 	if err != nil {
+		s.skip = 0
+		s.idleDelay = 0
 		log.Printf("Mac guard: read builders: %v", err)
 		return
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
-	api := &poolAPI{ctx: checkCtx, clients: make(map[string]lanes.API)}
-	err = lanes.GuardMac(api, repos, pool, func(c lanes.Cancellation) {
-		log.Printf("Mac guard: %s requested cancellation of run %d on %q: %s", c.Repo, c.ID, c.Branch, c.Reason)
-		if err := queueMacNotice(cfg, runs, c.Repo, c); err != nil {
-			log.Printf("Mac guard: notice for %s run %d: %v", c.Repo, c.ID, err)
-		}
-	})
-	cancel()
-	if err != nil {
-		log.Printf("Mac guard: %v", err)
+	if s.due() {
+		s.poll(ctx, cfg, runs, repos, pool)
 	}
 	for _, m := range runs {
 		if err := drainMacNotices(ctx, cfg, rc, m); err != nil {
 			log.Printf("Mac guard: builder %s: %v", m.ChatID, err)
 		}
 	}
+}
+
+func (s *guardSchedule) poll(ctx context.Context, cfg config.Config, runs []state.RunManifest, repos []string, pool lanes.MacPool) {
+	if s.lists == nil {
+		s.lists = newGuardLists("https://api.github.com/")
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	defer cancel()
+	api := &poolAPI{ctx: checkCtx, clients: make(map[string]lanes.API), lists: s.lists}
+	active, err := lanes.PollMac(api, repos, pool, func(c lanes.Cancellation) {
+		log.Printf("Mac guard: %s requested cancellation of run %d on %q: %s", c.Repo, c.ID, c.Branch, c.Reason)
+		if err := queueMacNotice(cfg, runs, c.Repo, c); err != nil {
+			log.Printf("Mac guard: notice for %s run %d: %v", c.Repo, c.ID, err)
+		}
+	})
+	if err != nil {
+		log.Printf("Mac guard: %v", err)
+	}
+	delay := s.next(active || err != nil)
+	s.skip = int(delay/time.Minute) - 1
+	log.Printf("Mac guard: active=%t error=%t GETs=%d unchanged=%d POSTs=%d next=%s", active, err != nil, api.gets, api.unchanged, api.posts, delay)
 }
 
 func macNoticeQueue(m state.RunManifest) *inbox.Queue {
