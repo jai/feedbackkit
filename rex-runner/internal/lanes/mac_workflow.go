@@ -56,11 +56,14 @@ func needsMac(files map[string]string, file string, load func(string) (string, e
 			}
 			if uses := job["uses"]; uses != nil {
 				path := strings.TrimPrefix(aliasTarget(uses).Value, "./")
-				if workflow.MatchString(path) {
-					mac, err := visit(strings.TrimPrefix(path, ".github/workflows/"))
-					if mac || err != nil {
-						return mac, err
-					}
+				if !strings.HasPrefix(aliasTarget(uses).Value, "./") || !workflow.MatchString(path) {
+					// A remote callee can choose a Mac without exposing its
+					// runner in this repository's workflow.
+					return true, nil
+				}
+				mac, err := visit(strings.TrimPrefix(path, ".github/workflows/"))
+				if mac || err != nil {
+					return mac, err
 				}
 			}
 		}
@@ -85,30 +88,43 @@ func macLabels(node, strategy *yaml.Node) bool {
 		if macRunner.MatchString(node.Value) {
 			return true
 		}
-		if strategy == nil {
+		if !strings.Contains(node.Value, "${{") {
 			return false
+		}
+		// Only a simple matrix key with a known set of values is
+		// resolvable. Inputs, variables and expressions reserve a slot.
+		if strategy == nil {
+			return true
 		}
 		expr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(node.Value, "${{"), "}}"))
 		key, ok := strings.CutPrefix(expr, "matrix.")
-		if !ok {
-			return false
+		if !ok || strings.Contains(key, ".") {
+			return true
 		}
 		fields, _ := mapping(strategy, "strategy")
 		if fields["matrix"] == nil {
-			return false
+			return true
 		}
 		matrix, _ := mapping(fields["matrix"], "matrix")
-		if value := matrix[key]; value != nil && macLabels(value, nil) {
-			return true
+		resolved := false
+		if value := matrix[key]; value != nil {
+			if macLabels(value, nil) {
+				return true
+			}
+			resolved = true
 		}
 		if include := matrix["include"]; include != nil {
 			for _, entry := range aliasTarget(include).Content {
 				row, _ := mapping(entry, "matrix.include")
-				if value := row[key]; value != nil && macLabels(value, nil) {
-					return true
+				if value := row[key]; value != nil {
+					if macLabels(value, nil) {
+						return true
+					}
+					resolved = true
 				}
 			}
 		}
+		return !resolved
 	}
 	return false
 }

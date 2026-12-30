@@ -268,12 +268,13 @@ func Read(api API, repo, base, head string) (Result, error) {
 		MergeBase: cmp.MergeBase.SHA, Files: len(files), Lanes: found}, nil
 }
 
-// Run is one dispatched workflow run.
+// Run records a dispatch or a Mac lane deferred until the slot is free.
 type Run struct {
-	File  string `json:"file"`
-	ID    int64  `json:"run_id"`
-	URL   string `json:"url,omitempty"`
-	Error string `json:"error,omitempty"`
+	File    string `json:"file"`
+	ID      int64  `json:"run_id"`
+	Waiting bool   `json:"waiting_for_mac,omitempty"`
+	URL     string `json:"url,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // Workflow files whose names say they have side effects are never dispatched from here, even when a push to the default
@@ -302,7 +303,7 @@ func Refused(found []Lane) []string {
 	return out
 }
 
-// Dispatch starts every lane on ref, which must point at head, with workflow_dispatch, or none when any is refused or
+// Dispatch starts all non-Mac lanes and the first Mac lane on ref, or none when any is refused or
 // ref has moved, and returns each run's id. A lane that fails to start doesn't stop the others; the error names it.
 // poll waits between run lookups when GitHub doesn't return the run id with the dispatch.
 func Dispatch(api API, repo, ref, head string, found []Lane, now func() time.Time, poll func()) ([]Run, error) {
@@ -321,7 +322,15 @@ func Dispatch(api API, repo, ref, head string, found []Lane, now func() time.Tim
 	}
 	var runs []Run
 	var failed []string
+	macAttempted := false
 	for _, l := range found {
+		if l.Mac && macAttempted {
+			runs = append(runs, Run{File: l.File, Waiting: true})
+			continue
+		}
+		if l.Mac {
+			macAttempted = true
+		}
 		run, err := dispatchOne(api, repo, ref, head, l.File, now(), poll)
 		if err != nil {
 			run = Run{File: l.File, ID: run.ID, URL: run.URL, Error: err.Error()}

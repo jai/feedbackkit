@@ -28,6 +28,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 		{"pending builder", "pending", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"requested release", "requested", "push", "rc-ios-v1", "macos-latest", "run 42"},
 		{"queued builder", "queued", "workflow_dispatch", "ci/other", "xcode-27", "run 42"},
+		{"resolved Mac builder", "in_progress", "workflow_dispatch", "ci/mac", "${{ inputs.runner }}", "run 42"},
 		{"resolved Linux builder", "in_progress", "workflow_dispatch", "ci/linux", "${{ inputs.runner }}", ""},
 		{"running builder", "in_progress", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"waiting release", "waiting", "push", "rc-ios-v1", "macos-15", "run 42"},
@@ -126,7 +127,7 @@ func TestFeedbackKit106DispatchOneMacLaneAndListTheRest(t *testing.T) {
 	emptyQueue106(f)
 	f.postResp = func(string, []byte) ([]byte, error) { return []byte(`{"workflow_run_id":99}`), nil }
 	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func() {})
-	if err != nil || len(f.posts) != 2 || len(runs) != 3 || runs[1].File != "b.yml" || runs[1].ID != 0 || runs[1].Error != "" {
+	if err != nil || len(f.posts) != 2 || len(runs) != 3 || runs[1].File != "b.yml" || runs[1].ID != 0 || !runs[1].Waiting || runs[1].Error != "" {
 		t.Fatalf("want a.yml and linux.yml dispatched, b.yml waiting, got %+v, %v, %v", runs, err, f.posts)
 	}
 	if !strings.Contains(f.posts[0], "/a.yml/") || !strings.Contains(f.posts[1], "/linux.yml/") {
@@ -146,10 +147,11 @@ func TestFeedbackKit106Guard(t *testing.T) {
 		{"queued run with running matrix job", false, "running job", []int64{2, 1}},
 		{"job starts after listing", false, "started", []int64{2, 1}},
 		{"release with running matrix job", true, "running job", []int64{2, 1}},
-		{"deleted branch", false, "deleted", []int64{2, 1}},
-		{"same-named tag", false, "tag", []int64{2, 1}},
+		{"deleted branch", false, "deleted", []int64{2}},
+		{"same-named tag", false, "tag", []int64{2}},
 		{"completed matrix job", false, "completed job", []int64{2, 1}},
 		{"in progress builder", false, "in_progress", []int64{2, 1}},
+		{"started on second job page", false, "second page", []int64{2, 1}},
 		{"pending builder", false, "pending", []int64{2}},
 		{"waiting builder", false, "waiting", []int64{2}},
 		{"zero jobs", false, "empty", []int64{2}},
@@ -197,6 +199,10 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				}
 				if tc.newest == "running job" && id == 3 {
 					jobs = `{"total_count":2,"jobs":[{"status":"queued"},{"status":"in_progress"}]}`
+				}
+				if tc.newest == "second page" && id == 3 {
+					jobs = `{"total_count":101,"jobs":[` + strings.Repeat(`{"status":"queued"},`, 99) + `{"status":"queued"}]}`
+					f.runs[path+"/jobs?per_page=100&page=2"] = `{"total_count":101,"jobs":[{"status":"in_progress"}]}`
 				}
 				if tc.newest == "empty" && id == 3 {
 					jobs = `{"total_count":0,"jobs":[]}`
@@ -286,6 +292,7 @@ func TestFeedbackKit106DispatchQueuePagesAndErrors(t *testing.T) {
 		{"exact page", `{"total_count":100,"workflow_runs":[` + full + `]}`, "", false},
 		{"second page", `{"total_count":101,"workflow_runs":[` + full + `]}`, `{"total_count":101,"workflow_runs":[{"event":"push","head_branch":"main"}]}`, false},
 		{"short list", `{"total_count":2,"workflow_runs":[]}`, "", true},
+		{"truncated listing", `{"total_count":1000,"workflow_runs":[` + full + `]}`, "", true},
 		{"missing page", `{"total_count":101,"workflow_runs":[` + full + `]}`, "", true},
 		{"API failure", "", "", true},
 		{"invalid response", "{", "", true},

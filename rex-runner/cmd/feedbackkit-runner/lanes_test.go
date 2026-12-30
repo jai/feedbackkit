@@ -95,11 +95,49 @@ func TestLanesCommandUsage(t *testing.T) {
 		{"--repo", "or", "--base", "a", "--head", "b"},
 		{"--repo", "o/r", "--base", "a", "--head", "b", "--dispatch"},
 		{"--repo", "o/r", "--base", "a", "--head", "b", "--ref", "x"},
+		{"--repo", "o/r", "--base", "a", "--head", "b", "--mac-lane", "check.yml"},
 		{"--repo", "o/r", "--base", "a", "--head", "b", "extra"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := exitLanes(context.Background(), args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "usage:") {
 			t.Errorf("%v: exit %d %q", args, code, errOut.String())
 		}
+	}
+}
+
+type macDispatchAPI struct {
+	mapAPI
+	posts []string
+}
+
+func (api *macDispatchAPI) Post(path string, body []byte) ([]byte, error) {
+	api.posts = append(api.posts, path)
+	return []byte(`{"workflow_run_id":44}`), nil
+}
+
+func TestFeedbackKit106SelectDeferredMacLane(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	head := strings.Repeat("a", 40)
+	api := &macDispatchAPI{mapAPI: mapAPI{
+		"repos/o/r":                `{"default_branch":"main"}`,
+		"repos/o/r/commits/ci%2Fx": head,
+	}}
+	for _, status := range []string{"queued", "waiting", "requested", "pending", "in_progress"} {
+		api.mapAPI["repos/o/r/actions/runs?status="+status+"&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
+	}
+	result := lanes.Result{Repo: "o/r", Head: head, Lanes: []lanes.Lane{
+		{File: "a.yml", Mac: true, Dispatch: true},
+		{File: "b.yml", Mac: true, Dispatch: true},
+		{File: "linux.yml", Dispatch: true},
+	}}
+	for _, name := range []string{"other.yml", "linux.yml"} {
+		if _, err := dispatchLanes(api, result, "ci/x", name); err == nil || len(api.posts) != 0 {
+			t.Fatalf("invalid selection %s: %v, %v", name, err, api.posts)
+		}
+	}
+	runs, err := dispatchLanes(api, result, "ci/x", "b.yml")
+	if err != nil || len(runs) != 1 || runs[0].ID != 44 || len(api.posts) != 1 || api.posts[0] != "repos/o/r/actions/workflows/b.yml/dispatches" {
+		t.Fatalf("selected b.yml: %v, %v, %v", runs, api.posts, err)
 	}
 }

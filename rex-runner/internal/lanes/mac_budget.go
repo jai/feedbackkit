@@ -2,6 +2,7 @@ package lanes
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"sort"
@@ -18,10 +19,6 @@ const (
 	pending    runStatus = "pending"
 	inProgress runStatus = "in_progress"
 )
-
-func (s runStatus) awaitingRunner() bool {
-	return s == queued || s == waiting || s == requested || s == pending
-}
 
 type runEvent string
 
@@ -56,8 +53,9 @@ func (r activeRun) description() string {
 }
 
 type macBudget struct {
-	builders []activeRun
-	release  *activeRun
+	defaultBranch string
+	builders      []activeRun
+	release       *activeRun
 }
 
 func (b macBudget) refusal() string {
@@ -71,21 +69,22 @@ func (b macBudget) refusal() string {
 }
 
 func checkMacDispatch(api API, repo, ref string, found []Lane) error {
-	var names []string
+	hasMac := false
 	for _, lane := range found {
 		if lane.Mac {
-			names = append(names, lane.File)
+			hasMac = true
+			break
 		}
 	}
-	if len(names) == 0 || ref == "main" {
+	if !hasMac || ref == "main" {
 		return nil
-	}
-	if len(names) > 1 {
-		return fmt.Errorf("nothing was started: one builder Mac run allowed in %s, requested %s", repo, strings.Join(names, ", "))
 	}
 	budget, err := readMacBudget(api, repo)
 	if err != nil {
 		return fmt.Errorf("nothing was started: cannot verify Mac budget in %s: %w", repo, err)
+	}
+	if ref == budget.defaultBranch {
+		return nil
 	}
 	if reason := budget.refusal(); reason != "" {
 		return fmt.Errorf("nothing was started: Mac budget in %s: %s", repo, reason)
@@ -103,7 +102,7 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 	if info.Default == "" {
 		return macBudget{}, fmt.Errorf("%s has no default branch", repo)
 	}
-	var budget macBudget
+	budget := macBudget{defaultBranch: info.Default}
 	seen := make(map[int64]bool)
 	files := make(map[string]map[string]string)
 	// Read queued first. A run that moves to in_progress between pages still
@@ -136,6 +135,13 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 				if err != nil {
 					return macBudget{}, fmt.Errorf("run %d: %w", r.ID, err)
 				}
+				if r.builder(info.Default) && r.Status == inProgress {
+					jobs, err := runJobs(api, repo, r.ID)
+					if err != nil {
+						return macBudget{}, err
+					}
+					mac = runningBuilderNeedsMac(jobs, mac)
+				}
 				if !mac {
 					continue
 				}
@@ -148,22 +154,19 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 					return macBudget{}, err
 				}
 				if !tag {
-					continue
-				}
-				if r.Status.awaitingRunner() {
-					budget.release = &r
-				} else if r.Status == inProgress {
-					jobs, err := runJobs(api, repo, r.ID)
+					// A release tag can be removed while its run is queued.
+					// Only an existing branch proves this was a branch push.
+					branch, err := hasRef(api, repo, "heads", r.Branch)
 					if err != nil {
 						return macBudget{}, err
 					}
-					for _, job := range jobs {
-						if job.waitingForMac() {
-							budget.release = &r
-							break
-						}
+					if branch {
+						continue
 					}
 				}
+				// A release can start its Mac jobs after a Linux prerequisite.
+				// Keep the reservation for the entire active run.
+				budget.release = &r
 			}
 			if (page-1)*100+len(list.Runs) == list.Total && list.Total < 1000 {
 				break
@@ -182,13 +185,20 @@ type runJob struct {
 	Labels   []string  `json:"labels"`
 }
 
-func (j runJob) waitingForMac() bool {
-	if !j.Status.awaitingRunner() {
-		return false
+func runningBuilderNeedsMac(jobs []runJob, workflowMac bool) bool {
+	// GitHub resolves expressions for the actual jobs. Fall back to the
+	// workflow if there are no labels or a job has yet to resolve a runner.
+	if len(jobs) == 0 {
+		return workflowMac
 	}
-	for _, label := range j.Labels {
-		if macRunner.MatchString(label) {
+	for _, j := range jobs {
+		if len(j.Labels) == 0 && workflowMac {
 			return true
+		}
+		for _, label := range j.Labels {
+			if macRunner.MatchString(label) {
+				return true
+			}
 		}
 	}
 	return false
@@ -206,7 +216,7 @@ func runJobs(api API, repo string, id int64) ([]runJob, error) {
 			return nil, err
 		}
 		jobs = append(jobs, list.Jobs...)
-		if len(jobs) == list.Total && len(jobs) > 0 {
+		if len(jobs) == list.Total {
 			return jobs, nil
 		}
 		if len(list.Jobs) != 100 {
@@ -252,14 +262,22 @@ func GuardMac(api API, repo string, notify func(Cancellation)) error {
 			break
 		}
 		if r.Status != queued {
+			log.Printf("Mac guard: %s skipped run %d: %s", repo, r.ID, r.Status)
+			if r.Status != inProgress {
+				excess--
+			}
 			continue
 		}
-		cancelled, err := cancelQueued(api, repo, r)
+		outcome, err := cancelQueued(api, repo, r)
 		if err != nil {
 			return fmt.Errorf("run %d: %w", r.ID, err)
 		}
-		if cancelled {
+		// A started run occupies the slot regardless of age. A deferred
+		// run keeps its place in the queue, so don't cancel its replacement.
+		if outcome != started {
 			excess--
+		}
+		if outcome == cancelled {
 			notify(Cancellation{ID: r.ID, Branch: r.Branch, Reason: reason})
 		}
 	}
@@ -282,43 +300,64 @@ func hasRef(api API, repo, kind, name string) (bool, error) {
 	return false, nil
 }
 
-func cancelQueued(api API, repo string, r activeRun) (bool, error) {
+type cancelOutcome uint8
+
+const (
+	deferred cancelOutcome = iota
+	started
+	cancelled
+)
+
+func cancelQueued(api API, repo string, r activeRun) (cancelOutcome, error) {
+	skip := func(reason string, outcome cancelOutcome) (cancelOutcome, error) {
+		log.Printf("Mac guard: %s skipped run %d: %s", repo, r.ID, reason)
+		return outcome, nil
+	}
 	// GitHub reports the same head_branch for a branch and a tag with
 	// the same name. Skip deleted branches and ambiguous refs.
 	branch, err := hasRef(api, repo, "heads", r.Branch)
-	if err != nil || !branch {
-		return false, err
+	if err != nil {
+		return deferred, err
+	}
+	if !branch {
+		return skip("no matching branch", deferred)
 	}
 	tag, err := hasRef(api, repo, "tags", r.Branch)
-	if err != nil || tag {
-		return false, err
+	if err != nil {
+		return deferred, err
+	}
+	if tag {
+		return skip("branch shares a name with a tag", deferred)
 	}
 	path := fmt.Sprintf("repos/%s/actions/runs/%d", repo, r.ID)
 	var current activeRun
 	if err := getJSON(api, path, &current); err != nil {
-		return false, err
+		return deferred, err
 	}
 	if current.ID != r.ID || current.Event != dispatchEvent || current.Branch != r.Branch || current.SHA != r.SHA {
-		return false, fmt.Errorf("run identity changed")
+		return skip("run identity changed", deferred)
 	}
 	if current.Status == inProgress {
-		return false, nil
+		return skip("run is in progress", started)
 	}
 	if current.Status != queued {
-		return false, fmt.Errorf("run is now %s, recheck next tick", current.Status)
+		return skip("run is now "+string(current.Status), deferred)
 	}
 	// GitHub can still report queued while a matrix sibling is running.
 	// Read every job immediately before the POST. A queued job may have
 	// a started_at timestamp even before a runner has accepted it.
 	jobs, err := runJobs(api, repo, r.ID)
 	if err != nil {
-		return false, err
+		return deferred, err
+	}
+	if len(jobs) == 0 {
+		return skip("no jobs listed yet", deferred)
 	}
 	for _, job := range jobs {
 		if job.Status != queued || job.RunnerID != 0 {
-			return false, nil
+			return skip("job has started or is assigned", started)
 		}
 	}
 	_, err = api.Post(path+"/cancel", nil)
-	return err == nil, err
+	return cancelled, err
 }

@@ -90,10 +90,10 @@ func exitLanes(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	return 0
 }
 
-const lanesUsage = "usage: feedbackkit-runner lanes --repo <owner/repo> --base <sha|ref> --head <sha|ref> [--dispatch --ref <branch>] [--json]"
+const lanesUsage = "usage: feedbackkit-runner lanes --repo <owner/repo> --base <sha|ref> --head <sha|ref> [--dispatch --ref <branch> [--mac-lane <file>]] [--json]"
 
 // cmdLanes prints every workflow a merge of --head into the repo's default branch starts, read from the workflows'
-// own push filters through the GitHub API, and with --dispatch runs them all on --ref.
+// own push filters through the GitHub API, and with --dispatch starts at most one Mac lane on --ref.
 func cmdLanes(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("lanes", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -102,22 +102,24 @@ func cmdLanes(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		fmt.Fprintln(stderr, `
 Lists every workflow whose on.push filter matches the default branch and the base...head diff (a squash merge's
 files): what a merge to the default branch starts. Lanes without workflow_dispatch can't run before the merge and are
-flagged. --dispatch runs them all on --ref (a pushed branch at head) and prints the run ids, or starts none when any
-lane can't be dispatched or --ref isn't at --head.
-Mac builder lanes need an open slot in the repo and no queued release. Workflows named for side effects (release, deploy, publish, notify,
+flagged. --dispatch runs all non-Mac lanes and the first Mac lane on --ref (a pushed branch at head) and prints
+the run ids. It starts none when a selected lane can't be dispatched or --ref isn't at --head.
+Mac builder lanes need an open slot in the repo and no active Mac release. Use --mac-lane to run a single named Mac lane.
+Workflows named for side effects (release, deploy, publish, notify,
 upload, sync, cleanup) are never dispatched, unless the name starts with test- or lint- (lint-release-clock.yml runs).`)
 		fs.PrintDefaults()
 	}
 	repo := fs.String("repo", "", "owner/repo")
 	base := fs.String("base", "", "base commit, branch or tag (accepts ^ and ~N), usually the default branch")
 	head := fs.String("head", "", "head commit, branch or tag (accepts ^ and ~N)")
-	dispatch := fs.Bool("dispatch", false, "run every lane on --ref with workflow_dispatch")
+	dispatch := fs.Bool("dispatch", false, "run non-Mac lanes and one Mac lane on --ref")
+	macLane := fs.String("mac-lane", "", "dispatch just this Mac workflow file (requires --dispatch)")
 	ref := fs.String("ref", "", "branch to dispatch on (with --dispatch)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || !strings.Contains(*repo, "/") || *base == "" || *head == "" || *dispatch != (*ref != "") {
+	if fs.NArg() != 0 || !strings.Contains(*repo, "/") || *base == "" || *head == "" || *dispatch != (*ref != "") || (*macLane != "" && !*dispatch) {
 		return errors.New(lanesUsage)
 	}
 	api := newLanesAPI(ctx, *repo)
@@ -128,7 +130,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	var runs []lanes.Run
 	var dispatchErr error
 	if *dispatch {
-		runs, dispatchErr = dispatchLanes(api, result, *ref)
+		runs, dispatchErr = dispatchLanes(api, result, *ref, *macLane)
 	}
 	if *asJSON {
 		out := struct {
@@ -167,6 +169,10 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	fmt.Fprintf(stderr, "%d lane(s) a merge to %s starts: %s...%s (merge base %s), %d changed file(s)\n",
 		len(result.Lanes), result.DefaultBranch, short(result.Base), short(result.Head), short(result.MergeBase), result.Files)
 	for _, r := range runs {
+		if r.Waiting {
+			fmt.Fprintf(stdout, "waiting for Mac slot: %s (rerun with --mac-lane %s when free)\n", r.File, r.File)
+			continue
+		}
 		if r.Error != "" {
 			fmt.Fprintf(stdout, "FAILED %s on %s: %s\n", r.File, *ref, r.Error)
 			continue
@@ -178,7 +184,19 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 
 // A local lock keeps two lanes commands from both observing an empty queue
 // before either has posted. Direct gh dispatches are handled by serve.
-func dispatchLanes(api lanes.API, result lanes.Result, ref string) ([]lanes.Run, error) {
+func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string) ([]lanes.Run, error) {
+	if macLane != "" {
+		var selected []lanes.Lane
+		for _, lane := range result.Lanes {
+			if lane.Mac && lane.File == macLane {
+				selected = append(selected, lane)
+			}
+		}
+		if len(selected) != 1 {
+			return nil, fmt.Errorf("nothing was started: %q is not a Mac lane in this diff", macLane)
+		}
+		result.Lanes = selected
+	}
 	for _, lane := range result.Lanes {
 		if !lane.Mac {
 			continue

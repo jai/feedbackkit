@@ -258,14 +258,14 @@ feedbackkit-runner drain --target auto
 feedbackkit-runner reap --dry-run
 feedbackkit-runner serve --claim-apps ""
 feedbackkit-runner version   # git commit, build time and dirty flag, also in `status`; "unknown" unless built with make
-feedbackkit-runner lanes --repo owner/repo --base origin-main-sha --head branch-head-sha [--dispatch --ref branch] [--json]
+feedbackkit-runner lanes --repo owner/repo --base origin-main-sha --head branch-head-sha [--dispatch --ref branch [--mac-lane file.yml]] [--json]
 ```
 
 `lanes` is the GO step's lane list for any repo: every workflow a merge to the default branch starts. It reads the
 workflows at base and head through the GitHub API (no clone) and applies each one's `on.push` filter (branches,
 tags, `paths` / `paths-ignore` with GitHub's `*`, `**` and `!` rules) to the base...head diff, renames counted as a
 delete and an add. A lane without `workflow_dispatch` can't run before the merge and is flagged; a filter it can't
-read fails the command instead of dropping a lane. `--dispatch` runs every lane on a pushed branch and prints the
+read fails the command instead of dropping a lane. `--dispatch` runs non-Mac lanes and one Mac lane on a pushed branch and prints the
 run ids. It starts none when any lane can't be dispatched or the branch isn't at `--head`. Workflows named for side
 effects (release, deploy, publish, notify, upload, sync, cleanup) are never dispatched, wherever the word appears
 (`generate-release-candidate.yml` too), unless the name starts with `test-` or `lint-`: a check lane such as
@@ -274,15 +274,18 @@ jai/prhub, which this matches otherwise, dispatches only `test-*` and `lint-*`. 
 `workflow_dispatch`, and a unit test keeps it that way.
 
 For a builder branch, `lanes --dispatch` allows one Mac workflow run per repository across all builders.
-A second Mac lane in the same batch, an active builder Mac run, or a queued or waiting Mac release
-blocks the whole batch before any dispatch. Linux-only batches skip this check. The runner reads job
-`runs-on` labels at the run's commit, including local reusable workflows. The limit is per repo because
+An active builder Mac run or a Mac release blocks the batch before any dispatch. The release holds
+the slot until completion, including during prerequisites. When the slot is free, the first Mac lane
+starts and later Mac lanes are listed as waiting. Rerun with `--mac-lane file.yml` to start just that
+lane once the slot is free. Linux-only batches skip the budget check. The runner reads job `runs-on`
+labels at the run's commit, including local reusable workflows. Unresolved labels and remote reusable
+workflows reserve a Mac slot. For running builders the runner checks the job labels GitHub reports. The limit is per repo because
 GitHub exposes the queue by repository. Repositories sharing a runner pool can still compete.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. Every minute the guard checks for
 direct dispatches, keeps the oldest builder run if a slot is free, and requests cancellation of the newest
-excess queued runs. A queued release reserves the slot. The guard rereads the run and all its jobs before
+excess queued runs. An active Mac release reserves the slot. The guard rereads the run and all its jobs before
 each request. A started job protects the entire run. GitHub has no atomic queued-only cancellation, so a job
 can still start between the last read and the request. The guard logs each request and sends its ID and reason
 to the matching builder's Rex tab, or to the coordinator inbox when ownership is ambiguous.
