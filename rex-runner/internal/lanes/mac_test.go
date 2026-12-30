@@ -331,3 +331,121 @@ func TestFeedbackKit106DispatchQueuePagesAndErrors(t *testing.T) {
 		})
 	}
 }
+
+const ui212 = `on: [push, workflow_dispatch]
+jobs:
+  check:
+    runs-on: xcode-27
+    strategy:
+      matrix:
+        device: [phone, tablet]
+`
+
+const pool212 = `{"total_count":5,"runners":[
+	{"id":1,"status":"online","busy":true,"labels":[{"name":"xcode-27"}]},
+	{"id":2,"status":"online","labels":[{"name":"Xcode-27"}]},
+	{"id":3,"status":"online","labels":[{"name":"xcode-27"}]},
+	{"id":4,"status":"offline","labels":[{"name":"xcode-27"}]},
+	{"id":5,"status":"online","labels":[{"name":"linux"}]}
+]}`
+
+func macQueue212(t *testing.T, pool string) (*fakeGitHub, Result) {
+	t.Helper()
+	f := newFake("main")
+	head := f.commit("ci/new", map[string]string{
+		".github/workflows/test-ui-ios.yml":   ui212,
+		".github/workflows/test-unit-ios.yml": macWorkflow106,
+		".github/workflows/lint-ios.yml":      macWorkflow106,
+	})
+	for path, text := range f.commits[head].files {
+		f.runs["repos/o/r/contents/"+path+"?ref="+head] = text
+	}
+	emptyQueue106(f)
+	if pool != "" {
+		f.runs["repos/o/r/actions/runners?per_page=100&page=1"] = pool
+	}
+	f.postResp = func(string, []byte) ([]byte, error) { return []byte(`{"workflow_run_id":99}`), nil }
+	result, err := Read(f, f.repo, head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, result
+}
+
+func TestPRHub212DispatchBudgets(t *testing.T) {
+	for _, tc := range []struct {
+		name, pool string
+		want       []string
+	}{
+		{"fallback", "", []string{"lint-ios.yml", "test-ui-ios.yml"}},
+		{"three runners", pool212, []string{"lint-ios.yml", "test-unit-ios.yml"}},
+		{"one runner", `{"total_count":1,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]}]}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, tc.pool)
+			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, time.Now, func() {})
+			var got []string
+			for _, run := range runs {
+				if !run.Waiting {
+					got = append(got, run.File)
+				}
+			}
+			if !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) || (err != nil) != (len(tc.want) == 0) {
+				t.Fatalf("want %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
+			}
+		})
+	}
+}
+
+func TestPRHub212ActiveMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name, pool, jobs string
+		allow            bool
+	}{
+		{"fallback", "", `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, true},
+		{"both devices", pool212, `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, false},
+		{"one finished", pool212, `[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]`, true},
+		{"jobs not listed yet", pool212, `[]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, tc.pool)
+			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":"workflow_dispatch","head_branch":"ci/other","head_sha":%q,"path":".github/workflows/test-ui-ios.yml","status":"in_progress","created_at":"2026-01-01T00:00:00Z"}]}`, result.Head)
+			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = fmt.Sprintf(`{"total_count":%d,"jobs":%s}`, strings.Count(tc.jobs, "status"), tc.jobs)
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[:1], time.Now, func() {})
+			if (err == nil) != tc.allow || (len(f.posts) == 1) != tc.allow {
+				t.Fatalf("allow %t, got %v, posts %v", tc.allow, err, f.posts)
+			}
+		})
+	}
+}
+
+func TestPRHub212GuardBudgets(t *testing.T) {
+	for _, tc := range []struct {
+		name, pool string
+		want       []int64
+	}{
+		{"one per class", "", []int64{3}},
+		{"matrix fills live budget", pool212, []int64{3, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, tc.pool)
+			var queued []string
+			for i, file := range []string{"test-ui-ios.yml", "lint-ios.yml", "test-unit-ios.yml"} {
+				id := i + 1
+				run := fmt.Sprintf(`{"id":%d,"event":"workflow_dispatch","head_branch":"ci/%d","head_sha":%q,"path":".github/workflows/%s","status":"queued","created_at":"2026-01-01T00:00:0%dZ"}`, id, id, result.Head, file, id)
+				queued = append(queued, run)
+				path := fmt.Sprintf("repos/o/r/actions/runs/%d", id)
+				f.runs[path] = run
+				f.runs[path+"/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"queued","labels":["xcode-27"]}]}`
+				f.runs[fmt.Sprintf("repos/o/r/git/matching-refs/heads/ci%%2F%d", id)] = fmt.Sprintf(`[{"ref":"refs/heads/ci/%d"}]`, id)
+				f.runs[fmt.Sprintf("repos/o/r/git/matching-refs/tags/ci%%2F%d", id)] = "[]"
+			}
+			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":3,"workflow_runs":[%s]}`, strings.Join(queued, ","))
+			var got []int64
+			err := GuardMac(f, f.repo, func(c Cancellation) { got = append(got, c.ID) })
+			if err != nil || !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) {
+				t.Fatalf("want cancellations %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
+			}
+		})
+	}
+}
