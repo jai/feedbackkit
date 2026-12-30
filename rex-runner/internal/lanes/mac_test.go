@@ -429,7 +429,10 @@ func TestPRHub212ConfiguredPool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
-			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, MacPool{Fallback: tc.fallback}, time.Now, func() {})
+			// Exercise the pool limit with single-job lanes. A wide matrix has
+			// its own permanent refusal in TestPRHub212NeverFits.
+			short := []Lane{result.Lanes[0], result.Lanes[2]}
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, short, MacPool{Fallback: tc.fallback}, time.Now, func() {})
 			if err != nil || len(f.posts) != tc.want {
 				t.Fatalf("want %d dispatches, got %v, %v", tc.want, f.posts, err)
 			}
