@@ -167,7 +167,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 			f := newFake("main")
 			sha := f.commit("head", map[string]string{
 				".github/workflows/check.yml":   macWorkflow106,
-				".github/workflows/dynamic.yml": strings.Replace(macWorkflow106, "xcode-27", "${{ inputs.os }}", 1),
+				".github/workflows/dynamic.yml": strings.Replace(macWorkflow106, "[self-hosted, xcode-27]", "${{ inputs.os }}", 1),
 				".github/workflows/release.yml": "on: push\njobs:\n  checks:\n    uses: ./.github/workflows/check.yml",
 			})
 			for path, text := range f.commits[sha].files {
