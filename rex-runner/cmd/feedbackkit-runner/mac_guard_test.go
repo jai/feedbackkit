@@ -255,12 +255,11 @@ func TestPRHub212GuardFreshCancellation(t *testing.T) {
 	for _, change := range []string{"run", "job", "none"} {
 		t.Run(change, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/repos/o/r/actions/runs" {
-					t.Errorf("only run lists may use conditional requests: %s", r.URL.Path)
-				}
 				w.Header().Set("ETag", `"queue"`)
 				if r.Header.Get("If-None-Match") != "" {
 					w.WriteHeader(http.StatusNotModified)
+				} else if r.URL.Path == "/repos/o/r/actions/runs/42/jobs" {
+					fmt.Fprint(w, `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`)
 				} else if r.URL.Query().Get("status") == "queued" {
 					fmt.Fprint(w, `{"total_count":1,"workflow_runs":[`+run+`]}`)
 				} else {
@@ -276,15 +275,19 @@ func TestPRHub212GuardFreshCancellation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if pass == 1 && pool.unchanged != 5 {
-					t.Fatal("expected revalidated queue")
+				if pass == 1 && pool.unchanged != 6 {
+					t.Fatal("expected revalidated queue and jobs")
 				}
 			}
 			want := 1
 			if change == "none" {
 				want = 2
 			}
-			if api.posts != want || api.runs != 2 || api.jobs < 3 {
+			wantJobs := 2
+			if change == "run" {
+				wantJobs = 1
+			}
+			if api.posts != want || api.runs != 2 || api.jobs != wantJobs {
 				t.Fatalf("cancels=%d run reads=%d job reads=%d", api.posts, api.runs, api.jobs)
 			}
 		})
@@ -319,10 +322,10 @@ func (a *guardFixture) Get(path, accept string) ([]byte, error) {
 	case "repos/o/r/actions/runs/42/jobs?per_page=100&page=1":
 		a.jobs++
 		status := "queued"
-		if a.change == "job" && a.jobs == 4 {
+		if a.change == "job" && a.jobs == 2 {
 			status = "in_progress"
 		}
-		return []byte(`{"total_count":1,"jobs":[{"status":"` + status + `","labels":["xcode-27"]}]}`), nil
+		return []byte(`{"total_count":2,"jobs":[{"status":"` + status + `","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`), nil
 	}
 	return nil, fmt.Errorf("unexpected GET %s", path)
 }
