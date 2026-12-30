@@ -23,6 +23,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
 	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+	"github.com/jai/feedbackkit/rex-runner/internal/lanes"
 	"github.com/jai/feedbackkit/rex-runner/internal/media"
 	"github.com/jai/feedbackkit/rex-runner/internal/reaper"
 	"github.com/jai/feedbackkit/rex-runner/internal/rex"
@@ -2092,9 +2093,13 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	reapEvery := fs.Duration("reap-every", 10*time.Minute, "periodic deterministic reaper interval")
 	reapTTL := fs.Duration("reap-ttl", 24*time.Hour, "idle TTL before reaping")
 	reapMaxPerTick := fs.Int("reap-max-per-tick", 8, "maximum eligible runs reaped per serve tick")
+	pool := fs.Int("mac-pool-size", lanes.DefaultMacPoolSize, "Mac runner count when the repository runner list is unavailable")
 	guardFlag := fs.String("mac-guard-repos", "", "comma-separated owner/repo list for queued Mac dispatch cancellation (default off)")
 	stallAfter := fs.Duration("builder-stall-after", defaultBuilderStallAfter, "time without pane changes or transcript growth before reporting a stalled builder")
 	_ = fs.Parse(args)
+	if *pool < 1 {
+		return errors.New("--mac-pool-size must be positive")
+	}
 	guardRepos, err := macGuardRepos(*guardFlag)
 	if err != nil {
 		return err
@@ -2391,7 +2396,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			if guardBusy.TryLock() {
 				go func(c config.Config) {
 					defer guardBusy.Unlock()
-					runMacGuard(ctx, c, rc, guardRepos)
+					runMacGuard(ctx, c, rc, guardRepos, *pool)
 				}(getCfg())
 			}
 		case <-syncReleasesTicker.C:

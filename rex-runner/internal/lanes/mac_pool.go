@@ -55,16 +55,20 @@ func macPool(api API, repo string) (int, string) {
 	return 0, "incomplete runner list"
 }
 
-var loggedFallback sync.Map
+// DefaultMacPoolSize is the configured fallback for both lanes and serve.
+const DefaultMacPoolSize = 3
 
-func (b *macBudget) loadPool(api API, repo string) {
+var loggedPool sync.Map
+
+func (b *macBudget) loadPool(api API, repo string, fallback int) {
 	size, reason := macPool(api, repo)
+	source := "online xcode-27 runners"
 	if reason != "" {
-		if _, logged := loggedFallback.LoadOrStore(repo, true); !logged {
-			log.Printf("Mac budget: %s: %s; using one UI and one short run", repo, reason)
-		}
-		return
+		size = fallback
+		source = "configured --mac-pool-size; " + reason
 	}
-	b.live = true
 	b.capacity = max(0, size-1)
+	if _, logged := loggedPool.LoadOrStore(repo, true); !logged {
+		log.Printf("Mac budget: %s: P=%d (%s), %d builder jobs, at most one UI run", repo, size, source, b.capacity)
+	}
 }

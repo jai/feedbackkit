@@ -77,7 +77,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func() {})
+			_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, 2, time.Now, func() {})
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || len(f.posts) != 0 {
 					t.Fatalf("want refusal naming %s before any dispatch, got %v, posts %v", tc.refusal, err, f.posts)
@@ -129,7 +129,7 @@ func TestFeedbackKit106DispatchOneMacLaneAndListTheRest(t *testing.T) {
 	}
 	emptyQueue106(f)
 	f.postResp = func(string, []byte) ([]byte, error) { return []byte(`{"workflow_run_id":99}`), nil }
-	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func() {})
+	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, 2, time.Now, func() {})
 	if err != nil || len(f.posts) != 2 || len(runs) != 3 || runs[1].File != "b.yml" || runs[1].ID != 0 || !runs[1].Waiting || runs[1].Error != "" {
 		t.Fatalf("want a.yml and linux.yml dispatched, b.yml waiting, got %+v, %v, %v", runs, err, f.posts)
 	}
@@ -253,7 +253,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				f.postResp = func(string, []byte) ([]byte, error) { return nil, fmt.Errorf("timeout") }
 			}
 			var got []int64
-			err := GuardMac(f, f.repo, func(c Cancellation) {
+			err := GuardMac(f, f.repo, 2, func(c Cancellation) {
 				got = append(got, c.ID)
 				if c.Branch != fmt.Sprintf("ci/%d", c.ID) || c.Reason == "" {
 					t.Errorf("incomplete notice: %+v", c)
@@ -344,7 +344,7 @@ func TestFeedbackKit106DispatchQueuePagesAndErrors(t *testing.T) {
 				f.runs[path+"2"] = tc.second
 			}
 			f.postResp = func(string, []byte) ([]byte, error) { return []byte(`{"workflow_run_id":88}`), nil }
-			_, err := Dispatch(f, f.repo, "ci/x", head, []Lane{{File: "test.yml", Mac: true, Dispatch: true}}, time.Now, func() {})
+			_, err := Dispatch(f, f.repo, "ci/x", head, []Lane{{File: "test.yml", Mac: true, Dispatch: true}}, 2, time.Now, func() {})
 			if tc.blocked && (err == nil || len(f.posts) != 0) || !tc.blocked && (err != nil || len(f.posts) != 1) {
 				t.Fatalf("blocked=%t, posts=%v, err=%v", tc.blocked, f.posts, err)
 			}
@@ -404,7 +404,7 @@ func TestPRHub212DispatchBudgets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
-			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, time.Now, func() {})
+			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, DefaultMacPoolSize, time.Now, func() {})
 			var got []string
 			for _, run := range runs {
 				if !run.Waiting {
@@ -413,6 +413,25 @@ func TestPRHub212DispatchBudgets(t *testing.T) {
 			}
 			if !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) || (err != nil) != (len(tc.want) == 0) {
 				t.Fatalf("want %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
+			}
+		})
+	}
+}
+
+func TestPRHub212ConfiguredPool(t *testing.T) {
+	for _, tc := range []struct{
+		name, pool string
+		fallback, want int
+	}{
+		{"fallback two runners", "", 2, 1},
+		{"fallback four runners", "", 4, 2},
+		{"live overrides fallback", pool212, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, tc.pool)
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, tc.fallback, time.Now, func(){})
+			if err != nil || len(f.posts) != tc.want {
+				t.Fatalf("want %d dispatches, got %v, %v",tc.want,f.posts,err)
 			}
 		})
 	}
@@ -435,7 +454,7 @@ func TestPRHub212ActiveMatrix(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
 			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":"workflow_dispatch","head_branch":"ci/other","head_sha":%q,"path":".github/workflows/test-ui-ios.yml","status":"in_progress","created_at":"2026-01-01T00:00:00Z"}]}`, result.Head)
 			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = fmt.Sprintf(`{"total_count":%d,"jobs":%s}`, strings.Count(tc.jobs, "status"), tc.jobs)
-			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[:1], time.Now, func() {})
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[:1], DefaultMacPoolSize, time.Now, func() {})
 			if (err == nil) != tc.allow || (len(f.posts) == 1) != tc.allow {
 				t.Fatalf("allow %t, got %v, posts %v", tc.allow, err, f.posts)
 			}
@@ -472,7 +491,7 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 			}
 			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":3,"workflow_runs":[%s]}`, strings.Join(queued, ","))
 			var got []int64
-			err := GuardMac(f, f.repo, func(c Cancellation) { got = append(got, c.ID) })
+			err := GuardMac(f, f.repo, DefaultMacPoolSize, func(c Cancellation) { got = append(got, c.ID) })
 			if err != nil || !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) {
 				t.Fatalf("want cancellations %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
 			}
@@ -491,7 +510,7 @@ func TestPRHub212UIRunLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func() {})
+	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, DefaultMacPoolSize, time.Now, func() {})
 	if err != nil || len(runs) != 3 || runs[0].Waiting || !runs[1].Waiting || runs[2].Waiting || len(f.posts) != 2 {
 		t.Fatalf("want one UI and one short lane, got %v, posts %v, err %v", runs, f.posts, err)
 	}

@@ -277,8 +277,9 @@ For a builder branch, `lanes --dispatch` allows one `test-ui-*` Mac run per repo
 workflows count as short runs. When GitHub lists the repository's `xcode-27` runners, the runner counts
 online runners, including busy ones, and reserves one for releases. The remaining slots cover both lane
 types. For example, with three runners, a two-device UI matrix uses both builder slots. A single-job UI
-run leaves one short slot. Without a readable pool, the runner logs the reason once per repository and
-process and allows one UI and one short run. A two-device matrix can fill a three-runner pool in this mode.
+run leaves one short slot. When the listing is unavailable, both `lanes` and `serve` use `--mac-pool-size` (default 3).
+The runner logs the pool size and source once per repository per process. Set the same fallback on both commands.
+With the default, a two-device UI matrix runs alone, or two single-job short runs can share the budget.
 
 Dispatch counts the workflow's Mac jobs, including matrix entries, before posting. It lists later lanes
 that exceed the budget as waiting. Rerun with `--mac-lane file.yml` to start just that lane. A Mac release

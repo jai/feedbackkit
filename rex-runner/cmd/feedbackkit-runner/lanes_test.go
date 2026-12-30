@@ -132,11 +132,11 @@ func TestFeedbackKit106SelectDeferredMacLane(t *testing.T) {
 		{File: "linux.yml", Dispatch: true},
 	}}
 	for _, name := range []string{"other.yml", "linux.yml"} {
-		if _, err := dispatchLanes(api, result, "ci/x", name); err == nil || len(api.posts) != 0 {
+		if _, err := dispatchLanes(api, result, "ci/x", name, 3); err == nil || len(api.posts) != 0 {
 			t.Fatalf("invalid selection %s: %v, %v", name, err, api.posts)
 		}
 	}
-	runs, err := dispatchLanes(api, result, "ci/x", "b.yml")
+	runs, err := dispatchLanes(api, result, "ci/x", "b.yml", 3)
 	if err != nil || len(runs) != 1 || runs[0].ID != 44 || len(api.posts) != 1 || api.posts[0] != "repos/o/r/actions/workflows/b.yml/dispatches" {
 		t.Fatalf("selected b.yml: %v, %v, %v", runs, api.posts, err)
 	}

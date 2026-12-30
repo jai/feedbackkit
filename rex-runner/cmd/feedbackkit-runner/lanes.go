@@ -113,11 +113,15 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	base := fs.String("base", "", "base commit, branch or tag (accepts ^ and ~N), usually the default branch")
 	head := fs.String("head", "", "head commit, branch or tag (accepts ^ and ~N)")
 	dispatch := fs.Bool("dispatch", false, "run non-Mac lanes and Mac lanes within budget on --ref")
+	pool := fs.Int("mac-pool-size", lanes.DefaultMacPoolSize, "Mac runner count when the repository runner list is unavailable")
 	macLane := fs.String("mac-lane", "", "dispatch just this Mac workflow file (requires --dispatch)")
 	ref := fs.String("ref", "", "branch to dispatch on (with --dispatch)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *pool < 1 {
+		return errors.New("--mac-pool-size must be positive")
 	}
 	if fs.NArg() != 0 || !strings.Contains(*repo, "/") || *base == "" || *head == "" || *dispatch != (*ref != "") || (*macLane != "" && !*dispatch) {
 		return errors.New(lanesUsage)
@@ -130,7 +134,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	var runs []lanes.Run
 	var dispatchErr error
 	if *dispatch {
-		runs, dispatchErr = dispatchLanes(api, result, *ref, *macLane)
+		runs, dispatchErr = dispatchLanes(api, result, *ref, *macLane, *pool)
 	}
 	if *asJSON {
 		out := struct {
@@ -184,7 +188,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 
 // A local lock keeps two lanes commands from both observing an empty queue
 // before either has posted. Direct gh dispatches are handled by serve.
-func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string) ([]lanes.Run, error) {
+func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, fallback int) ([]lanes.Run, error) {
 	if macLane != "" {
 		var selected []lanes.Lane
 		for _, lane := range result.Lanes {
@@ -220,5 +224,5 @@ func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string) ([]l
 		}
 		break
 	}
-	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, time.Now, func() { time.Sleep(3 * time.Second) })
+	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, fallback, time.Now, func() { time.Sleep(3 * time.Second) })
 }

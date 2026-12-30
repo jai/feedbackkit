@@ -39,7 +39,7 @@ func macGuardRepos(flag string) ([]string, error) {
 	return repos, nil
 }
 
-func runMacGuard(ctx context.Context, cfg config.Config, rc *rex.Client, repos []string) {
+func runMacGuard(ctx context.Context, cfg config.Config, rc *rex.Client, repos []string, fallback int) {
 	runs, err := state.ListAll(cfg.RunsDir)
 	if err != nil {
 		log.Printf("Mac guard: read builders: %v", err)
@@ -50,7 +50,7 @@ func runMacGuard(ctx context.Context, cfg config.Config, rc *rex.Client, repos [
 			return
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
-		err := lanes.GuardMac(newLanesAPI(checkCtx, repo), repo, func(c lanes.Cancellation) {
+		err := lanes.GuardMac(newLanesAPI(checkCtx, repo), repo, fallback, func(c lanes.Cancellation) {
 			log.Printf("Mac guard: %s requested cancellation of run %d on %q: %s", repo, c.ID, c.Branch, c.Reason)
 			if err := queueMacNotice(cfg, runs, repo, c); err != nil {
 				log.Printf("Mac guard: notice for %s run %d: %v", repo, c.ID, err)
