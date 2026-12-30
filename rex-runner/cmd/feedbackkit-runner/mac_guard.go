@@ -43,7 +43,6 @@ func runMacGuard(ctx context.Context, cfg config.Config, rc *rex.Client, repos [
 	runs, err := state.ListAll(cfg.RunsDir)
 	if err != nil {
 		log.Printf("Mac guard: read builders: %v", err)
-		return
 	}
 	for _, repo := range repos {
 		if ctx.Err() != nil {

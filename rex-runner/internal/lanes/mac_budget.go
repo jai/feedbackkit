@@ -141,7 +141,16 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 				}
 				if r.builder(info.Default) {
 					budget.builders = append(budget.builders, r)
-				} else if r.Status.awaitingRunner() {
+					continue
+				}
+				tag, err := hasRef(api, repo, "tags", strings.TrimPrefix(r.Branch, "refs/tags/"))
+				if err != nil {
+					return macBudget{}, err
+				}
+				if !tag {
+					continue
+				}
+				if r.Status.awaitingRunner() {
 					budget.release = &r
 				} else if r.Status == inProgress {
 					jobs, err := runJobs(api, repo, r.ID)
@@ -156,7 +165,7 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 					}
 				}
 			}
-			if page*100 >= list.Total && len(list.Runs) < 100 {
+			if (page-1)*100+len(list.Runs) == list.Total && list.Total < 1000 {
 				break
 			}
 			if page >= 10 || len(list.Runs) != 100 {
@@ -257,29 +266,32 @@ func GuardMac(api API, repo string, notify func(Cancellation)) error {
 	return nil
 }
 
-func cancelQueued(api API, repo string, r activeRun) (bool, error) {
-	// A dispatch may target a tag. Require an actual branch before acting.
-	var ref struct {
+func hasRef(api API, repo, kind, name string) (bool, error) {
+	var refs []struct {
 		Ref string `json:"ref"`
 	}
-	if err := getJSON(api, "repos/"+repo+"/git/ref/heads/"+url.PathEscape(r.Branch), &ref); err != nil {
+	path := "repos/" + repo + "/git/matching-refs/" + kind + "/" + url.PathEscape(name)
+	if err := getJSON(api, path, &refs); err != nil {
 		return false, err
 	}
-	if ref.Ref != "refs/heads/"+r.Branch {
-		return false, nil
-	}
-	// GitHub reports the same head_branch for a branch and a tag with the
-	// same name. An ambiguous ref must never be a cancellation target.
-	var tags []struct {
-		Ref string `json:"ref"`
-	}
-	if err := getJSON(api, "repos/"+repo+"/git/matching-refs/tags/"+url.PathEscape(r.Branch), &tags); err != nil {
-		return false, err
-	}
-	for _, tag := range tags {
-		if tag.Ref == "refs/tags/"+r.Branch {
-			return false, nil
+	for _, ref := range refs {
+		if ref.Ref == "refs/"+kind+"/"+name {
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func cancelQueued(api API, repo string, r activeRun) (bool, error) {
+	// GitHub reports the same head_branch for a branch and a tag with
+	// the same name. Skip deleted branches and ambiguous refs.
+	branch, err := hasRef(api, repo, "heads", r.Branch)
+	if err != nil || !branch {
+		return false, err
+	}
+	tag, err := hasRef(api, repo, "tags", r.Branch)
+	if err != nil || tag {
+		return false, err
 	}
 	path := fmt.Sprintf("repos/%s/actions/runs/%d", repo, r.ID)
 	var current activeRun
