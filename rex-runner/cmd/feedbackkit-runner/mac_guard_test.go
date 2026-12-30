@@ -175,27 +175,37 @@ func TestPRHub212GuardPollSchedule(t *testing.T) {
 		return &ghLanesAPI{ctx: ctx, repo: repo, tok: "test"}
 	}
 	for _, tc := range []struct {
-		name   string
-		status int
-		header string
+		name                      string
+		status                    int
+		remaining, retry, message string
+		wait                      time.Duration
 	}{
-		{"idle", 200, ""}, {"expired token", 401, ""}, {"primary limit", 403, "X-RateLimit-Reset"}, {"secondary limit", 429, "Retry-After"},
+		{"idle", 200, "", "", "", 0},
+		{"expired token", 401, "", "", "Bad credentials", 0},
+		{"permission denied", 403, "45", "", "Resource not accessible by integration", 0},
+		{"primary limit", 403, "0", "", "API rate limit exceeded", 10 * time.Minute},
+		{"primary limit on 429", 429, "0", "", "API rate limit exceeded", 10 * time.Minute},
+		{"short retry", 429, "45", "30", "secondary rate limit", 30 * time.Second},
+		{"secondary 403", 403, "45", "90", "secondary rate limit", 90 * time.Second},
+		{"secondary without retry", 429, "45", "", "secondary rate limit", time.Minute},
+		{"secondary 403 without retry", 403, "45", "", "secondary rate limit", time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lanesTokens.Store(repo, cachedLanesToken{value: "test", until: time.Now().Add(time.Hour)})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch tc.header {
-				case "X-RateLimit-Reset":
-					w.Header().Set(tc.header, fmt.Sprint(time.Now().Add(10*time.Minute).Unix()))
-				case "Retry-After":
-					w.Header().Set(tc.header, "600")
+				if tc.remaining != "" {
+					w.Header().Set("X-RateLimit-Remaining", tc.remaining)
+					w.Header().Set("X-RateLimit-Reset", fmt.Sprint(time.Now().Add(10*time.Minute).Unix()))
+				}
+				if tc.retry != "" {
+					w.Header().Set("Retry-After", tc.retry)
 				}
 				w.WriteHeader(tc.status)
 				if tc.status == 200 {
 					fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 					return
 				}
-				fmt.Fprint(w, `{"message":"request refused"}`)
+				fmt.Fprintf(w, `{"message":%q}`, tc.message)
 			}))
 			defer server.Close()
 			s := guardSchedule{lists: newGuardLists(server.URL + "/")}
@@ -218,7 +228,16 @@ func TestPRHub212GuardPollSchedule(t *testing.T) {
 					t.Fatal("retry with a new token next minute")
 				}
 			default:
-				if time.Until(s.retryAt) < 9*time.Minute || s.due() || s.due() {
+				if tc.wait == 0 {
+					if !s.retryAt.IsZero() || !s.due() {
+						t.Fatal("permission failure should retry on the next tick")
+					}
+					return
+				}
+				if wait := time.Until(s.retryAt); wait < tc.wait-2*time.Second || wait > tc.wait {
+					t.Fatalf("wait %s, want %s", wait, tc.wait)
+				}
+				if s.due() || s.due() {
 					t.Fatal("polling during GitHub cooldown")
 				}
 				s.retryAt = time.Now().Add(-time.Second)
