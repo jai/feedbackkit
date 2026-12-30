@@ -82,3 +82,24 @@ esac
 		t.Fatal("filed relinquished builder")
 	}
 }
+
+// A filing whose run began before the thread list's window can never match, so it ends without asking for the list.
+func TestWorkspaceFilingGivesUp(t *testing.T) {
+	cfg := config.Config{RunsDir: t.TempDir(), StateDir: t.TempDir()}
+	w := workspaceConfig{Host: "worker", Apps: map[string]string{"demo": "Example Project"}, Command: []string{filepath.Join(cfg.StateDir, "no-such-adapter")}}
+	if err := state.WriteAtomic(filepath.Join(cfg.StateDir, "config.json"), map[string]any{"workspace_filing": w}); err != nil {
+		t.Fatal(err)
+	}
+	for age, waits := range map[time.Duration]bool{time.Hour: true, filingGivesUpAfter + time.Minute: false} {
+		m := state.RunManifest{App: "demo", ChatID: "fb_test", Agent: "codex", Dir: filepath.Join(cfg.RunsDir, age.String()), Status: state.StatusActive, RexBlockID: "block", CreatedAt: time.Now().Add(-age).UTC()}
+		if err := state.Save(m); err != nil {
+			t.Fatal(err)
+		}
+		path := queueFiling(cfg, m, "", m.Dir, t.Logf)
+		err := fileBuilder(context.Background(), cfg, path)
+		_, statErr := os.Stat(path)
+		if asked, kept := err != nil, statErr == nil; asked != waits || kept != waits {
+			t.Fatalf("a filing %s old: asked for the list %t, still waits %t", age, asked, kept)
+		}
+	}
+}
