@@ -93,7 +93,7 @@ func exitLanes(ctx context.Context, args []string, stdout, stderr io.Writer) int
 const lanesUsage = "usage: feedbackkit-runner lanes --repo <owner/repo> --base <sha|ref> --head <sha|ref> [--dispatch --ref <branch> [--mac-lane <file>]] [--json]"
 
 // cmdLanes prints every workflow a merge of --head into the repo's default branch starts, read from the workflows'
-// own push filters through the GitHub API, and with --dispatch starts at most one Mac lane on --ref.
+// own push filters through the GitHub API, and with --dispatch starts Mac lanes within the budget on --ref.
 func cmdLanes(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("lanes", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -102,7 +102,7 @@ func cmdLanes(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		fmt.Fprintln(stderr, `
 Lists every workflow whose on.push filter matches the default branch and the base...head diff (a squash merge's
 files): what a merge to the default branch starts. Lanes without workflow_dispatch can't run before the merge and are
-flagged. --dispatch runs all non-Mac lanes and the first Mac lane on --ref (a pushed branch at head) and prints
+flagged. --dispatch runs all non-Mac lanes and the Mac lanes that fit on --ref (a pushed branch at head) and prints
 the run ids. It starts none when a selected lane can't be dispatched or --ref isn't at --head.
 Mac builder lanes need an open slot in the repo and no active Mac release. Use --mac-lane to run a single named Mac lane.
 Workflows named for side effects (release, deploy, publish, notify,
@@ -112,7 +112,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	repo := fs.String("repo", "", "owner/repo")
 	base := fs.String("base", "", "base commit, branch or tag (accepts ^ and ~N), usually the default branch")
 	head := fs.String("head", "", "head commit, branch or tag (accepts ^ and ~N)")
-	dispatch := fs.Bool("dispatch", false, "run non-Mac lanes and one Mac lane on --ref")
+	dispatch := fs.Bool("dispatch", false, "run non-Mac lanes and Mac lanes within budget on --ref")
 	macLane := fs.String("mac-lane", "", "dispatch just this Mac workflow file (requires --dispatch)")
 	ref := fs.String("ref", "", "branch to dispatch on (with --dispatch)")
 	asJSON := fs.Bool("json", false, "print JSON")

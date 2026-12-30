@@ -265,7 +265,7 @@ feedbackkit-runner lanes --repo owner/repo --base origin-main-sha --head branch-
 workflows at base and head through the GitHub API (no clone) and applies each one's `on.push` filter (branches,
 tags, `paths` / `paths-ignore` with GitHub's `*`, `**` and `!` rules) to the base...head diff, renames counted as a
 delete and an add. A lane without `workflow_dispatch` can't run before the merge and is flagged; a filter it can't
-read fails the command instead of dropping a lane. `--dispatch` runs non-Mac lanes and one Mac lane on a pushed branch and prints the
+read fails the command instead of dropping a lane. `--dispatch` runs non-Mac lanes and the Mac lanes that fit on a pushed branch and prints the
 run ids. It starts none when any lane can't be dispatched or the branch isn't at `--head`. Workflows named for side
 effects (release, deploy, publish, notify, upload, sync, cleanup) are never dispatched, wherever the word appears
 (`generate-release-candidate.yml` too), unless the name starts with `test-` or `lint-`: a check lane such as
@@ -273,11 +273,17 @@ effects (release, deploy, publish, notify, upload, sync, cleanup) are never disp
 jai/prhub, which this matches otherwise, dispatches only `test-*` and `lint-*`. Every push lane in this repo has
 `workflow_dispatch`, and a unit test keeps it that way.
 
-For a builder branch, `lanes --dispatch` allows one Mac workflow run per repository across all builders.
-An active builder Mac run or a Mac release blocks the batch before any dispatch. The release holds
-the slot until completion, including during prerequisites and waits for environment approval. When the slot is free, the first Mac lane
-starts and later Mac lanes are listed as waiting. Rerun with `--mac-lane file.yml` to start just that
-lane once the slot is free. Linux-only batches skip the budget check. The runner reads job `runs-on`
+For a builder branch, `lanes --dispatch` allows one `test-ui-*` Mac run per repository. All other Mac
+workflows count as short runs. When GitHub lists the repository's `xcode-27` runners, the runner counts
+online runners, including busy ones, and reserves one for releases. The remaining slots cover both lane
+types. For example, with three runners, a two-device UI matrix uses both builder slots. A single-job UI
+run leaves one short slot. Without a readable pool, the runner logs the reason once per repository and
+process and allows one UI and one short run. A two-device matrix can fill a three-runner pool in this mode.
+
+Dispatch counts the workflow's Mac jobs, including matrix entries, before posting. It lists later lanes
+that exceed the budget as waiting. Rerun with `--mac-lane file.yml` to start just that lane. A Mac release
+blocks the entire batch until completion, including prerequisites and waits for environment approval.
+Linux-only batches skip the budget check. The runner reads job `runs-on`
 labels at the run's commit, including local reusable workflows. Unresolved labels and remote reusable
 workflows reserve a Mac slot. For unresolved running builders, GitHub job labels can resolve the runner.
 A literal Mac label always reserves the slot. The limit is per repo because
@@ -285,8 +291,8 @@ GitHub exposes the queue by repository. Repositories sharing a runner pool can s
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. Every minute the guard checks for
-direct dispatches, keeps the oldest builder run if a slot is free, and requests cancellation of the newest
-excess queued runs. An active Mac release reserves the slot. The guard rereads the run and all its jobs before
+direct dispatches, keeps the oldest runs that fit the budget, and requests cancellation of the newest
+excess queued runs. An active Mac release takes priority over all queued builders. The guard rereads the run and all its jobs before
 each request. Cancellation requires a literal Mac label in the workflow or a Mac label on a listed job.
 If the runner cannot read a builder’s `run.json`, it skips the guard pass for all repositories.
 A started job protects the entire run. GitHub has no atomic queued-only cancellation, so a job

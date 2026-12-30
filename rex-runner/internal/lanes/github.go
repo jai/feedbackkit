@@ -303,7 +303,7 @@ func Refused(found []Lane) []string {
 	return out
 }
 
-// Dispatch starts all non-Mac lanes and the first Mac lane on ref, or none when any is refused or
+// Dispatch starts all non-Mac lanes and the Mac lanes that fit on ref, or none when any is refused or
 // ref has moved, and returns each run's id. A lane that fails to start doesn't stop the others; the error names it.
 // poll waits between run lookups when GitHub doesn't return the run id with the dispatch.
 func Dispatch(api API, repo, ref, head string, found []Lane, now func() time.Time, poll func()) ([]Run, error) {
@@ -317,19 +317,16 @@ func Dispatch(api API, repo, ref, head string, found []Lane, now func() time.Tim
 	if at != head {
 		return nil, fmt.Errorf("nothing was started: %s is at %s, not the head %s", ref, at[:12], head[:12])
 	}
-	if err := checkMacDispatch(api, repo, ref, found); err != nil {
+	waiting, err := planMacDispatch(api, repo, ref, found)
+	if err != nil {
 		return nil, err
 	}
 	var runs []Run
 	var failed []string
-	macAttempted := false
 	for _, l := range found {
-		if l.Mac && macAttempted {
+		if waiting[l.File] {
 			runs = append(runs, Run{File: l.File, Waiting: true})
 			continue
-		}
-		if l.Mac {
-			macAttempted = true
 		}
 		run, err := dispatchOne(api, repo, ref, head, l.File, now(), poll)
 		if err != nil {

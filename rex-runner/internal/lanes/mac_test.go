@@ -26,6 +26,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 		name, status, event, ref, runner, refusal string
 	}{
 		{"pending builder", "pending", "workflow_dispatch", "feature", "macos-latest", "run 42"},
+		{"published release", "queued", "release", "v1.2.3", "xcode-27", "run 42"},
 		{"requested release", "requested", "push", "rc-ios-v1", "macos-latest", "run 42"},
 		{"unresolved queued builder", "queued", "workflow_dispatch", "ci/unknown", "${{ inputs.os }}", "run 42"},
 		{"queued builder", "queued", "workflow_dispatch", "ci/other", "xcode-27", "run 42"},
@@ -137,6 +138,14 @@ func TestFeedbackKit106DispatchOneMacLaneAndListTheRest(t *testing.T) {
 	}
 }
 
+func queuedJobs212() string {
+	var jobs strings.Builder
+	for id := 1; id < 100; id++ {
+		fmt.Fprintf(&jobs, `{"id":%d,"status":"queued"},`, id)
+	}
+	return jobs.String()
+}
+
 func TestFeedbackKit106Guard(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -156,6 +165,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 		{"same-named tag", false, "tag", []int64{2}},
 		{"completed matrix job", false, "completed job", []int64{2, 1}},
 		{"in progress builder", false, "in_progress", []int64{2, 1}},
+		{"duplicate job across pages", false, "duplicate", nil},
 		{"started on second job page", false, "second page", []int64{2, 1}},
 		{"pending builder", false, "pending", []int64{2}},
 		{"waiting builder", false, "waiting", []int64{2}},
@@ -215,9 +225,13 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				if tc.newest == "running job" && id == 3 {
 					jobs = `{"total_count":2,"jobs":[{"status":"queued"},{"status":"in_progress"}]}`
 				}
+				if tc.newest == "duplicate" && id == 3 {
+					jobs = `{"total_count":101,"jobs":[` + queuedJobs212() + `{"id":100,"status":"queued"}]}`
+					f.runs[path+"/jobs?per_page=100&page=2"] = `{"total_count":101,"jobs":[{"id":100,"status":"queued"}]}`
+				}
 				if tc.newest == "second page" && id == 3 {
-					jobs = `{"total_count":101,"jobs":[` + strings.Repeat(`{"status":"queued"},`, 99) + `{"status":"queued"}]}`
-					f.runs[path+"/jobs?per_page=100&page=2"] = `{"total_count":101,"jobs":[{"status":"in_progress"}]}`
+					jobs = `{"total_count":101,"jobs":[` + queuedJobs212() + `{"id":100,"status":"queued"}]}`
+					f.runs[path+"/jobs?per_page=100&page=2"] = `{"total_count":101,"jobs":[{"id":101,"status":"in_progress"}]}`
 				}
 				if tc.newest == "empty" && id == 3 {
 					jobs = `{"total_count":0,"jobs":[]}`
@@ -245,6 +259,12 @@ func TestFeedbackKit106Guard(t *testing.T) {
 					t.Errorf("incomplete notice: %+v", c)
 				}
 			})
+			if tc.newest == "duplicate" {
+				if err == nil || len(f.posts) != 0 {
+					t.Fatalf("duplicate listing should protect the queue: %v, %v", f.posts, err)
+				}
+				return
+			}
 			if tc.want == nil {
 				if err == nil || len(f.posts) != 1 || !strings.Contains(f.posts[0], "/3/cancel") || len(got) != 0 {
 					t.Fatalf("want only the failed request, got %v, %v, %v", f.posts, got, err)
@@ -379,6 +399,7 @@ func TestPRHub212DispatchBudgets(t *testing.T) {
 	}{
 		{"fallback", "", []string{"lint-ios.yml", "test-ui-ios.yml"}},
 		{"three runners", pool212, []string{"lint-ios.yml", "test-unit-ios.yml"}},
+		{"empty pool", `{"total_count":0,"runners":[]}`, nil},
 		{"one runner", `{"total_count":1,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]}]}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -406,6 +427,8 @@ func TestPRHub212ActiveMatrix(t *testing.T) {
 		{"both devices", pool212, `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, false},
 		{"one finished", pool212, `[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]`, true},
 		{"jobs not listed yet", pool212, `[]`, false},
+		{"partial matrix", pool212, `[{"status":"in_progress","labels":["xcode-27"]}]`, false},
+		{"unlabeled completion", pool212, `[{"status":"completed"},{"status":"in_progress","labels":["xcode-27"]}]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
@@ -426,11 +449,17 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 	}{
 		{"one per class", "", []int64{3}},
 		{"matrix fills live budget", pool212, []int64{3, 2}},
+		{"duplicate UI keeps short", pool212, []int64{2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
 			var queued []string
-			for i, file := range []string{"test-ui-ios.yml", "lint-ios.yml", "test-unit-ios.yml"} {
+			files := []string{"test-ui-ios.yml", "lint-ios.yml", "test-unit-ios.yml"}
+			if tc.name == "duplicate UI keeps short" {
+				f.runs["repos/o/r/contents/.github/workflows/test-ui-ios.yml?ref="+result.Head] = macWorkflow106
+				files[1] = files[0]
+			}
+			for i, file := range files {
 				id := i + 1
 				run := fmt.Sprintf(`{"id":%d,"event":"workflow_dispatch","head_branch":"ci/%d","head_sha":%q,"path":".github/workflows/%s","status":"queued","created_at":"2026-01-01T00:00:0%dZ"}`, id, id, result.Head, file, id)
 				queued = append(queued, run)
@@ -445,6 +474,41 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 			err := GuardMac(f, f.repo, func(c Cancellation) { got = append(got, c.ID) })
 			if err != nil || !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) {
 				t.Fatalf("want cancellations %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
+			}
+		})
+	}
+}
+
+func TestPRHub212UIRunLimit(t *testing.T) {
+	f, result := macQueue212(t, pool212)
+	head := f.commit("ci/new", map[string]string{
+		".github/workflows/test-ui-ios.yml":   macWorkflow106,
+		".github/workflows/test-ui-mac.yml":   macWorkflow106,
+		".github/workflows/test-unit-ios.yml": macWorkflow106,
+	})
+	result, err := Read(f, f.repo, head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func() {})
+	if err != nil || len(runs) != 3 || runs[0].Waiting || !runs[1].Waiting || runs[2].Waiting || len(f.posts) != 2 {
+		t.Fatalf("want one UI and one short lane, got %v, posts %v, err %v", runs, f.posts, err)
+	}
+}
+
+func TestPRHub212WorkflowWidth(t *testing.T) {
+	for _, tc := range []struct {
+		name, workflow string
+		want           int
+	}{
+		{"mixed platforms", "jobs:\n  test:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, xcode-27]\n        device: [phone, tablet]", 2},
+		{"repeated callee", "jobs:\n  first:\n    uses: ./.github/workflows/ui.yml\n  second:\n    uses: ./.github/workflows/ui.yml", 4},
+		{"remote plus matrix", ui212 + "  lint:\n    uses: org/tools/.github/workflows/lint.yml@main", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, err := needsMac(map[string]string{"main.yml": tc.workflow, "ui.yml": ui212}, "main.yml", nil)
+			if err != nil || work.jobs != tc.want {
+				t.Fatalf("want %d known Mac jobs, got %+v, %v", tc.want, work, err)
 			}
 		})
 	}

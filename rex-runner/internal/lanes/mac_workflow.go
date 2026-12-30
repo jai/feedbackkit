@@ -19,69 +19,165 @@ const (
 	literalMac
 )
 
+type macWork struct {
+	kind       macRequirement
+	jobs       int
+	unresolved bool
+}
+
+// A zero job count on a Mac workflow means its width is unknown.
+func (w macWork) add(other macWork) macWork {
+	if w.kind == noMac {
+		return other
+	}
+	if other.kind == noMac {
+		return w
+	}
+	return macWork{
+		kind:       max(w.kind, other.kind),
+		jobs:       w.jobs + other.jobs,
+		unresolved: w.unresolved || other.unresolved,
+	}
+}
+
 // needsMac follows local reusable workflows at the same commit. A release
 // can have only Linux jobs of its own and delegate every Mac job.
-func needsMac(files map[string]string, file string, load func(string) (string, error)) (macRequirement, error) {
+func needsMac(files map[string]string, file string, load func(string) (string, error)) (macWork, error) {
 	seen := make(map[string]bool)
-	var visit func(string) (macRequirement, error)
-	visit = func(name string) (macRequirement, error) {
+	resolved := make(map[string]macWork)
+	var visit func(string) (macWork, error)
+	visit = func(name string) (macWork, error) {
+		if work, ok := resolved[name]; ok {
+			return work, nil
+		}
 		if seen[name] {
-			return noMac, nil
+			return macWork{}, fmt.Errorf("%s: recursive reusable workflow", name)
 		}
 		if len(seen) >= 100 {
-			return noMac, fmt.Errorf("%s: too many reusable workflows", file)
+			return macWork{}, fmt.Errorf("%s: too many reusable workflows", file)
 		}
 		seen[name] = true
 		text, ok := files[name]
 		if !ok {
 			if load == nil {
-				return noMac, fmt.Errorf("missing workflow %s", name)
+				return macWork{}, fmt.Errorf("missing workflow %s", name)
 			}
 			var err error
 			text, err = load(name)
 			if err != nil {
-				return noMac, err
+				return macWork{}, err
 			}
 			files[name] = text
 		}
 		root, err := workflowRoot(text, name)
 		if err != nil {
-			return noMac, err
+			return macWork{}, err
 		}
 		if root["jobs"] == nil {
-			return noMac, nil
+			return macWork{}, nil
 		}
 		jobs, err := mapping(root["jobs"], name+".jobs")
 		if err != nil {
-			return noMac, err
+			return macWork{}, err
 		}
-		requirement := noMac
+		var requirement macWork
 		for key, node := range jobs {
 			job, err := mapping(node, name+".jobs."+key)
 			if err != nil {
-				return noMac, err
+				return macWork{}, err
 			}
 			if runner := job["runs-on"]; runner != nil {
-				requirement = max(requirement, macLabels(runner, job["strategy"]))
+				kind := macLabels(runner, job["strategy"])
+				if kind != noMac {
+					width := matrixWidth(job["strategy"], runner)
+					requirement = requirement.add(macWork{kind: kind, jobs: width, unresolved: width == 0})
+				}
 			}
 			if uses := job["uses"]; uses != nil {
 				path := strings.TrimPrefix(aliasTarget(uses).Value, "./")
 				if !strings.HasPrefix(aliasTarget(uses).Value, "./") || !workflow.MatchString(path) {
 					// A remote callee can choose a Mac without exposing its
 					// runner in this repository's workflow.
-					requirement = max(requirement, unknownMac)
+					requirement = requirement.add(macWork{kind: unknownMac, unresolved: true})
 					continue
 				}
 				mac, err := visit(strings.TrimPrefix(path, ".github/workflows/"))
 				if err != nil {
-					return noMac, err
+					return macWork{}, err
 				}
-				requirement = max(requirement, mac)
+				if job["strategy"] != nil && mac.kind != noMac {
+					width := matrixWidth(job["strategy"], nil)
+					mac.jobs *= width
+					mac.unresolved = mac.unresolved || width == 0
+				}
+				requirement = requirement.add(mac)
 			}
 		}
+		resolved[name] = requirement
 		return requirement, nil
 	}
 	return visit(file)
+}
+
+// Count the Cartesian product before dispatch. Includes may add rows;
+// exclusions only reduce the count. Dynamic matrices reserve the whole budget.
+func matrixWidth(strategy, runner *yaml.Node) int {
+	if strategy == nil {
+		return 1
+	}
+	fields, err := mapping(strategy, "strategy")
+	if err != nil {
+		return 0
+	}
+	if fields["matrix"] == nil {
+		return 1
+	}
+	matrix, err := mapping(fields["matrix"], "matrix")
+	if err != nil {
+		return 0
+	}
+	width, extra := 1, 0
+	var runnerKey string
+	if runner != nil {
+		runnerKey = matrixKey(aliasTarget(runner).Value)
+	}
+	for key, axis := range matrix {
+		if key == "exclude" {
+			continue
+		}
+		values := aliasTarget(axis)
+		if values.Kind != yaml.SequenceNode || len(values.Content) == 0 {
+			return 0
+		}
+		if key == "include" {
+			extra = len(values.Content)
+			continue
+		}
+		count := len(values.Content)
+		if key == runnerKey {
+			count = 0
+			for _, value := range values.Content {
+				if macLabels(value, nil) != noMac {
+					count++
+				}
+			}
+		}
+		width *= count
+		if width > 256 {
+			return 0
+		}
+	}
+	if len(matrix) == 1 && matrix["include"] != nil {
+		return extra
+	}
+	return width + extra
+}
+
+func (w macWork) reservation(capacity int) int {
+	if w.unresolved {
+		return max(w.jobs, capacity)
+	}
+	return w.jobs
 }
 
 func macLabels(node, strategy *yaml.Node) macRequirement {
@@ -118,14 +214,22 @@ func macLabels(node, strategy *yaml.Node) macRequirement {
 	return unknownMac
 }
 
+func matrixKey(value string) string {
+	expr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(value, "${{"), "}}"))
+	key, ok := strings.CutPrefix(expr, "matrix.")
+	if !ok || strings.Contains(key, ".") {
+		return ""
+	}
+	return key
+}
+
 func matrixRunner(value string, strategy *yaml.Node) macRequirement {
 	// Only a simple matrix key with a known set of values is resolvable.
 	if strategy == nil {
 		return unknownMac
 	}
-	expr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(value, "${{"), "}}"))
-	key, ok := strings.CutPrefix(expr, "matrix.")
-	if !ok || strings.Contains(key, ".") {
+	key := matrixKey(value)
+	if key == "" {
 		return unknownMac
 	}
 	fields, _ := mapping(strategy, "strategy")

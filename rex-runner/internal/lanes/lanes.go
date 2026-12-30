@@ -33,6 +33,7 @@ type Triggers struct {
 
 // Lane is one workflow file a merge starts.
 type Lane struct {
+	work macWork
 	File string `json:"file"`
 	Mac  bool   `json:"mac,omitempty"`
 	// Dispatch: head's copy of the file has workflow_dispatch, so it can run on a branch before the merge.
@@ -144,7 +145,7 @@ func Lanes(workflows map[string]string, files []string, branch string) ([]Lane, 
 			if err != nil {
 				return nil, err
 			}
-			found = append(found, Lane{File: file, Dispatch: t.Dispatch, Mac: mac != noMac})
+			found = append(found, Lane{File: file, Dispatch: t.Dispatch, Mac: mac.kind != noMac, work: mac})
 		}
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].File < found[j].File })
@@ -170,7 +171,8 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 				}
 				out.Dispatch = t.Dispatch
 				mac, err := needsMac(head, lane.File, nil)
-				out.Mac = mac != noMac
+				out.Mac = mac.kind != noMac
+				out.work = mac
 				if err != nil {
 					return nil, err
 				}
