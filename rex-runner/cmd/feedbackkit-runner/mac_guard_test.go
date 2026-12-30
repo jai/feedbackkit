@@ -102,8 +102,8 @@ func TestPRHub212GuardBackoff(t *testing.T) {
 		active bool
 		want   time.Duration
 	}{
-		{false, time.Minute}, {false, 2 * time.Minute}, {false, 5 * time.Minute},
-		{false, 5 * time.Minute}, {true, time.Minute}, {false, time.Minute}, {false, 2 * time.Minute},
+		{false, time.Minute}, {false, 2 * time.Minute}, {false, 2 * time.Minute},
+		{false, 2 * time.Minute}, {true, time.Minute}, {false, time.Minute}, {false, 2 * time.Minute},
 	} {
 		if got := schedule.next(step.active); got != step.want {
 			t.Fatalf("active=%t: delay %v, want %v", step.active, got, step.want)
@@ -112,36 +112,109 @@ func TestPRHub212GuardBackoff(t *testing.T) {
 }
 
 func TestPRHub212GuardConditionalLists(t *testing.T) {
-	const body = `{"total_count":0,"workflow_runs":[]}`
+	const empty = `{"total_count":0,"workflow_runs":[]}`
+	const changed = `{"total_count":1,"workflow_runs":[{"id":42}]}`
+	var calls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tag := `W/"` + r.URL.Query().Get("status") + `"`
-		if r.Header.Get("Authorization") != "Bearer test" {
-			t.Error("missing app authentication")
+		if r.Header.Get("Authorization") != "Bearer test" || r.UserAgent() != "feedbackkit-runner" {
+			t.Error("missing app authentication or runner user agent")
 		}
-		if match := r.Header.Get("If-None-Match"); match != "" {
-			if match != tag {
-				t.Errorf("wrong validator: %q", match)
-			}
+		status := r.URL.Query().Get("status")
+		tag := `W/"` + status + `"`
+		body := empty
+		calls++
+		if calls > 4 && status == "queued" {
+			tag = `W/"updated"`
+			body = changed
+		}
+		if match := r.Header.Get("If-None-Match"); match == tag {
 			w.WriteHeader(http.StatusNotModified)
 			return
+		} else if calls > 2 && match != `W/"`+status+`"` {
+			t.Errorf("wrong validator: %q", match)
 		}
 		w.Header().Set("ETag", tag)
 		fmt.Fprint(w, body)
 	}))
 	defer server.Close()
 	cache := newGuardLists(server.URL + "/")
-	for pass := 0; pass < 2; pass++ {
+	for pass, want := range []int{0, 2, 1, 2} {
 		api := &poolAPI{ctx: context.Background(), clients: map[string]lanes.API{"o/r": &ghLanesAPI{tok: "test"}}, lists: cache}
 		for _, status := range []string{"queued", "waiting"} {
 			path := "repos/o/r/actions/runs?status=" + status + "&per_page=100&page=1"
 			got, err := api.Get(path, "")
+			body := empty
+			if pass >= 2 && status == "queued" {
+				body = changed
+			}
 			if err != nil || string(got) != body {
 				t.Fatalf("pass %d: %s, %v", pass, got, err)
 			}
 		}
-		if api.gets != 2 || api.unchanged != pass*2 {
+		if api.gets != 2 || api.unchanged != want {
 			t.Fatalf("pass %d: %d GETs, %d unchanged", pass, api.gets, api.unchanged)
 		}
+	}
+}
+
+func TestPRHub212GuardPollSchedule(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const repo = "o/r"
+	old := newLanesAPI
+	t.Cleanup(func() { newLanesAPI = old; lanesTokens.Delete(repo) })
+	newLanesAPI = func(ctx context.Context, repo string) lanes.API {
+		return &ghLanesAPI{ctx: ctx, repo: repo, tok: "test"}
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		header string
+	}{
+		{"idle", 200, ""}, {"expired token", 401, ""}, {"primary limit", 403, "X-RateLimit-Reset"}, {"secondary limit", 429, "Retry-After"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lanesTokens.Store(repo, cachedLanesToken{value: "test", until: time.Now().Add(time.Hour)})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch tc.header {
+				case "X-RateLimit-Reset":
+					w.Header().Set(tc.header, fmt.Sprint(time.Now().Add(10*time.Minute).Unix()))
+				case "Retry-After":
+					w.Header().Set(tc.header, "600")
+				}
+				w.WriteHeader(tc.status)
+				if tc.status == 200 {
+					fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+					return
+				}
+				fmt.Fprint(w, `{"message":"request refused"}`)
+			}))
+			defer server.Close()
+			s := guardSchedule{lists: newGuardLists(server.URL + "/")}
+			poll := func() { s.poll(context.Background(), config.Config{}, nil, []string{repo}, lanes.MacPool{Fallback: 3}) }
+			poll()
+			switch tc.status {
+			case 200:
+				if s.skip != 0 || !s.due() {
+					t.Fatal("first idle pass should wait one tick")
+				}
+				poll()
+				if s.skip != 1 || s.due() || !s.due() {
+					t.Fatal("two-minute delay should skip exactly one tick")
+				}
+			case 401:
+				if _, ok := lanesTokens.Load(repo); ok {
+					t.Fatal("expired token retained")
+				}
+				if !s.due() {
+					t.Fatal("retry with a new token next minute")
+				}
+			default:
+				if s.due() || s.due() {
+					t.Fatal("polling during GitHub cooldown")
+				}
+			}
+		})
 	}
 }
 
