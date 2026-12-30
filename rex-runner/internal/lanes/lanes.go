@@ -34,6 +34,7 @@ type Triggers struct {
 // Lane is one workflow file a merge starts.
 type Lane struct {
 	File string `json:"file"`
+	Mac  bool   `json:"mac,omitempty"`
 	// Dispatch: head's copy of the file has workflow_dispatch, so it can run on a branch before the merge.
 	Dispatch bool `json:"dispatch"`
 	// BaseOnly: only base has this file (the diff deletes or renames it), so it can't be dispatched at head.
@@ -139,7 +140,11 @@ func Lanes(workflows map[string]string, files []string, branch string) ([]Lane, 
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		if runs {
-			found = append(found, Lane{File: file, Dispatch: t.Dispatch})
+			mac, err := needsMac(workflows, file, nil)
+			if err != nil {
+				return nil, err
+			}
+			found = append(found, Lane{File: file, Dispatch: t.Dispatch, Mac: mac})
 		}
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].File < found[j].File })
@@ -164,6 +169,10 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 					return nil, err
 				}
 				out.Dispatch = t.Dispatch
+				out.Mac, err = needsMac(head, lane.File, nil)
+				if err != nil {
+					return nil, err
+				}
 			}
 			byFile[lane.File] = out
 		}
@@ -179,23 +188,31 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 // ParseTriggers decodes the entire YAML document, including anchors and aliases,
 // then reads only the event names and push filters used to determine lanes.
 // An unsupported shape is an error, so a lane is never dropped by a misreading.
-func ParseTriggers(text, file string) (Triggers, error) {
+func workflowRoot(text, file string) (map[string]*yaml.Node, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var document, extra yaml.Node
 	if err := decoder.Decode(&document); err != nil {
-		return Triggers{}, fmt.Errorf("%s: invalid workflow YAML: %w", file, err)
+		return nil, fmt.Errorf("%s: invalid workflow YAML: %w", file, err)
 	}
 	if err := decoder.Decode(&extra); err == nil {
-		return Triggers{}, fmt.Errorf("%s: expected a single YAML document", file)
+		return nil, fmt.Errorf("%s: expected a single YAML document", file)
 	} else if err != io.EOF {
-		return Triggers{}, fmt.Errorf("%s: invalid workflow YAML: %w", file, err)
+		return nil, fmt.Errorf("%s: invalid workflow YAML: %w", file, err)
 	}
 	if len(document.Content) != 1 {
-		return Triggers{}, fmt.Errorf("%s: no top-level on:", file)
+		return nil, fmt.Errorf("%s: no top-level on:", file)
 	}
 	root, err := mapping(document.Content[0], "workflow")
 	if err != nil {
-		return Triggers{}, fmt.Errorf("%s: %w", file, err)
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return root, nil
+}
+
+func ParseTriggers(text, file string) (Triggers, error) {
+	root, err := workflowRoot(text, file)
+	if err != nil {
+		return Triggers{}, err
 	}
 	on, ok := root["on"]
 	if !ok {

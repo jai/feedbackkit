@@ -2,6 +2,7 @@ package lanes
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,14 +30,15 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 			f := newFake("main")
 			base := f.commit("main", map[string]string{".github/workflows/check.yml": macWorkflow212})
 			head := f.commit("ci/new", map[string]string{".github/workflows/check.yml": macWorkflow212, "file": "change"}, base)
-			other := f.commit(tc.ref, map[string]string{".github/workflows/other.yml": "on: push\njobs:\n  check:\n    runs-on: " + tc.runner})
+			other := f.commit("other", map[string]string{".github/workflows/other.yml": "on: push\njobs:\n  check:\n    runs-on: " + tc.runner})
 			f.runs["repos/o/r/actions/runs?status="+tc.status+"&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":%q,"head_branch":%q,"head_sha":%q,"path":".github/workflows/other.yml","status":%q,"created_at":"2026-01-01T00:00:00Z"}]}`, tc.event, tc.ref, other, tc.status)
 			for _, status := range []string{"queued", "waiting", "in_progress"} {
-				path := "repos/o/r/actions/runs?status="+status+"&per_page=100&page=1"
+				path := "repos/o/r/actions/runs?status=" + status + "&per_page=100&page=1"
 				if f.runs[path] == "" {
 					f.runs[path] = `{"total_count":0,"workflow_runs":[]}`
 				}
 			}
+			f.runs["repos/o/r/contents/.github/workflows/other.yml?ref="+other] = f.commits[other].files[".github/workflows/other.yml"]
 			f.postResp = func(string, []byte) ([]byte, error) {
 				return []byte(`{"workflow_run_id":99}`), nil
 			}
@@ -44,13 +46,126 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func(){})
+			_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func() {})
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || len(f.posts) != 0 {
 					t.Fatalf("want refusal naming %s before any dispatch, got %v, posts %v", tc.refusal, err, f.posts)
 				}
 			} else if err != nil || len(f.posts) != 1 {
 				t.Fatalf("want one dispatch, got %v, posts %v", err, f.posts)
+			}
+		})
+	}
+}
+
+func TestPRHub212MacLabels(t *testing.T) {
+	for _, tc := range []struct {
+		runner string
+		mac    bool
+	}{
+		{"macOS-15", true},
+		{"[self-hosted, Xcode-27]", true},
+		{"{group: build, labels: [self-hosted, macOS]}", true},
+		{"ubuntu-latest", false},
+		{"[linux, no-macos]", false},
+		{"windows-latest", false},
+	} {
+		t.Run(tc.runner, func(t *testing.T) {
+			text := "on: push\njobs:\n  check:\n    runs-on: " + tc.runner + "\n    steps:\n      - run: echo macos-latest"
+			found, err := Lanes(map[string]string{"check.yml": text}, nil, "main")
+			if err != nil || len(found) != 1 || found[0].Mac != tc.mac {
+				t.Fatalf("want Mac=%t, got %+v, %v", tc.mac, found, err)
+			}
+		})
+	}
+}
+
+func TestPRHub212RefuseTwoMacLanesBeforeAnyPost(t *testing.T) {
+	f := newFake("main")
+	head := f.commit("ci/new", map[string]string{
+		".github/workflows/a.yml":     macWorkflow212,
+		".github/workflows/b.yml":     macWorkflow212,
+		".github/workflows/linux.yml": strings.Replace(macWorkflow212, "xcode-27", "ubuntu-latest", 1),
+	})
+	result, err := Read(f, f.repo, head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, time.Now, func() {})
+	if err == nil || !strings.Contains(err.Error(), "Mac") || len(f.posts) != 0 {
+		t.Fatalf("want a Mac budget refusal before any POST, got %v, %v", err, f.posts)
+	}
+}
+
+func TestPRHub212Guard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release bool
+		started bool
+		changed bool
+		want    []int64
+	}{
+		{"keep oldest", false, false, false, []int64{3, 2}},
+		{"release takes priority", true, false, false, []int64{3, 2, 1}},
+		{"queued run with running matrix job", false, true, false, []int64{2, 1}},
+		{"job starts after listing", false, false, true, []int64{2, 1}},
+		{"release with running matrix job", true, true, false, []int64{2, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake("main")
+			sha := f.commit("head", map[string]string{
+				".github/workflows/check.yml":   macWorkflow212,
+				".github/workflows/release.yml": "on: push\njobs:\n  checks:\n    uses: ./.github/workflows/check.yml",
+			})
+			for path, text := range f.commits[sha].files {
+				f.runs["repos/o/r/contents/"+path+"?ref="+sha] = text
+			}
+			var queued []string
+			for _, id := range []int{2, 1, 3, 4, 5, 6} {
+				event, branch := "workflow_dispatch", fmt.Sprintf("ci/%d", id)
+				switch id {
+				case 4:
+					branch = "main"
+				case 5:
+					event, branch = "push", "main"
+				case 6:
+					event, branch = "push", "v1.2.3"
+				}
+				run := fmt.Sprintf(`{"id":%d,"event":%q,"head_branch":%q,"head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:0%dZ","path":".github/workflows/check.yml"}`, id, event, branch, sha, id)
+				queued = append(queued, run)
+				path := fmt.Sprintf("repos/o/r/actions/runs/%d", id)
+				f.runs[path] = run
+				if tc.changed && id == 3 {
+					f.runs[path] = strings.Replace(run, `"queued"`, `"in_progress"`, 1)
+				}
+				f.runs["repos/o/r/git/ref/heads/"+branch] = fmt.Sprintf(`{"ref":"refs/heads/%s"}`, branch)
+				jobs := `{"total_count":2,"jobs":[{"status":"queued"},{"status":"queued"}]}`
+				if tc.started && id == 3 {
+					jobs = `{"total_count":2,"jobs":[{"status":"queued"},{"status":"in_progress"}]}`
+				}
+				f.runs[path+"/jobs?per_page=100&page=1"] = jobs
+			}
+			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":6,"workflow_runs":[%s]}`, strings.Join(queued, ","))
+			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
+			waiting := `{"total_count":0,"workflow_runs":[]}`
+			if tc.release {
+				waiting = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":7,"event":"push","head_branch":"rc-ios-v1","head_sha":%q,"path":".github/workflows/release.yml","status":"waiting"}]}`, sha)
+			}
+			f.runs["repos/o/r/actions/runs?status=waiting&per_page=100&page=1"] = waiting
+			var got []int64
+			err := GuardMac(f, f.repo, func(c Cancellation) {
+				got = append(got, c.ID)
+				if c.Branch != fmt.Sprintf("ci/%d", c.ID) || c.Reason == "" {
+					t.Errorf("incomplete notice: %+v", c)
+				}
+			})
+			if err != nil || !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) {
+				t.Fatalf("want cancellations %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
+			}
+			for i, id := range tc.want {
+				if !strings.HasPrefix(f.posts[i], fmt.Sprintf("repos/o/r/actions/runs/%d/cancel ", id)) {
+					t.Errorf("unexpected POST %s", f.posts[i])
+				}
 			}
 		})
 	}

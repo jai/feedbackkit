@@ -273,6 +273,21 @@ effects (release, deploy, publish, notify, upload, sync, cleanup) are never disp
 jai/prhub, which this matches otherwise, dispatches only `test-*` and `lint-*`. Every push lane in this repo has
 `workflow_dispatch`, and a unit test keeps it that way.
 
+For a builder branch, `lanes --dispatch` allows one Mac workflow run per repository across all builders.
+A second Mac lane in the same batch, an active builder Mac run, or a queued or waiting Mac release
+blocks the whole batch before any dispatch. Linux-only batches skip this check. The runner reads job
+`runs-on` labels at the run's commit, including local reusable workflows. The limit is per repo because
+GitHub exposes the queue by repository. Repositories sharing a runner pool can still compete.
+
+`serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
+is off so an operator can choose which queues the runner may change. Every minute the guard checks for
+direct dispatches, keeps the oldest builder run if a slot is free, and requests cancellation of the newest
+excess queued runs. A queued release reserves the slot. The guard rereads the run and all its jobs before
+each request. A started job protects the entire run. GitHub has no atomic queued-only cancellation, so a job
+can still start between the last read and the request. The guard logs each request and sends its ID and reason
+to the matching builder's Rex tab, or to the coordinator inbox when ownership is ambiguous.
+It never cancels a push run or a dispatch on main or the default branch.
+
 Use `spawn --kind feature|fix|read-only` for task-specific defaults. Feedback triage supplies feature or fix when the
 caller leaves the kind out. Features default to Codex GPT-6.3 Astra, high reasoning, and the standard service tier.
 Fix and read-only tasks default to Codex GPT-6.2 Sol. Explicit agent, model, and effort overrides still apply.
