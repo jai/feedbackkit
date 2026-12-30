@@ -198,24 +198,33 @@ func guardListError(path, token string, resp *http.Response) error {
 		return err
 	}
 	now := time.Now()
-	var until time.Time
-	if reset, e := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); e == nil {
-		until = time.Unix(reset, 0)
-	}
-	retry := resp.Header.Get("Retry-After")
-	retryAt, e := http.ParseTime(retry)
-	if seconds, parseErr := strconv.ParseInt(retry, 10, 32); parseErr == nil && seconds > 0 {
-		retryAt = now.Add(time.Duration(seconds) * time.Second)
-	} else if e != nil {
-		retryAt = time.Time{}
-	}
-	if retryAt.After(until) {
-		until = retryAt
-	}
+	until := guardRetryTime(now, resp, message)
 	if until.After(now) {
 		return &guardRateLimit{err: err, until: until}
 	}
 	return err
+}
+
+// A reset header accompanies ordinary responses too. Only an exhausted
+// primary quota makes the reset authoritative.
+func guardRetryTime(now time.Time, resp *http.Response, message string) time.Time {
+	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			return time.Unix(reset, 0)
+		}
+	}
+	if retry := resp.Header.Get("Retry-After"); retry != "" {
+		if seconds, err := strconv.ParseInt(retry, 10, 32); err == nil && seconds >= 0 {
+			return now.Add(time.Duration(seconds) * time.Second)
+		}
+		if date, err := http.ParseTime(retry); err == nil {
+			return date
+		}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || strings.Contains(strings.ToLower(message), "secondary rate limit") {
+		return now.Add(time.Minute)
+	}
+	return time.Time{}
 }
 
 type guardSchedule struct {
