@@ -1,0 +1,289 @@
+package lanes
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+type runStatus string
+
+const (
+	queued     runStatus = "queued"
+	waiting    runStatus = "waiting"
+	inProgress runStatus = "in_progress"
+)
+
+type runEvent string
+
+const (
+	dispatchEvent runEvent = "workflow_dispatch"
+	pushEvent     runEvent = "push"
+)
+
+type activeRun struct {
+	ID      int64     `json:"id"`
+	Event   runEvent  `json:"event"`
+	Status  runStatus `json:"status"`
+	Branch  string    `json:"head_branch"`
+	SHA     string    `json:"head_sha"`
+	Path    string    `json:"path"`
+	Created time.Time `json:"created_at"`
+}
+
+var releaseTag = regexp.MustCompile(`^(rc-|release[-/]|v[0-9]|[a-z][a-z0-9-]*-v[0-9]|[0-9]+\.[0-9]+)`)
+
+func (r activeRun) builder(defaultBranch string) bool {
+	return r.Event == dispatchEvent && r.Branch != "" && r.Branch != "main" && r.Branch != defaultBranch &&
+		!strings.HasPrefix(r.Branch, "refs/tags/") && !releaseTag.MatchString(r.Branch)
+}
+
+func (r activeRun) release() bool {
+	return r.Event == pushEvent && releaseTag.MatchString(strings.TrimPrefix(r.Branch, "refs/tags/"))
+}
+
+func (r activeRun) description() string {
+	return fmt.Sprintf("run %d (%s, %s, %s)", r.ID, r.Branch, r.Path, r.Status)
+}
+
+type macBudget struct {
+	builders []activeRun
+	release  *activeRun
+}
+
+func (b macBudget) refusal() string {
+	if b.release != nil {
+		return "release needs a Mac: " + b.release.description()
+	}
+	if len(b.builders) > 0 {
+		return "one builder Mac run already in flight: " + b.builders[0].description()
+	}
+	return ""
+}
+
+func checkMacDispatch(api API, repo, ref string, found []Lane) error {
+	var names []string
+	for _, lane := range found {
+		if lane.Mac {
+			names = append(names, lane.File)
+		}
+	}
+	if len(names) == 0 || ref == "main" {
+		return nil
+	}
+	if len(names) > 1 {
+		return fmt.Errorf("nothing was started: one builder Mac run allowed in %s, requested %s", repo, strings.Join(names, ", "))
+	}
+	budget, err := readMacBudget(api, repo)
+	if err != nil {
+		return fmt.Errorf("nothing was started: cannot verify Mac budget in %s: %w", repo, err)
+	}
+	if reason := budget.refusal(); reason != "" {
+		return fmt.Errorf("nothing was started: Mac budget in %s: %s", repo, reason)
+	}
+	return nil
+}
+
+func readMacBudget(api API, repo string) (macBudget, error) {
+	var info struct {
+		Default string `json:"default_branch"`
+	}
+	if err := getJSON(api, "repos/"+repo, &info); err != nil {
+		return macBudget{}, err
+	}
+	if info.Default == "" {
+		return macBudget{}, fmt.Errorf("%s has no default branch", repo)
+	}
+	var budget macBudget
+	seen := make(map[int64]bool)
+	files := make(map[string]map[string]string)
+	// Read queued first. A run that moves to in_progress between pages still
+	// consumes one slot, and the guard checks its current state again.
+	for _, status := range []runStatus{queued, waiting, inProgress} {
+		for page := 1; ; page++ {
+			var list struct {
+				Total int         `json:"total_count"`
+				Runs  []activeRun `json:"workflow_runs"`
+			}
+			path := fmt.Sprintf("repos/%s/actions/runs?status=%s&per_page=100&page=%d", repo, status, page)
+			if err := getJSON(api, path, &list); err != nil {
+				return macBudget{}, err
+			}
+			for _, r := range list.Runs {
+				if seen[r.ID] || (!r.builder(info.Default) && !r.release()) {
+					continue
+				}
+				seen[r.ID] = true
+				if r.ID <= 0 || !fullSHA.MatchString(r.SHA) || !workflow.MatchString(r.Path) || r.Created.IsZero() {
+					return macBudget{}, fmt.Errorf("incomplete workflow run %d", r.ID)
+				}
+				if files[r.SHA] == nil {
+					files[r.SHA] = make(map[string]string)
+				}
+				mac, err := needsMac(files[r.SHA], strings.TrimPrefix(r.Path, ".github/workflows/"), func(name string) (string, error) {
+					raw, err := api.Get("repos/"+repo+"/contents/.github/workflows/"+name+"?ref="+r.SHA, "application/vnd.github.raw+json")
+					return string(raw), err
+				})
+				if err != nil {
+					return macBudget{}, fmt.Errorf("run %d: %w", r.ID, err)
+				}
+				if !mac {
+					continue
+				}
+				if r.builder(info.Default) {
+					budget.builders = append(budget.builders, r)
+				} else if r.Status == queued || r.Status == waiting {
+					budget.release = &r
+				} else if r.Status == inProgress {
+					jobs, err := runJobs(api, repo, r.ID)
+					if err != nil {
+						return macBudget{}, err
+					}
+					for _, job := range jobs {
+						if job.waitingForMac() {
+							budget.release = &r
+							break
+						}
+					}
+				}
+			}
+			if page*100 >= list.Total && len(list.Runs) < 100 {
+				break
+			}
+			if page >= 10 || len(list.Runs) == 0 {
+				return macBudget{}, fmt.Errorf("incomplete %s run listing for %s", status, repo)
+			}
+		}
+	}
+	return budget, nil
+}
+
+type runJob struct {
+	Status   runStatus `json:"status"`
+	RunnerID int64     `json:"runner_id"`
+	Labels   []string  `json:"labels"`
+}
+
+func (j runJob) waitingForMac() bool {
+	if j.Status != queued && j.Status != waiting {
+		return false
+	}
+	for _, label := range j.Labels {
+		if macRunner.MatchString(label) {
+			return true
+		}
+	}
+	return false
+}
+
+func runJobs(api API, repo string, id int64) ([]runJob, error) {
+	var jobs []runJob
+	for page := 1; page <= 10; page++ {
+		var list struct {
+			Total int      `json:"total_count"`
+			Jobs  []runJob `json:"jobs"`
+		}
+		path := fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100&page=%d", repo, id, page)
+		if err := getJSON(api, path, &list); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, list.Jobs...)
+		if len(jobs) == list.Total && len(jobs) > 0 {
+			return jobs, nil
+		}
+		if len(list.Jobs) == 0 {
+			break
+		}
+	}
+	return nil, fmt.Errorf("run %d: incomplete job listing", id)
+}
+
+// Cancellation is emitted only after GitHub accepts the cancel request.
+type Cancellation struct {
+	ID     int64
+	Branch string
+	Reason string
+}
+
+// GuardMac removes the newest excess dispatches. A run already doing work
+// consumes the slot regardless of age, even when GitHub calls it queued.
+func GuardMac(api API, repo string, notify func(Cancellation)) error {
+	budget, err := readMacBudget(api, repo)
+	if err != nil {
+		return err
+	}
+	limit := 1
+	reason := "only one builder Mac run allowed"
+	if budget.release != nil {
+		limit = 0
+		reason = budget.refusal()
+	}
+	excess := len(budget.builders) - limit
+	if excess <= 0 {
+		return nil
+	}
+	sort.Slice(budget.builders, func(i, j int) bool {
+		a, b := budget.builders[i], budget.builders[j]
+		if a.Created.Equal(b.Created) {
+			return a.ID > b.ID
+		}
+		return a.Created.After(b.Created)
+	})
+	var failures []error
+	for _, r := range budget.builders {
+		if excess == 0 {
+			break
+		}
+		if r.Status != queued {
+			continue
+		}
+		cancelled, err := cancelQueued(api, repo, r)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("run %d: %w", r.ID, err))
+			continue
+		}
+		if cancelled {
+			excess--
+			notify(Cancellation{ID: r.ID, Branch: r.Branch, Reason: reason})
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func cancelQueued(api API, repo string, r activeRun) (bool, error) {
+	// A dispatch may target a tag. Require an actual branch before acting.
+	var ref struct {
+		Ref string `json:"ref"`
+	}
+	if err := getJSON(api, "repos/"+repo+"/git/ref/heads/"+r.Branch, &ref); err != nil {
+		return false, err
+	}
+	if ref.Ref != "refs/heads/"+r.Branch {
+		return false, nil
+	}
+	path := fmt.Sprintf("repos/%s/actions/runs/%d", repo, r.ID)
+	var current activeRun
+	if err := getJSON(api, path, &current); err != nil {
+		return false, err
+	}
+	if current.Status != queued || current.ID != r.ID || current.Event != dispatchEvent || current.Branch != r.Branch || current.SHA != r.SHA {
+		return false, nil
+	}
+	// GitHub can still report queued while a matrix sibling is running.
+	// Read every job immediately before the POST. A queued job may have
+	// a started_at timestamp even before a runner has accepted it.
+	jobs, err := runJobs(api, repo, r.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, job := range jobs {
+		if job.Status != queued || job.RunnerID != 0 {
+			return false, nil
+		}
+	}
+	_, err = api.Post(path+"/cancel", nil)
+	return err == nil, err
+}

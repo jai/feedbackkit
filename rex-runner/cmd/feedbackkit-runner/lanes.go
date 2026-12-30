@@ -100,7 +100,8 @@ func cmdLanes(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 Lists every workflow whose on.push filter matches the default branch and the base...head diff (a squash merge's
 files): what a merge to the default branch starts. Lanes without workflow_dispatch can't run before the merge and are
 flagged. --dispatch runs them all on --ref (a pushed branch at head) and prints the run ids, or starts none when any
-lane can't be dispatched or --ref isn't at --head; workflows named for side effects (release, deploy, publish, notify,
+lane can't be dispatched or --ref isn't at --head.
+Mac builder lanes need an open slot in the repo and no queued release. Workflows named for side effects (release, deploy, publish, notify,
 upload, sync, cleanup) are never dispatched, unless the name starts with test- or lint- (lint-release-clock.yml runs).`)
 		fs.PrintDefaults()
 	}
@@ -153,6 +154,8 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 			fmt.Fprintf(stdout, "%s\tonly in base: this diff removes it\n", l.File)
 		case !l.Dispatch:
 			fmt.Fprintf(stdout, "%s\tNO workflow_dispatch: can't run before the merge\n", l.File)
+		case l.Mac:
+			fmt.Fprintf(stdout, "%s\tMac\n", l.File)
 		default:
 			fmt.Fprintln(stdout, l.File)
 		}

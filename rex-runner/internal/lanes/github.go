@@ -316,6 +316,9 @@ func Dispatch(api API, repo, ref, head string, found []Lane, now func() time.Tim
 	if at != head {
 		return nil, fmt.Errorf("nothing was started: %s is at %s, not the head %s", ref, at[:12], head[:12])
 	}
+	if err := checkMacDispatch(api, repo, ref, found); err != nil {
+		return nil, err
+	}
 	var runs []Run
 	var failed []string
 	for _, l := range found {

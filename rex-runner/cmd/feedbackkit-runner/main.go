@@ -2092,8 +2092,13 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	reapEvery := fs.Duration("reap-every", 10*time.Minute, "periodic deterministic reaper interval")
 	reapTTL := fs.Duration("reap-ttl", 24*time.Hour, "idle TTL before reaping")
 	reapMaxPerTick := fs.Int("reap-max-per-tick", 8, "maximum eligible runs reaped per serve tick")
+	guardFlag := fs.String("mac-guard-repos", "", "comma-separated owner/repo list for queued Mac dispatch cancellation (default off)")
 	stallAfter := fs.Duration("builder-stall-after", defaultBuilderStallAfter, "time without pane changes or transcript growth before reporting a stalled builder")
 	_ = fs.Parse(args)
+	guardRepos, err := macGuardRepos(*guardFlag)
+	if err != nil {
+		return err
+	}
 	if *stallAfter <= 0 {
 		return errors.New("--builder-stall-after must be positive")
 	}
@@ -2310,6 +2315,13 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	defer syncReleasesTicker.Stop()
 	issueTicker := time.NewTicker(10 * time.Minute)
 	defer issueTicker.Stop()
+	var guardTick <-chan time.Time
+	if len(guardRepos) != 0 {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		guardTick = ticker.C
+	}
+	var guardBusy sync.Mutex
 	var issueBusy sync.Mutex
 	var syncReleasesBusy sync.Mutex
 	var reapBusy, filingBusy sync.Mutex
@@ -2375,6 +2387,13 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 				go func() { defer filingBusy.Unlock(); retryFilings(ctx, cur) }()
 			}
 			checkBuilders(ctx, cur, rc)
+		case <-guardTick:
+			if guardBusy.TryLock() {
+				go func(c config.Config) {
+					defer guardBusy.Unlock()
+					runMacGuard(ctx, c, rc, guardRepos)
+				}(getCfg())
+			}
 		case <-syncReleasesTicker.C:
 			cur := getCfg()
 			if cur.WorkerURL != "" && cur.RunnerToken != "" && syncReleasesBusy.TryLock() {
