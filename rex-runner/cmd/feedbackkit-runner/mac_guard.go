@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -59,9 +62,6 @@ func runMacGuard(ctx context.Context, cfg config.Config, rc *rex.Client, repos [
 		}
 	}
 	for _, m := range runs {
-		if !m.IsWorking() || m.RexSessionID == "" || m.RexBlockID == "" {
-			continue
-		}
 		if err := drainMacNotices(ctx, cfg, rc, m); err != nil {
 			log.Printf("Mac guard: builder %s: %v", m.ChatID, err)
 		}
@@ -78,7 +78,7 @@ func queueMacNotice(cfg config.Config, runs []state.RunManifest, repo string, c 
 	ev := inbox.Event{Kind: "mac_ci_cancel", Repo: repo, Summary: fmt.Sprintf("Requested cancellation of queued Mac run %d on %q. %s.", c.ID, c.Branch, c.Reason)}
 	var owner *state.RunManifest
 	for _, m := range runs {
-		if !m.IsWorking() || !strings.EqualFold(m.Repo, repo) || m.Branch == "" {
+		if !m.IsWorking() || !strings.EqualFold(m.Repo, repo) || m.Branch == "" || m.RexSessionID == "" || m.RexBlockID == "" {
 			continue
 		}
 		// Validation branches often add a head suffix to ci/<builder branch>.
@@ -92,14 +92,17 @@ func queueMacNotice(cfg config.Config, runs []state.RunManifest, repo string, c 
 		}
 		owner = &m
 	}
-	if owner == nil {
-		// A direct gh dispatch may have no matching active builder.
-		ev.Kind = "builder_update"
-		_, _, err := appendRoutedEvent(cfg, ev)
-		return err
+	if owner != nil {
+		ev.ChatID = owner.ChatID
+		if _, err := macNoticeQueue(*owner).Append(ev); err == nil {
+			return nil
+		} else {
+			log.Printf("Mac guard: queue for %s: %v", owner.ChatID, err)
+		}
 	}
-	ev.ChatID = owner.ChatID
-	_, err := macNoticeQueue(*owner).Append(ev)
+	// A direct gh dispatch may have no matching active builder.
+	ev.Kind = "builder_update"
+	_, _, err := appendRoutedEvent(cfg, ev)
 	return err
 }
 
@@ -107,8 +110,9 @@ func queueMacNotice(cfg config.Config, runs []state.RunManifest, repo string, c 
 // as coordinator inboxes. A busy builder keeps its notice for the next tick.
 func drainMacNotices(ctx context.Context, cfg config.Config, rc *rex.Client, m state.RunManifest) error {
 	q := macNoticeQueue(m)
-	events, next, err := q.Pending()
-	if err != nil || len(events) == 0 {
+	if _, err := os.Stat(filepath.Join(q.Dir, q.Prefix+"inbox.jsonl")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	unlock, ok, err := lockDelivery(q)
@@ -116,19 +120,28 @@ func drainMacNotices(ctx context.Context, cfg config.Config, rc *rex.Client, m s
 		return err
 	}
 	defer unlock()
-	events, next, err = q.Pending()
+	events, next, err := q.Pending()
 	if err != nil || len(events) == 0 {
 		return err
 	}
 	fresh, err := state.Load(m.Dir)
-	if err != nil || !fresh.IsWorking() || fresh.ChatID != m.ChatID || fresh.RexSessionID != m.RexSessionID || fresh.RexBlockID != m.RexBlockID {
+	if err != nil {
 		return err
+	}
+	if !fresh.IsWorking() || fresh.ChatID != m.ChatID || fresh.RexSessionID == "" || fresh.RexBlockID == "" {
+		for _, ev := range events {
+			ev.Kind = "builder_update"
+			if _, _, err := appendRoutedEvent(cfg, ev); err != nil {
+				return err
+			}
+		}
+		return q.Ack(next)
 	}
 	client, err := builderClient(cfg, rc, fresh)
 	if err != nil {
 		return err
 	}
-	tab := rex.CreatedWindow{SessionID: m.RexSessionID, WindowID: m.RexWindowID, BlockID: m.RexBlockID}
+	tab := rex.CreatedWindow{SessionID: fresh.RexSessionID, WindowID: fresh.RexWindowID, BlockID: fresh.RexBlockID}
 	screen, err := client.Capture(ctx, tab.SessionID, tab.BlockID)
 	if err != nil || rex.DialogMarker(screen) != "" {
 		return err
