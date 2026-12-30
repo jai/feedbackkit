@@ -49,7 +49,11 @@ var (
 )
 
 func getJSON(api API, path string, out any) error {
-	raw, err := api.Get(path, "")
+	return readJSON(api.Get, path, out)
+}
+
+func readJSON(get func(string, string) ([]byte, error), path string, out any) error {
+	raw, err := get(path, "")
 	if err != nil {
 		return err
 	}
@@ -257,7 +261,7 @@ func Read(api API, repo, base, head string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	found, err := Union(baseFlows, headFlows, files, r.DefaultBranch)
+	found, err := union(api, baseFlows, headFlows, files, r.DefaultBranch)
 	if err != nil {
 		return Result{}, err
 	}
@@ -273,6 +277,7 @@ type Run struct {
 	File    string `json:"file"`
 	ID      int64  `json:"run_id"`
 	Waiting bool   `json:"waiting_for_mac,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 	URL     string `json:"url,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
@@ -318,9 +323,6 @@ func Dispatch(api API, repo, ref, head string, found []Lane, pool MacPool, now f
 		return nil, fmt.Errorf("nothing was started: %s is at %s, not the head %s", ref, at[:12], head[:12])
 	}
 	waiting, budgetErr := planMacDispatch(api, repo, ref, found, pool)
-	if budgetErr != nil {
-		return nil, budgetErr
-	}
 	var runs []Run
 	var failed []string
 	for _, l := range found {
@@ -341,7 +343,7 @@ func Dispatch(api API, repo, ref, head string, found []Lane, pool MacPool, now f
 	if len(failed) > 0 {
 		return runs, fmt.Errorf("dispatch on %s: %s", ref, strings.Join(failed, "; "))
 	}
-	return runs, nil
+	return runs, budgetErr
 }
 
 func dispatchOne(api API, repo, ref, head, file string, started time.Time, poll func()) (Run, error) {

@@ -59,11 +59,18 @@ func (p *poolAPI) client(path string) lanes.API {
 }
 
 func (p *poolAPI) Get(path, accept string) ([]byte, error) {
+	return p.get(path, accept, strings.Contains(path, "/actions/runs?status="))
+}
+
+// Only the budget snapshot revalidates jobs. Cancellation uses Get.
+func (p *poolAPI) GetJobList(path, accept string) ([]byte, error) {
+	return p.get(path, accept, true)
+}
+
+func (p *poolAPI) get(path, accept string, conditional bool) ([]byte, error) {
 	p.gets++
 	client := p.client(path)
-	// Only the polling lists may be revalidated. Run details, jobs,
-	// refs, capacity and all dispatch reads always use the fresh API.
-	if p.lists != nil && strings.Contains(path, "/actions/runs?status=") {
+	if p.lists != nil && conditional {
 		if app, ok := client.(interface{ appToken() string }); ok && app.appToken() != "" {
 			body, unchanged, err := p.lists.get(p.ctx, path, app.appToken())
 			if unchanged {
@@ -104,10 +111,12 @@ func macGuardRepos(flag string) ([]string, error) {
 type guardList struct {
 	etag string
 	body []byte
+	pass int
 }
 
 // guardBusy serializes every poll, including updates to these entries.
 type guardLists struct {
+	pass                int
 	client              http.Client
 	firstUsed, lastUsed string
 	rotations           int
@@ -155,6 +164,8 @@ func (lists *guardLists) get(ctx context.Context, path, token string) ([]byte, b
 		defer io.Copy(io.Discard, resp.Body)
 	}
 	if resp.StatusCode == http.StatusNotModified && cached.etag != "" {
+		cached.pass = lists.pass
+		lists.entries[path] = cached
 		return cached.body, true, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -168,7 +179,7 @@ func (lists *guardLists) get(ctx context.Context, path, token string) ([]byte, b
 		return nil, false, err
 	}
 	if etag := resp.Header.Get("ETag"); etag != "" {
-		lists.entries[path] = guardList{etag: etag, body: body}
+		lists.entries[path] = guardList{etag: etag, body: body, pass: lists.pass}
 	} else {
 		delete(lists.entries, path)
 	}
@@ -290,6 +301,12 @@ func (s *guardSchedule) poll(ctx context.Context, cfg config.Config, runs []stat
 		s.lists = newGuardLists("https://api.github.com/")
 	}
 	s.lists.firstUsed, s.lists.lastUsed, s.lists.rotations = "", "", 0
+	s.lists.pass++
+	for path, entry := range s.lists.entries {
+		if entry.pass < s.lists.pass-1 {
+			delete(s.lists.entries, path)
+		}
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
 	api := &poolAPI{ctx: checkCtx, clients: make(map[string]lanes.API), lists: s.lists}

@@ -291,21 +291,25 @@ against the same job limit. With three runners a two-device UI matrix runs alone
 One UI job leaves room for one short job, and two short jobs fit without UI.
 
 Dispatch counts matrix entries before posting and lists later lanes that lack room as
-waiting. Rerun with `--mac-lane file.yml` to start one lane. A static workflow wider
+waiting. Each waiting lane includes a reason in text and JSON. Rerun with
+`--mac-lane file.yml` to start one lane. A static workflow wider
 than both the configured and live budgets gets a permanent refusal. A live dip only
 defers Mac work. Linux lanes can still start. The guard cancels queued builders
 with a known oversized matrix, even when alone.
 A dynamic matrix or remote reusable workflow of unknown width may run only by itself,
 reserving all builder slots. Its actual width can still take the release runner.
-The runner reads local workflows at the run's commit and uses GitHub's jobs to count
-active work, including queued matrix siblings.
+The runner reads local workflows at the run's commit and caches remote workflows
+pinned to a tag or full SHA for the process lifetime. Branches and failed reads
+leave the width unresolved. For a builder with listed jobs, only queued and
+in-progress jobs labeled `xcode-27` count. An empty list uses the workflow estimate.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. The guard checks the shared pool
 every minute while Mac work is active. When idle, it waits one minute, then two between
 scans. A local Mac dispatch wakes it on the next minute tick. The guard checks all five active statuses
 so older runs stay visible. It uses GitHub ETags for those lists and logs GETs, unchanged responses,
-POSTs and the next delay. Only the guard's run lists can reuse a body after a 304 response.
+POSTs and the next delay. The guard revalidates the run and job lists it uses for
+planning. It reads the run and jobs afresh before cancellation.
 If GitHub rate-limits a list request, the guard respects the reset or retry time before polling again.
 The guard keeps the oldest runs that fit the budget and requests cancellation of the newest excess queued runs.
 An active Mac release takes priority over all queued builders. The guard rereads the run and all its jobs before

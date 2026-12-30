@@ -130,6 +130,10 @@ func RunsOnPush(push map[string][]string, files []string, branch string) (bool, 
 // Lanes lists the workflow files ({file: text}) that a push of files to branch starts, sorted, each with whether it
 // can be dispatched.
 func Lanes(workflows map[string]string, files []string, branch string) ([]Lane, error) {
+	return lanesForPush(nil, workflows, files, branch)
+}
+
+func lanesForPush(api API, workflows map[string]string, files []string, branch string) ([]Lane, error) {
 	var found []Lane
 	for file, text := range workflows {
 		t, err := ParseTriggers(text, file)
@@ -141,7 +145,7 @@ func Lanes(workflows map[string]string, files []string, branch string) ([]Lane, 
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		if runs {
-			mac, err := needsMac(workflows, file, nil)
+			mac, err := needsMac(workflows, file, api)
 			if err != nil {
 				return nil, err
 			}
@@ -155,9 +159,13 @@ func Lanes(workflows map[string]string, files []string, branch string) ([]Lane, 
 // Union lists the lanes of files under base's workflows and head's, together: either may have a lane or a wider
 // filter the other lacks. A lane is dispatchable when head's copy has workflow_dispatch.
 func Union(base, head map[string]string, files []string, branch string) ([]Lane, error) {
+	return union(nil, base, head, files, branch)
+}
+
+func union(api API, base, head map[string]string, files []string, branch string) ([]Lane, error) {
 	byFile := map[string]Lane{}
 	for _, workflows := range []map[string]string{base, head} {
-		found, err := Lanes(workflows, files, branch)
+		found, err := lanesForPush(api, workflows, files, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +178,7 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 					return nil, err
 				}
 				out.Dispatch = t.Dispatch
-				mac, err := needsMac(head, lane.File, nil)
+				mac, err := needsMac(head, lane.File, api)
 				out.Mac = mac.kind != noMac
 				out.work = mac
 				if err != nil {

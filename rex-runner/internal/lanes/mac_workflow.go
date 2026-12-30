@@ -21,10 +21,11 @@ const (
 )
 
 type macWork struct {
-	ui         bool
-	kind       macRequirement
-	jobs       int
-	unresolved bool
+	remoteUnknown bool
+	ui            bool
+	kind          macRequirement
+	jobs          int
+	unresolved    bool
 }
 
 // A zero job count on a Mac workflow means its width is unknown.
@@ -36,31 +37,53 @@ func (w macWork) add(other macWork) macWork {
 		return w
 	}
 	return macWork{
-		ui:         w.ui || other.ui,
-		kind:       max(w.kind, other.kind),
-		jobs:       w.jobs + other.jobs,
-		unresolved: w.unresolved || other.unresolved,
+		remoteUnknown: w.remoteUnknown || other.remoteUnknown,
+		ui:            w.ui || other.ui,
+		kind:          max(w.kind, other.kind),
+		jobs:          w.jobs + other.jobs,
+		unresolved:    w.unresolved || other.unresolved,
 	}
 }
 
-// needsMac follows local reusable workflows at the same commit. A release
-// can have only Linux jobs of its own and delegate every Mac job.
-func needsMac(files map[string]string, file string, load func(string) (string, error)) (macWork, error) {
+func needsMac(files map[string]string, file string, api API) (macWork, error) {
+	return walkMac(files, file, api, nil)
+}
+
+// Use one traversal for local and remote calls, including local calls
+// inside a pinned workflow. Only the source text is shared across callers.
+func walkMac(files map[string]string, file string, api API, load func(string) (string, error)) (macWork, error) {
 	seen := make(map[string]bool)
-	resolved := make(map[string]macWork)
-	var visit func(string) (macWork, error)
-	visit = func(name string) (macWork, error) {
-		if work, ok := resolved[name]; ok {
+	type call struct {
+		name string
+		with *yaml.Node
+	}
+	resolved := make(map[call]macWork)
+	var visit func(remoteWorkflow, *yaml.Node) (macWork, error)
+	visit = func(source remoteWorkflow, with *yaml.Node) (macWork, error) {
+		name := source.file
+		if source.repo != "" {
+			name = source.key()
+		}
+		key := call{name, with}
+		if work, ok := resolved[key]; ok {
 			return work, nil
 		}
 		if seen[name] {
 			return macWork{}, fmt.Errorf("%s: recursive reusable workflow", name)
 		}
-		if len(seen) >= 100 {
+		if _, visited := seen[name]; !visited && len(seen) >= 100 {
 			return macWork{}, fmt.Errorf("%s: too many reusable workflows", file)
 		}
 		seen[name] = true
+		defer func() { seen[name] = false }()
 		text, ok := files[name]
+		if source.repo != "" {
+			text, ok = source.load(api)
+			if !ok {
+				resolved[key] = macWork{kind: unknownMac, unresolved: true, remoteUnknown: true}
+				return resolved[key], nil
+			}
+		}
 		if !ok {
 			if load == nil {
 				return macWork{}, fmt.Errorf("missing workflow %s", name)
@@ -90,21 +113,28 @@ func needsMac(files map[string]string, file string, load func(string) (string, e
 				return macWork{}, err
 			}
 			if runner := job["runs-on"]; runner != nil {
+				if source.repo != "" {
+					runner = inputLabels(runner, root, with)
+				}
 				kind := macLabels(runner, job["strategy"])
 				if kind != noMac {
 					width := matrixWidth(job["strategy"], runner)
-					requirement = requirement.add(macWork{kind: kind, jobs: width, unresolved: width == 0})
+					requirement = requirement.add(macWork{kind: kind, jobs: width, unresolved: width == 0 || kind == unknownMac})
 				}
 			}
 			if uses := job["uses"]; uses != nil {
-				path := strings.TrimPrefix(aliasTarget(uses).Value, "./")
-				if !strings.HasPrefix(aliasTarget(uses).Value, "./") || !workflow.MatchString(path) {
-					// A remote callee can choose a Mac without exposing its
-					// runner in this repository's workflow.
-					requirement = requirement.add(macWork{kind: unknownMac, unresolved: true})
+				value := aliasTarget(uses).Value
+				path, local := strings.CutPrefix(value, "./")
+				callee := source
+				if local && workflow.MatchString(path) {
+					callee.file = strings.TrimPrefix(path, ".github/workflows/")
+				} else if remote, ok := parseRemote(value); ok && api != nil {
+					callee = remote
+				} else {
+					requirement = requirement.add(macWork{kind: unknownMac, unresolved: true, remoteUnknown: true})
 					continue
 				}
-				mac, err := visit(strings.TrimPrefix(path, ".github/workflows/"))
+				mac, err := visit(callee, job["with"])
 				if err != nil {
 					return macWork{}, err
 				}
@@ -116,11 +146,11 @@ func needsMac(files map[string]string, file string, load func(string) (string, e
 				requirement = requirement.add(mac)
 			}
 		}
-		requirement.ui = requirement.ui || uiLane(name)
-		resolved[name] = requirement
+		requirement.ui = requirement.ui || uiLane(source.file)
+		resolved[key] = requirement
 		return requirement, nil
 	}
-	return visit(file)
+	return visit(remoteWorkflow{file: file}, nil)
 }
 
 // Count the original Cartesian product, apply exclusions, then add only

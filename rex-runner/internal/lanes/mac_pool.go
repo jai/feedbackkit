@@ -7,6 +7,8 @@ import (
 	"sync"
 )
 
+const macPoolLabel = "xcode-27"
+
 // Only runners available to this repository can take its release jobs.
 // Busy runners belong to the pool too: the budget counts their jobs separately.
 func macPool(api API, repo string) (int, string) {
@@ -37,7 +39,7 @@ func macPool(api API, repo string) (int, string) {
 			}
 			seen[runner.ID] = true
 			for _, label := range runner.Labels {
-				if strings.EqualFold(label.Name, "xcode-27") {
+				if strings.EqualFold(label.Name, macPoolLabel) {
 					if runner.Status == "online" {
 						online++
 					}

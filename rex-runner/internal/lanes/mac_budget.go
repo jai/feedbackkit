@@ -13,12 +13,11 @@ import (
 type runStatus string
 
 const (
-	queued       runStatus = "queued"
-	waiting      runStatus = "waiting"
-	requested    runStatus = "requested"
-	pending      runStatus = "pending"
-	inProgress   runStatus = "in_progress"
-	completedJob runStatus = "completed"
+	queued     runStatus = "queued"
+	waiting    runStatus = "waiting"
+	requested  runStatus = "requested"
+	pending    runStatus = "pending"
+	inProgress runStatus = "in_progress"
 )
 
 type runEvent string
@@ -30,18 +29,19 @@ const (
 )
 
 type activeRun struct {
-	unresolved bool
-	repo       string
-	ui         bool
-	mac        macRequirement
-	jobs       int
-	ID         int64     `json:"id"`
-	Event      runEvent  `json:"event"`
-	Status     runStatus `json:"status"`
-	Branch     string    `json:"head_branch"`
-	SHA        string    `json:"head_sha"`
-	Path       string    `json:"path"`
-	Created    time.Time `json:"created_at"`
+	unresolved    bool
+	remoteUnknown bool
+	repo          string
+	ui            bool
+	mac           macRequirement
+	jobs          int
+	ID            int64     `json:"id"`
+	Event         runEvent  `json:"event"`
+	Status        runStatus `json:"status"`
+	Branch        string    `json:"head_branch"`
+	SHA           string    `json:"head_sha"`
+	Path          string    `json:"path"`
+	Created       time.Time `json:"created_at"`
 }
 
 var releaseTag = regexp.MustCompile(`^(rc-|release[-/]|v[0-9]|[a-z][a-z0-9-]*-v[0-9]|[0-9]+\.[0-9]+)`)
@@ -76,14 +76,21 @@ type macUsage struct {
 }
 
 func (b macBudget) count(ui bool, jobs int) macUsage {
-	// An unresolved matrix can use all available builder slots.
-	if jobs == 0 {
-		jobs = max(1, b.capacity)
-	}
 	if ui {
 		return macUsage{ui: 1, jobs: jobs}
 	}
 	return macUsage{jobs: jobs}
+}
+
+func (r activeRun) reservationReason() string {
+	file := strings.TrimPrefix(r.Path, ".github/workflows/")
+	reason := fmt.Sprintf("run %d %s counts %d", r.ID, file, r.jobs)
+	if r.remoteUnknown {
+		reason += " (unresolved remote callee)"
+	} else if r.unresolved {
+		reason += " (unresolved width)"
+	}
+	return reason
 }
 
 func (u *macUsage) add(run macUsage) {
@@ -127,7 +134,7 @@ func planMacDispatch(api API, repo, ref string, found []Lane, pool MacPool) (map
 	// Keep the original single-lane behavior for protected branches.
 	protected := func() map[string]Run {
 		for _, lane := range mac[1:] {
-			waiting[lane.File] = Run{File: lane.File, Waiting: true}
+			waiting[lane.File] = Run{File: lane.File, Waiting: true, Reason: "only one Mac lane per batch on the default branch"}
 		}
 		return waiting
 	}
@@ -145,7 +152,7 @@ func planMacDispatch(api API, repo, ref string, found []Lane, pool MacPool) (map
 		return protected(), nil
 	}
 	used := budget.usage()
-	var reason string
+	var reasons, admitted []string
 	var permanent bool
 	for _, lane := range mac {
 		next := used
@@ -155,19 +162,35 @@ func planMacDispatch(api API, repo, ref string, found []Lane, pool MacPool) (map
 			waiting[lane.File] = Run{File: lane.File, Error: fmt.Sprintf("needs %d Mac jobs; budget P-1=%d; can never fit", lane.work.jobs, budget.maximum)}
 			continue
 		}
-		next.add(budget.count(ui, lane.work.reservation(budget.capacity)))
+		width := max(1, lane.work.reservation(budget.capacity))
+		next.add(budget.count(ui, width))
 		if blocked := budget.excess(next, ui); blocked != "" {
-			reason = blocked
-			waiting[lane.File] = Run{File: lane.File, Waiting: true}
+			if budget.release == nil {
+				for _, r := range budget.builders {
+					if next.ui <= 1 || !ui || r.ui {
+						blocked += "; " + r.reservationReason()
+					}
+				}
+				for _, earlier := range admitted {
+					blocked += "; " + earlier
+				}
+				if lane.work.remoteUnknown {
+					blocked += "; unresolved remote callee"
+				}
+			}
+			reasons = append(reasons, lane.File+": "+blocked)
+			waiting[lane.File] = Run{File: lane.File, Waiting: true, Reason: blocked}
 			continue
 		}
+		earlier := fmt.Sprintf("%s counts %d", lane.File, width)
+		if lane.work.remoteUnknown {
+			earlier += " (unresolved remote callee)"
+		}
+		admitted = append(admitted, earlier)
 		used = next
 	}
-	if len(waiting) == len(found) && !permanent && reason != "" {
-		if budget.release == nil && len(budget.builders) > 0 {
-			reason += ": " + budget.builders[0].description()
-		}
-		return waiting, fmt.Errorf("nothing was started: waiting for Mac slot in %s: %s", repo, reason)
+	if len(waiting) == len(found) && !permanent && len(reasons) > 0 {
+		return waiting, fmt.Errorf("nothing was started: waiting for Mac slot in %s: %s", repo, strings.Join(reasons, "; "))
 	}
 	return waiting, nil
 }
@@ -260,7 +283,7 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 		if files[r.SHA] == nil {
 			files[r.SHA] = make(map[string]string)
 		}
-		mac, err := needsMac(files[r.SHA], strings.TrimPrefix(r.Path, ".github/workflows/"), func(name string) (string, error) {
+		mac, err := walkMac(files[r.SHA], strings.TrimPrefix(r.Path, ".github/workflows/"), api, func(name string) (string, error) {
 			raw, err := api.Get("repos/"+repo+"/contents/.github/workflows/"+name+"?ref="+r.SHA, "application/vnd.github.raw+json")
 			return string(raw), err
 		})
@@ -271,21 +294,28 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 			continue
 		}
 		if r.builder(info.Default) {
-			jobs, err := runJobs(api, repo, r.ID)
+			get := api.Get
+			if poll, ok := api.(interface {
+				GetJobList(string, string) ([]byte, error)
+			}); ok {
+				get = poll.GetJobList
+			}
+			jobs, err := runJobs(get, repo, r.ID)
 			if err != nil {
 				return err
 			}
-			if mac.kind == unknownMac && r.Status == inProgress {
-				mac.kind = jobMacRequirement(jobs)
-			}
-			if mac.kind == noMac {
-				continue
-			}
-			mac.jobs = activeMacJobs(jobs, mac.jobs)
 			r.mac = mac.kind
 			r.ui = mac.ui
-			r.unresolved = mac.unresolved
-			r.jobs = mac.reservation(budget.capacity)
+			if len(jobs) == 0 {
+				r.unresolved = mac.unresolved
+				r.remoteUnknown = mac.remoteUnknown
+				r.jobs = max(1, mac.reservation(budget.capacity))
+			} else {
+				r.jobs = activeMacJobs(jobs)
+				if r.jobs == 0 {
+					continue
+				}
+			}
 			budget.builders = append(budget.builders, r)
 			continue
 		}
@@ -322,24 +352,20 @@ type runJob struct {
 	Labels   []string  `json:"labels"`
 }
 
-// A partial matrix listing cannot release capacity. Only completed Mac
-// jobs in a complete listing can reduce the original reservation.
-func activeMacJobs(jobs []runJob, declared int) int {
-	var active, completed int
+func activeMacJobs(jobs []runJob) int {
+	var active int
 	for _, job := range jobs {
-		kind := job.macRequirement()
-		if kind == noMac {
+		if job.Status != queued && job.Status != inProgress {
 			continue
 		}
-		if job.Status == completedJob {
-			if kind == literalMac {
-				completed++
+		for _, label := range job.Labels {
+			if strings.EqualFold(label, macPoolLabel) {
+				active++
+				break
 			}
-		} else {
-			active++
 		}
 	}
-	return max(1, active, declared-completed)
+	return active
 }
 
 func (job runJob) macRequirement() macRequirement {
@@ -365,7 +391,7 @@ func jobMacRequirement(jobs []runJob) macRequirement {
 	return result
 }
 
-func runJobs(api API, repo string, id int64) ([]runJob, error) {
+func runJobs(get func(string, string) ([]byte, error), repo string, id int64) ([]runJob, error) {
 	var jobs []runJob
 	seen := make(map[int64]bool)
 	total := -1
@@ -375,7 +401,7 @@ func runJobs(api API, repo string, id int64) ([]runJob, error) {
 			Jobs  []runJob `json:"jobs"`
 		}
 		path := fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100&page=%d", repo, id, page)
-		if err := getJSON(api, path, &list); err != nil {
+		if err := readJSON(get, path, &list); err != nil {
 			return nil, err
 		}
 		if page == 1 {
@@ -576,7 +602,7 @@ func cancelQueued(api API, repo string, r activeRun) (cancelOutcome, error) {
 	// GitHub can still report queued while a matrix sibling is running.
 	// Read every job immediately before the POST. A queued job may have
 	// a started_at timestamp even before a runner has accepted it.
-	jobs, err := runJobs(api, repo, r.ID)
+	jobs, err := runJobs(api.Get, repo, r.ID)
 	if err != nil {
 		return deferred, err
 	}

@@ -209,7 +209,10 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				if tc.newest == "deleted" && id == 3 {
 					f.runs["repos/o/r/git/matching-refs/heads/"+url.PathEscape(branch)] = "[]"
 				}
-				jobs := `{"total_count":1,"jobs":[{"status":"queued"}]}`
+				jobs := `{"total_count":1,"jobs":[{"status":"queued","labels":["xcode-27"]}]}`
+				if id == 3 && tc.newest == "dynamic unknown" {
+					jobs = `{"total_count":1,"jobs":[{"status":"queued"}]}`
+				}
 				if id == 3 && tc.newest == "dynamic linux" {
 					jobs = `{"total_count":1,"jobs":[{"status":"queued","labels":["ubuntu-latest"]}]}`
 				}
@@ -220,10 +223,10 @@ func TestFeedbackKit106Guard(t *testing.T) {
 					f.runs["repos/o/r/git/matching-refs/tags/"+url.PathEscape(branch)] = `[{"ref":"refs/tags/ci/3"}]`
 				}
 				if tc.newest == "completed job" && id == 3 {
-					jobs = `{"total_count":2,"jobs":[{"status":"queued"},{"status":"completed"}]}`
+					jobs = `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"completed"}]}`
 				}
 				if tc.newest == "running job" && id == 3 {
-					jobs = `{"total_count":2,"jobs":[{"status":"queued"},{"status":"in_progress"}]}`
+					jobs = `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]}`
 				}
 				if tc.newest == "duplicate" && id == 3 {
 					jobs = `{"total_count":101,"jobs":[` + queuedJobs212() + `{"id":100,"status":"queued"}]}`
@@ -492,6 +495,9 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 				path := fmt.Sprintf("repos/o/r/actions/runs/%d", id)
 				f.runs[path] = run
 				f.runs[path+"/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"queued","labels":["xcode-27"]}]}`
+				if id == 1 && tc.name != "duplicate UI keeps short" {
+					f.runs[path+"/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`
+				}
 				f.runs[fmt.Sprintf("repos/o/r/git/matching-refs/heads/ci%%2F%d", id)] = fmt.Sprintf(`[{"ref":"refs/heads/ci/%d"}]`, id)
 				f.runs[fmt.Sprintf("repos/o/r/git/matching-refs/tags/ci%%2F%d", id)] = "[]"
 			}
@@ -610,7 +616,7 @@ func TestPRHub212LoneOversizedRun(t *testing.T) {
 		cancel        bool
 	}{
 		{"known", "[phone, tablet, desktop]", true},
-		{"unknown", "${{ fromJSON(inputs.devices) }}", false},
+		{"dynamic matrix with three listed jobs", "${{ fromJSON(inputs.devices) }}", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, "")
@@ -651,6 +657,9 @@ func TestPRHub212SharedPool(t *testing.T) {
 			}
 			f.runs["repos/o/other/contents/.github/workflows/"+tc.file+"?ref="+result.Head] = workflow
 			f.runs["repos/o/other/actions/runs/72/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"queued","labels":["xcode-27"]}]}`
+			if tc.file == "test-ui-ios.yml" {
+				f.runs["repos/o/other/actions/runs/72/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`
+			}
 			lane := result.Lanes[:1]
 			if tc.name == "other UI" {
 				lane = []Lane{{File: "test-ui-new.yml", Mac: true, Dispatch: true, work: macWork{jobs: 1}}}
@@ -727,8 +736,8 @@ jobs:
 func TestPRHub212RemoteWorkflow(t *testing.T) {
 	for _, tc := range []struct {
 		ref, runner string
-		jobs int
-		unresolved bool
+		jobs        int
+		unresolved  bool
 	}{
 		{"v1.2.0", "ubuntu-24.04", 0, false},
 		{hash("pinned"), "[self-hosted, xcode-27]", 1, false},
@@ -747,9 +756,9 @@ func TestPRHub212RemoteWorkflow(t *testing.T) {
 				f.runs["repos/org/checks/git/matching-refs/tags/main"] = "[]"
 				f.runs["repos/org/checks/git/matching-refs/heads/main"] = `[{"ref":"refs/heads/main"}]`
 			}
-			path := "repos/org/checks/contents/.github/workflows/lint.yml?ref="+tc.ref
+			path := "repos/org/checks/contents/.github/workflows/lint.yml?ref=" + tc.ref
 			if tc.runner != "" {
-				f.runs[path] = "on: workflow_call\njobs:\n  lint:\n    runs-on: "+tc.runner
+				f.runs[path] = "on: workflow_call\njobs:\n  lint:\n    runs-on: " + tc.runner
 			}
 			for range 2 {
 				result, err := Read(f, f.repo, head, head)
@@ -764,7 +773,36 @@ func TestPRHub212RemoteWorkflow(t *testing.T) {
 			if !tc.unresolved && strings.Count(strings.Join(f.gets, "\n"), path) != 1 {
 				t.Fatalf("expected one fetch of %s", path)
 			}
+			if tc.ref == "main" && slices.Contains(f.gets, path) {
+				t.Fatal("read a moving branch")
+			}
+			if tc.ref == "v2" && !slices.Contains(f.gets, path) {
+				t.Fatal("missing callee was never requested")
+			}
 		})
+	}
+}
+
+func TestPRHub212RemoteLocalCalls(t *testing.T) {
+	f := newFake("main")
+	ref := hash("nested")
+	parent := "org/nested/.github/workflows/parent.yml@" + ref
+	files := map[string]string{
+		"caller.yml": "jobs:\n  call:\n    uses: " + parent + "\n    strategy: {matrix: {device: [phone, tablet]}}",
+		"child.yml":  "jobs:\n  lint:\n    runs-on: ubuntu-24.04",
+	}
+	base := "repos/org/nested/contents/.github/workflows/"
+	f.runs[base+"parent.yml?ref="+ref] = "jobs:\n  call:\n    uses: ./.github/workflows/child.yml"
+	f.runs[base+"child.yml?ref="+ref] = macWorkflow106
+	work, err := needsMac(files, "caller.yml", f)
+	if err != nil || work.jobs != 2 || work.unresolved {
+		t.Fatalf("remote local call should use its own child twice: %+v, %v", work, err)
+	}
+	cycle := hash("cycle")
+	f.runs[base+"parent.yml?ref="+cycle] = "jobs:\n  call:\n    uses: ./.github/workflows/parent.yml"
+	files["caller.yml"] = strings.Replace(files["caller.yml"], ref, cycle, 1)
+	if _, err := needsMac(files, "caller.yml", f); err == nil || !strings.Contains(err.Error(), "recursive reusable workflow") {
+		t.Fatalf("want cycle error, got %v", err)
 	}
 }
 
@@ -782,7 +820,7 @@ jobs:
 func TestPRHub212LintIOSSharesPool(t *testing.T) {
 	f, _ := macQueue212(t, pool212)
 	head := f.commit("ci/new", map[string]string{
-		".github/workflows/lint-ios.yml": lintIOS212,
+		".github/workflows/lint-ios.yml":      lintIOS212,
 		".github/workflows/test-unit-ios.yml": macWorkflow106,
 	})
 	f.runs["repos/org/apple-lint/git/matching-refs/tags/v1.2.0"] = `[{"ref":"refs/tags/v1.2.0"}]`
@@ -826,6 +864,12 @@ func TestPRHub212LiveJobsReplaceUnresolvedWidth(t *testing.T) {
 		budget, err := readMacBudget(f, f.repo, MacPool{Fallback: 3}, false)
 		if err != nil || budget.usage().jobs != tc.want {
 			t.Errorf("jobs %s: want %d slots, got %+v, %v", tc.jobs, tc.want, budget.usage(), err)
+		}
+		if len(tc.jobs) == 2 {
+			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[:1], MacPool{Fallback: 3}, time.Now, func() {})
+			if err == nil || len(runs) != 1 || !runs[0].Waiting || !strings.Contains(runs[0].Reason, "run 42 lint-ios.yml counts 2 (unresolved remote callee)") {
+				t.Errorf("expected the blocking run and reservation: %v, %v", runs, err)
+			}
 		}
 	}
 }

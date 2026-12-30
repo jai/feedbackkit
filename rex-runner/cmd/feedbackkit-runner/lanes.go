@@ -156,7 +156,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	if fs.NArg() != 0 || !strings.Contains(*repo, "/") || *base == "" || *head == "" || *dispatch != (*ref != "") || (*macLane != "" && !*dispatch) {
 		return errors.New(lanesUsage)
 	}
-	api := newLanesAPI(ctx, *repo)
+	api := &poolAPI{ctx: ctx, clients: make(map[string]lanes.API)}
 	result, err := lanes.Read(api, *repo, *base, *head)
 	if err != nil {
 		return err
@@ -164,7 +164,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	var runs []lanes.Run
 	var dispatchErr error
 	if *dispatch {
-		runs, dispatchErr = dispatchLanes(&poolAPI{ctx: ctx, clients: map[string]lanes.API{strings.ToLower(*repo): api}}, result, *ref, *macLane, budget)
+		runs, dispatchErr = dispatchLanes(api, result, *ref, *macLane, budget)
 	}
 	if *asJSON {
 		out := struct {
@@ -204,7 +204,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 		len(result.Lanes), result.DefaultBranch, short(result.Base), short(result.Head), short(result.MergeBase), result.Files)
 	for _, r := range runs {
 		if r.Waiting {
-			fmt.Fprintf(stdout, "waiting for Mac slot: %s (rerun with --mac-lane %s when free)\n", r.File, r.File)
+			fmt.Fprintf(stdout, "waiting for Mac slot: %s: %s (rerun with --mac-lane %s when free)\n", r.File, r.Reason, r.File)
 			continue
 		}
 		if r.Error != "" {
