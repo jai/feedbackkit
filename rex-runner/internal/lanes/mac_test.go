@@ -27,9 +27,11 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 	}{
 		{"pending builder", "pending", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"requested release", "requested", "push", "rc-ios-v1", "macos-latest", "run 42"},
+		{"unresolved queued builder", "queued", "workflow_dispatch", "ci/unknown", "${{ inputs.os }}", "run 42"},
 		{"queued builder", "queued", "workflow_dispatch", "ci/other", "xcode-27", "run 42"},
 		{"resolved Mac builder", "in_progress", "workflow_dispatch", "ci/mac", "${{ inputs.runner }}", "run 42"},
 		{"resolved Linux builder", "in_progress", "workflow_dispatch", "ci/linux", "${{ inputs.runner }}", ""},
+		{"Mac job after Linux prerequisite", "in_progress", "workflow_dispatch", "ci/prerequisite", "ubuntu-latest\n  build:\n    needs: check\n    runs-on: xcode-27", "run 42"},
 		{"running builder", "in_progress", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"waiting release", "waiting", "push", "rc-ios-v1", "macos-15", "run 42"},
 		{"deleted release tag", "queued", "push", "rc-deleted", "xcode-27", "run 42"},
@@ -64,7 +66,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 			}
 			f.runs["repos/o/r/contents/.github/workflows/other.yml?ref="+other] = f.commits[other].files[".github/workflows/other.yml"]
 			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"in_progress","labels":["ubuntu-latest"]},{"status":"queued","labels":["macos-15"]}]}`
-			if tc.ref == "rc-before-build" || tc.ref == "ci/linux" {
+			if tc.ref == "rc-before-build" || tc.ref == "ci/linux" || tc.ref == "ci/prerequisite" {
 				f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"in_progress","labels":["ubuntu-latest"]}]}`
 			}
 			f.postResp = func(string, []byte) ([]byte, error) {
@@ -143,6 +145,9 @@ func TestFeedbackKit106Guard(t *testing.T) {
 		want    []int64
 	}{
 		{"keep oldest", false, "", []int64{3, 2}},
+		{"unresolved runner with Linux jobs", false, "dynamic linux", []int64{2}},
+		{"unresolved runner without labels", false, "dynamic unknown", []int64{2}},
+		{"unresolved runner with Mac jobs", false, "dynamic mac", []int64{3, 2}},
 		{"release takes priority", true, "", []int64{3, 2, 1}},
 		{"queued run with running matrix job", false, "running job", []int64{2, 1}},
 		{"job starts after listing", false, "started", []int64{2, 1}},
@@ -162,6 +167,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 			f := newFake("main")
 			sha := f.commit("head", map[string]string{
 				".github/workflows/check.yml":   macWorkflow106,
+				".github/workflows/dynamic.yml": strings.Replace(macWorkflow106, "xcode-27", "${{ inputs.os }}", 1),
 				".github/workflows/release.yml": "on: push\njobs:\n  checks:\n    uses: ./.github/workflows/check.yml",
 			})
 			for path, text := range f.commits[sha].files {
@@ -179,6 +185,9 @@ func TestFeedbackKit106Guard(t *testing.T) {
 					event, branch = "push", "other-tag"
 				}
 				run := fmt.Sprintf(`{"id":%d,"event":%q,"head_branch":%q,"head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:0%dZ","path":".github/workflows/check.yml"}`, id, event, branch, sha, id)
+				if id == 3 && strings.HasPrefix(tc.newest, "dynamic ") {
+					run = strings.Replace(run, "check.yml", "dynamic.yml", 1)
+				}
 				queued = append(queued, run)
 				path := fmt.Sprintf("repos/o/r/actions/runs/%d", id)
 				f.runs[path] = run
@@ -191,6 +200,12 @@ func TestFeedbackKit106Guard(t *testing.T) {
 					f.runs["repos/o/r/git/matching-refs/heads/"+url.PathEscape(branch)] = "[]"
 				}
 				jobs := `{"total_count":2,"jobs":[{"status":"queued"},{"status":"queued"}]}`
+				if id == 3 && tc.newest == "dynamic linux" {
+					jobs = `{"total_count":1,"jobs":[{"status":"queued","labels":["ubuntu-latest"]}]}`
+				}
+				if id == 3 && tc.newest == "dynamic mac" {
+					jobs = `{"total_count":1,"jobs":[{"status":"queued","labels":["self-hosted","xcode-27"]}]}`
+				}
 				if tc.newest == "tag" && id == 3 {
 					f.runs["repos/o/r/git/matching-refs/tags/"+url.PathEscape(branch)] = `[{"ref":"refs/tags/ci/3"}]`
 				}
