@@ -209,7 +209,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				if tc.newest == "deleted" && id == 3 {
 					f.runs["repos/o/r/git/matching-refs/heads/"+url.PathEscape(branch)] = "[]"
 				}
-				jobs := `{"total_count":2,"jobs":[{"status":"queued"},{"status":"queued"}]}`
+				jobs := `{"total_count":1,"jobs":[{"status":"queued"}]}`
 				if id == 3 && tc.newest == "dynamic linux" {
 					jobs = `{"total_count":1,"jobs":[{"status":"queued","labels":["ubuntu-latest"]}]}`
 				}
@@ -419,8 +419,8 @@ func TestPRHub212DispatchBudgets(t *testing.T) {
 }
 
 func TestPRHub212ConfiguredPool(t *testing.T) {
-	for _, tc := range []struct{
-		name, pool string
+	for _, tc := range []struct {
+		name, pool     string
 		fallback, want int
 	}{
 		{"fallback two runners", "", 2, 1},
@@ -429,9 +429,9 @@ func TestPRHub212ConfiguredPool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
-			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, tc.fallback, time.Now, func(){})
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, tc.fallback, time.Now, func() {})
 			if err != nil || len(f.posts) != tc.want {
-				t.Fatalf("want %d dispatches, got %v, %v",tc.want,f.posts,err)
+				t.Fatalf("want %d dispatches, got %v, %v", tc.want, f.posts, err)
 			}
 		})
 	}

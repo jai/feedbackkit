@@ -393,7 +393,7 @@ func GuardMac(api API, repo string, fallback int, notify func(Cancellation)) err
 		if len(rejected) == 0 {
 			break
 		}
-		for i := len(queuedRuns)-1; i >= 0; i-- {
+		for i := len(queuedRuns) - 1; i >= 0; i-- {
 			r := queuedRuns[i]
 			reason := rejected[r.ID]
 			if reason == "" {
