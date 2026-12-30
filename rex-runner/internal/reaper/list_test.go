@@ -36,6 +36,7 @@ func TestPausedListingWalksSiblingsDeepAndLinkedCheckouts(t *testing.T) {
 	}
 	git(t, linked, "stash", "push", "-q")
 
+	useEmptyHome(t)
 	list := ListPaused(t.Context(), []string{filepath.Dir(root)}, false)
 	row := listedFixtureRun(t, list, root)
 	if len(row.Checkouts) != 3 || row.Decision != "protected" || row.GitState != "protected" {
@@ -77,6 +78,7 @@ func TestPausedListingGitErrorsAreUnknown(t *testing.T) {
 	t.Setenv("FIXTURE_GIT", realGit)
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	useEmptyHome(t)
 	row := listedFixtureRun(t, ListPaused(t.Context(), []string{filepath.Dir(root)}, false), root)
 	if row.GitState != "unknown" || len(row.Checkouts) != 1 {
 		t.Fatalf("Git failures must protect the run: %+v", row)
@@ -86,6 +88,13 @@ func TestPausedListingGitErrorsAreUnknown(t *testing.T) {
 	if c.Dirty != nil || c.Stashed != nil || !strings.Contains(errs, "git status:") || !strings.Contains(errs, "git stash:") {
 		t.Fatalf("expected unknown status and stash fields: %+v", c)
 	}
+}
+
+// useEmptyHome keeps this Mac's own Git settings, such as the Git LFS filters, out of the listing.
+// Call it after the fixture's commits, so that those still use the real home folder.
+func useEmptyHome(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 }
 
 func writePausedRun(t *testing.T, root string) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentPush, type ApnsKey, collapseId, payload, providerToken, sendPush } from "../../src/push.ts";
+import { agentPush, agentPushes, type ApnsKey, collapseId, payload, providerToken, sendPush } from "../../src/push.ts";
 
 /** A throwaway P-256 key as a .p8, and its public half to check signatures with. */
 async function teamKey(keyId = "KEY1234567"): Promise<{ key: ApnsKey; publicKey: CryptoKey }> {
@@ -148,4 +148,57 @@ test("a reply the agent sent as a question says Needs you, is time-sensitive and
   assert.equal("interruption-level" in (payload(progress).aps as object), false);
   assert.equal(collapseId(question), "fb_1-ask");
   assert.equal(collapseId(progress), "fb_1-reply");
+});
+
+/** A commit the chat shipped, in the release `tag` of `repo`, or in none yet. */
+function commit(sha: string, repo: string, tag: string | null, name = "") {
+  return {
+    sha: sha.repeat(40),
+    title: "fix: bigger clock",
+    at: null,
+    url: `https://github.com/${repo}/commit/${sha.repeat(40)}`,
+    ci: null,
+    release: tag ? { tag, name, url: `https://github.com/${repo}/releases/tag/${tag}`, prerelease: false } : null,
+  };
+}
+
+test("the app's release that carries the whole fix is told once, and a kit's own release is not it", () => {
+  const thread = { host: "builder-01", id: "orca-codex:1" };
+  const side = (...commits: Array<ReturnType<typeof commit>>) => ({
+    messages: [{ id: "a", text: "On main." }],
+    thread,
+    shipped: { commits, prs: [] },
+  });
+  const pushes = (before: ReturnType<typeof side> | null, after: ReturnType<typeof side> & { asks?: boolean }) =>
+    agentPushes({ app: "pager", repo: "acme/pager" }, "fb_1", "Clock", before, after);
+  const onMain = side(commit("a", "acme/pager", null));
+  const released = side(commit("a", "Acme/Pager", "ios-v2.8.0", "Pager 2.8.0"));
+  const fixed = { chat: "fb_1", app: "pager", kind: "fixed" as const };
+
+  assert.deepEqual(pushes(onMain, released), [
+    { alert: { title: "Clock", body: "Fixed in Pager 2.8.0." }, data: fixed },
+  ]);
+  assert.equal(collapseId(pushes(onMain, released)[0]), "fb_1-fixed", "a later reply does not replace it");
+  assert.deepEqual(pushes(released, released), [], "a resend");
+  assert.deepEqual(pushes(side(), onMain), [], "on main, in no release");
+  assert.deepEqual(
+    pushes(onMain, side(commit("b", "acme/pager", null), commit("a", "acme/pager", "ios-v2.8.0"))),
+    [],
+    "half of it waits for a release",
+  );
+  const kit = side(commit("c", "acme/kit", "v0.5.0"));
+  assert.deepEqual(pushes(side(commit("c", "acme/kit", null)), kit), [], "the app does not have the kit's release yet");
+
+  const words = [...released.messages, { id: "b", text: "The clock is bigger." }];
+  assert.deepEqual(pushes(onMain, { ...released, messages: words }), [
+    { alert: { title: "Clock", subtitle: "Fixed in Pager 2.8.0", body: "The clock is bigger." }, data: fixed },
+  ]);
+  assert.deepEqual(
+    pushes(onMain, { ...released, messages: words, asks: true }).map(({ data }) => [data.kind, data.asks ?? false]),
+    [
+      ["fixed", false],
+      ["reply", true],
+    ],
+    "a question keeps its own push",
+  );
 });

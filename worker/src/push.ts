@@ -1,9 +1,10 @@
 /**
  * Pushes from FeedbackKit's Worker (docs/api.md#pushes), straight to APNs with the team's key: one key pushes to
  * every app of the team, each to its own bundle id (`topic` in `APPS`). A visible push when an agent takes a chat (its
- * coding thread is found) or writes something new; a silent one when a message's delivery state changes. Only to the
- * sender's own devices; a device APNs says is gone is forgotten.
+ * coding thread is found), writes something new, or the app's release carries the fix; a silent one when a message's
+ * delivery state changes. Only to the sender's own devices; a device APNs says is gone is forgotten.
  */
+import type { Shipped } from "./shipped.ts";
 
 export interface ApnsKey {
   keyId: string;
@@ -21,7 +22,7 @@ export interface Push {
   /** Visible: a title and body the phone shows. Silent: only the data, and the app refreshes. */
   alert: { title: string; subtitle?: string; body: string } | null;
   /** Under `feedbackkit` in the payload: the chat, the app and why. `asks`: the reply is a question for the sender. */
-  data: { chat: string; app: string; kind: "taken" | "reply" | "status"; status?: string; asks?: true };
+  data: { chat: string; app: string; kind: "taken" | "reply" | "fixed" | "status"; status?: string; asks?: true };
 }
 
 const HOSTS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" };
@@ -155,9 +156,55 @@ export async function sendPush(
   return gone;
 }
 
+/** Whether a GitHub link is on that repo. */
+export function isOnRepo(url: string, repo: string): boolean {
+  return url.toLowerCase().startsWith(`https://github.com/${repo}/`.toLowerCase());
+}
+
 /**
- * What to tell the sender about a new agent side, against the one before: taken, a new reply, or nothing. A reply the
- * agent sent as a question (`asks`) says "Needs you" under the chat's title.
+ * The release of the app that carries everything the chat shipped; null while any commit waits for one. A kit's own
+ * release is not the app's: that fix reaches the sender with the app's next release (`fixedPush` from the changelog).
+ */
+function fixedIn(shipped: Shipped | null | undefined, repo: string): string | null {
+  const releases = (shipped?.commits ?? []).map((commit) => commit.release);
+  const own = releases.find((release) => release && isOnRepo(release.url, repo));
+  return own && releases.every((release) => release !== null) ? own.name || own.tag : null;
+}
+
+/** Tells the sender that what they reported is fixed, with the agent's words when it wrote some at the same time. */
+export function fixedPush(app: string, chat: string, title: string, release: string, words?: string): Push {
+  const fixed = `Fixed in ${release}`;
+  return {
+    alert: words ? { title, subtitle: fixed, body: words } : { title, body: `${fixed}.` },
+    data: { chat, app, kind: "fixed" },
+  };
+}
+
+/**
+ * What to tell the sender about a new agent side, against the one before. A release that now carries the whole fix says
+ * so once, in one push with the agent's new words; a question keeps its own push beside it.
+ */
+export function agentPushes(
+  sender: { app: string; repo: string },
+  chat: string,
+  title: string,
+  before: (Parameters<typeof agentPush>[3] & { shipped?: Shipped | null }) | null,
+  after: Parameters<typeof agentPush>[4] & { shipped?: Shipped | null },
+): Push[] {
+  const news = agentPush(sender.app, chat, title, before, after);
+  const release = fixedIn(after.shipped, sender.repo);
+  if (release === null || fixedIn(before?.shipped, sender.repo) !== null) {
+    return news ? [news] : [];
+  }
+  const reply = news?.data.kind === "reply" ? news : null;
+  return reply?.data.asks
+    ? [fixedPush(sender.app, chat, title, release), reply]
+    : [fixedPush(sender.app, chat, title, release, reply?.alert?.body)];
+}
+
+/**
+ * The push for the agent's own news: taken, a new reply, or nothing. A reply the agent sent as a question (`asks`)
+ * says "Needs you" under the chat's title.
  */
 export function agentPush(
   app: string,

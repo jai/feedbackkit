@@ -753,8 +753,27 @@ export async function runnerPutChangelogMedia(request: Request, env: FeatureKitE
   });
 }
 
-/** `POST /runner/changelog/entry`: upserts curated changelog entry metadata (and syncs `chats.area` when set). */
-export async function runnerUpsertChangelogEntry(request: Request, env: FeatureKitEnv, now: number): Promise<Response> {
+/** A release that newly carries a chat's fix, though the chat's own commits do not say so. */
+export interface FixRelease {
+  app: string;
+  login: string;
+  chat: string;
+  title: string;
+  /** The release's name or tag, and its page on GitHub. */
+  release: string;
+  url: string;
+}
+
+/**
+ * `POST /runner/changelog/entry`: upserts curated changelog entry metadata (and syncs `chats.area` when set).
+ * `released` hears once of a follow-up's release, and of the host app's release that brings in a kit's fix.
+ */
+export async function runnerUpsertChangelogEntry(
+  request: Request,
+  env: FeatureKitEnv,
+  now: number,
+  released: (fix: FixRelease) => Promise<void>,
+): Promise<Response> {
   let body: Record<string, unknown> | null = null;
   try {
     body = (await request.json()) as Record<string, unknown> | null;
@@ -767,11 +786,14 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     return Response.json({ error: "Invalid or missing chat_id." }, { status: 400 });
   }
 
-  const chat = await env.DB.prepare("SELECT id, app, title, created_at, area, agent FROM active_chats WHERE id = ?")
+  const chat = await env.DB.prepare(
+    "SELECT id, app, login, title, created_at, area, agent FROM active_chats WHERE id = ?",
+  )
     .bind(parentId)
     .first<{
       id: string;
       app: string;
+      login: string;
       title: string;
       created_at: number;
       area: string | null;
@@ -780,6 +802,7 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
   if (!chat) {
     return Response.json({ error: "No such chat." }, { status: 404 });
   }
+  const whose = { app: chat.app, login: chat.login, chat: chat.id, title: chat.title };
 
   const followup = parentId !== chatId;
   if (body?.release_for_sha !== undefined) {
@@ -800,9 +823,11 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     )
       .bind(tag, name, url, published, published, merged, deriveTrack(tag, null), now, chatId, sha.toLowerCase())
       .run();
-    return result.meta.changes
-      ? Response.json({ ok: true, chat_id: chatId, release_tag: tag })
-      : Response.json({ error: "Follow-up changed or already released." }, { status: 409 });
+    if (!result.meta.changes) {
+      return Response.json({ error: "Follow-up changed or already released." }, { status: 409 });
+    }
+    await released({ ...whose, release: name || tag, url });
+    return Response.json({ ok: true, chat_id: chatId, release_tag: tag });
   }
 
   const existing = await env.DB.prepare("SELECT * FROM changelog_entries WHERE chat_id = ?")
@@ -1103,6 +1128,9 @@ export async function runnerUpsertChangelogEntry(request: Request, env: FeatureK
     writes.push(env.DB.prepare("UPDATE chats SET area = ? WHERE id = ?").bind(area, chatId));
   }
   await env.DB.batch(writes);
+  if (downstreamReleasedAt && !existing?.downstream_released_at && downstreamReleaseTag && downstreamReleaseUrl) {
+    await released({ ...whose, release: downstreamReleaseTag, url: downstreamReleaseUrl });
+  }
   return Response.json({
     ok: true,
     chat_id: chatId,
