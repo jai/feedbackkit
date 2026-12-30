@@ -739,15 +739,15 @@ func TestPRHub212RemoteWorkflow(t *testing.T) {
 			f := newFake("main")
 			caller := strings.Split(lintIOS212, "  lint-ios:")[0]
 			head := f.commit("ci/new", map[string]string{
-				".github/workflows/caller.yml": strings.Replace(caller, "v1.2.0", tc.ref, 1),
+				".github/workflows/caller.yml": strings.ReplaceAll(strings.Replace(caller, "v1.2.0", tc.ref, 1), "org/apple-lint", "org/checks"),
 			})
-			f.runs["repos/org/apple-lint/git/matching-refs/tags/"+tc.ref] = fmt.Sprintf(`[{"ref":"refs/tags/%s"}]`, tc.ref)
-			f.runs["repos/org/apple-lint/git/matching-refs/heads/"+tc.ref] = "[]"
+			f.runs["repos/org/checks/git/matching-refs/tags/"+tc.ref] = fmt.Sprintf(`[{"ref":"refs/tags/%s"}]`, tc.ref)
+			f.runs["repos/org/checks/git/matching-refs/heads/"+tc.ref] = "[]"
 			if tc.ref == "main" {
-				f.runs["repos/org/apple-lint/git/matching-refs/tags/main"] = "[]"
-				f.runs["repos/org/apple-lint/git/matching-refs/heads/main"] = `[{"ref":"refs/heads/main"}]`
+				f.runs["repos/org/checks/git/matching-refs/tags/main"] = "[]"
+				f.runs["repos/org/checks/git/matching-refs/heads/main"] = `[{"ref":"refs/heads/main"}]`
 			}
-			path := "repos/org/apple-lint/contents/.github/workflows/lint.yml?ref="+tc.ref
+			path := "repos/org/checks/contents/.github/workflows/lint.yml?ref="+tc.ref
 			if tc.runner != "" {
 				f.runs[path] = "on: workflow_call\njobs:\n  lint:\n    runs-on: "+tc.runner
 			}
@@ -768,6 +768,17 @@ func TestPRHub212RemoteWorkflow(t *testing.T) {
 	}
 }
 
+const appleLint212 = `on:
+  workflow_call:
+    inputs:
+      runs-on:
+        type: string
+        default: '"ubuntu-24.04"'
+jobs:
+  lint:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+`
+
 func TestPRHub212LintIOSSharesPool(t *testing.T) {
 	f, _ := macQueue212(t, pool212)
 	head := f.commit("ci/new", map[string]string{
@@ -776,7 +787,7 @@ func TestPRHub212LintIOSSharesPool(t *testing.T) {
 	})
 	f.runs["repos/org/apple-lint/git/matching-refs/tags/v1.2.0"] = `[{"ref":"refs/tags/v1.2.0"}]`
 	f.runs["repos/org/apple-lint/git/matching-refs/heads/v1.2.0"] = "[]"
-	f.runs["repos/org/apple-lint/contents/.github/workflows/lint.yml?ref=v1.2.0"] = "on: workflow_call\njobs:\n  lint:\n    runs-on: ubuntu-24.04"
+	f.runs["repos/org/apple-lint/contents/.github/workflows/lint.yml?ref=v1.2.0"] = appleLint212
 	result, err := Read(f, f.repo, head, head)
 	if err != nil {
 		t.Fatal(err)
@@ -784,6 +795,18 @@ func TestPRHub212LintIOSSharesPool(t *testing.T) {
 	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, MacPool{Fallback: 3}, time.Now, func() {})
 	if err != nil || len(f.posts) != 2 {
 		t.Fatalf("want both lanes admitted, got %v, posts %v, err %v", runs, f.posts, err)
+	}
+	for _, input := range []string{`'["self-hosted","xcode-27"]'`, "${{ inputs.runner }}"} {
+		caller := strings.Replace(lintIOS212, "  lint-ios:", "    with:\n      runs-on: "+input+"\n  lint-ios:", 1)
+		head := f.commit("ci/override", map[string]string{".github/workflows/lint-ios.yml": caller})
+		result, err := Read(f, f.repo, head, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		work := result.Lanes[0].work
+		if work.unresolved != strings.Contains(input, "${{") || work.reservation(2) != 2 {
+			t.Errorf("override %s: %+v", input, work)
+		}
 	}
 }
 
