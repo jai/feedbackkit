@@ -76,6 +76,10 @@ func threadItem(host, dir, agent string, created time.Time, threads []workspaceT
 	return match, nil
 }
 
+// The thread list goes back 12 hours, and a builder's thread starts with its run, so a filing older than that never finds
+// one. A filing from 15 December 2026 asked for the whole list every 30 seconds for 15 days.
+const filingGivesUpAfter = 12 * time.Hour
+
 type filing struct {
 	Dir, Block, Host, BuilderDir string
 }
@@ -119,6 +123,10 @@ func fileBuilder(ctx context.Context, cfg config.Config, path string) error {
 			return err
 		}
 		if m.RexBlockID != f.Block || m.Status == state.StatusRelinquished || m.Status == state.StatusReaped {
+			return os.Remove(path)
+		}
+		if time.Since(m.CreatedAt) > filingGivesUpAfter {
+			log.Printf("workspace filing %s: gave up, no builder thread was found in %s", filepath.Base(path), filingGivesUpAfter)
 			return os.Remove(path)
 		}
 		w := workspaceSettings(cfg.StateDir)
