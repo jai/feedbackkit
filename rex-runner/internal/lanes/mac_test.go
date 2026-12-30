@@ -32,7 +32,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 		{"queued builder", "queued", "workflow_dispatch", "ci/other", "xcode-27", "run 42"},
 		{"resolved Mac builder", "in_progress", "workflow_dispatch", "ci/mac", "${{ inputs.runner }}", "run 42"},
 		{"resolved Linux builder", "in_progress", "workflow_dispatch", "ci/linux", "${{ inputs.runner }}", ""},
-		{"Mac job after Linux prerequisite", "in_progress", "workflow_dispatch", "ci/prerequisite", "ubuntu-latest\n  build:\n    needs: check\n    runs-on: xcode-27", ""},
+		{"Mac job after Linux prerequisite", "in_progress", "workflow_dispatch", "ci/prerequisite", "ubuntu-latest\n  build:\n    needs: check\n    runs-on: xcode-27", "run 42"},
 		{"running builder", "in_progress", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"waiting release", "waiting", "push", "rc-ios-v1", "macos-15", "run 42"},
 		{"deleted release tag", "queued", "push", "rc-deleted", "xcode-27", "run 42"},
@@ -454,10 +454,11 @@ func TestPRHub212ActiveMatrix(t *testing.T) {
 		{"both devices", pool212, `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, false},
 		{"one finished", pool212, `[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]`, true},
 		{"jobs not listed yet", pool212, `[]`, false},
-		{"only one job listed", pool212, `[{"status":"in_progress","labels":["xcode-27"]}]`, true},
-		{"unlabeled completion", pool212, `[{"status":"completed"},{"status":"in_progress","labels":["xcode-27"]}]`, true},
-		{"last Mac job finished", pool212, `[{"status":"completed","labels":["xcode-27"]}]`, true},
-		{"other Mac pool", pool212, `[{"status":"queued","labels":["macos-15"]}]`, true},
+		{"partial matrix", pool212, `[{"status":"in_progress","labels":["xcode-27"]}]`, false},
+		{"unlabeled completion", pool212, `[{"status":"completed"},{"status":"in_progress","labels":["xcode-27"]}]`, false},
+		{"one finished before next appears", pool212, `[{"status":"completed","labels":["xcode-27"]}]`, true},
+		{"both finished", pool212, `[{"status":"completed","labels":["xcode-27"]},{"status":"completed","labels":["xcode-27"]}]`, true},
+		{"other pool cannot free a slot", pool212, `[{"status":"completed","labels":["macos-15"]}]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
@@ -617,7 +618,7 @@ func TestPRHub212LoneOversizedRun(t *testing.T) {
 		cancel        bool
 	}{
 		{"known", "[phone, tablet, desktop]", true},
-		{"dynamic matrix with three listed jobs", "${{ fromJSON(inputs.devices) }}", true},
+		{"unknown", "${{ fromJSON(inputs.devices) }}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, "")
@@ -757,7 +758,11 @@ func TestPRHub212RemoteWorkflow(t *testing.T) {
 				f.runs["repos/org/checks/git/matching-refs/tags/main"] = "[]"
 				f.runs["repos/org/checks/git/matching-refs/heads/main"] = `[{"ref":"refs/heads/main"}]`
 			}
-			path := "repos/org/checks/contents/.github/workflows/lint.yml?ref=" + tc.ref
+			ref := tc.ref
+			if !fullSHA.MatchString(ref) {
+				ref = "refs%2Ftags%2F" + ref
+			}
+			path := "repos/org/checks/contents/.github/workflows/lint.yml?ref=" + ref
 			key := remoteWorkflow{"org/checks", "lint.yml", tc.ref}.key()
 			t.Cleanup(func() { remoteFiles.Delete(key) })
 			if tc.runner != "" {
@@ -828,7 +833,7 @@ func TestPRHub212LintIOSSharesPool(t *testing.T) {
 	})
 	f.runs["repos/org/apple-lint/git/matching-refs/tags/v1.2.0"] = `[{"ref":"refs/tags/v1.2.0"}]`
 	f.runs["repos/org/apple-lint/git/matching-refs/heads/v1.2.0"] = "[]"
-	f.runs["repos/org/apple-lint/contents/.github/workflows/lint.yml?ref=v1.2.0"] = appleLint212
+	f.runs["repos/org/apple-lint/contents/.github/workflows/lint.yml?ref=refs%2Ftags%2Fv1.2.0"] = appleLint212
 	result, err := Read(f, f.repo, head, head)
 	if err != nil {
 		t.Fatal(err)
@@ -874,6 +879,63 @@ func TestPRHub212LiveJobsReplaceUnresolvedWidth(t *testing.T) {
 				t.Errorf("expected the blocking run and reservation: %v, %v", runs, err)
 			}
 		}
+	}
+}
+
+func TestPRHub212PoolJobLabelsAndStates(t *testing.T) {
+	const pool = `{"total_count":3,"runners":[
+		{"id":1,"status":"online","labels":[{"name":"xcode-27"},{"name":"self-hosted"},{"name":"macOS"},{"name":"arm64"}]},
+		{"id":2,"status":"online","labels":[{"name":"xcode-27"},{"name":"self-hosted"},{"name":"macOS"},{"name":"intel"}]},
+		{"id":3,"status":"online","labels":[{"name":"xcode-27"},{"name":"custom"}]}
+	]}`
+	for _, tc := range []struct {
+		name, pool, jobs string
+		want             int
+	}{
+		{"subset", pool, `[{"status":"queued","labels":["self-hosted","macos"]}]`, 1},
+		{"custom label", pool, `[{"status":"in_progress","labels":["custom"]}]`, 1},
+		{"labels split across runners", pool, `[{"status":"queued","labels":["macOS","custom"]}]`, 0},
+		{"non-pool labels", pool, `[{"status":"queued","labels":["ubuntu-24.04"]}]`, 0},
+		{"fallback Mac label", "", `[{"status":"queued","labels":["self-hosted","macOS"]}]`, 1},
+		{"waiting approval", pool, `[{"status":"waiting","labels":["xcode-27"]}]`, 1},
+		{"pending", pool, `[{"status":"pending","labels":["xcode-27"]}]`, 1},
+		{"requested", pool, `[{"status":"requested","labels":["xcode-27"]}]`, 1},
+		{"completed subset", pool, `[{"status":"completed","labels":["self-hosted","MACOS"]}]`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, tc.pool)
+			path := "repos/o/r/contents/.github/workflows/lint-ios.yml?ref=" + result.Head
+			if tc.name != "completed subset" {
+				f.runs[path] = "jobs:\n  check:\n    runs-on: ubuntu-24.04"
+			}
+			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":"workflow_dispatch","head_branch":"ci/other","head_sha":%q,"path":".github/workflows/lint-ios.yml","status":"in_progress","created_at":"2026-01-01T00:00:00Z"}]}`, result.Head)
+			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"jobs":%s}`, tc.jobs)
+			budget, err := readMacBudget(f, f.repo, MacPool{Fallback: 3}, false)
+			if err != nil || budget.usage().jobs != tc.want {
+				t.Fatalf("want %d slots, got %+v, %v", tc.want, budget.usage(), err)
+			}
+		})
+	}
+}
+
+func TestPRHub212MalformedCalleeAndFailedReads(t *testing.T) {
+	f := newFake("main")
+	ref := hash("malformed")
+	path := "repos/org/checks/contents/.github/workflows/lint.yml?ref=" + ref
+	f.runs[path] = "jobs: ["
+	caller := "on: [push, workflow_dispatch]\njobs:\n  lint:\n    uses: org/checks/.github/workflows/lint.yml@"
+	head := f.commit("ci/new", map[string]string{
+		".github/workflows/broken.yml":  caller + ref,
+		".github/workflows/missing.yml": caller + hash("missing"),
+		".github/workflows/linux.yml":   "on: push\njobs:\n  check:\n    runs-on: ubuntu-24.04",
+	})
+	result, err := Read(f, f.repo, head, head)
+	if err != nil || len(result.Lanes) != 3 || !result.Lanes[0].work.unresolved || result.Lanes[1].Mac || !result.Lanes[2].work.unresolved {
+		t.Fatalf("want only broken and missing unresolved: %+v, %v", result.Lanes, err)
+	}
+	missing := strings.Replace(path, ref, hash("missing"), 1)
+	if strings.Count(strings.Join(f.gets, "\n"), missing) != 1 {
+		t.Fatalf("expected one failed fetch in a pass, got %v", f.gets)
 	}
 }
 

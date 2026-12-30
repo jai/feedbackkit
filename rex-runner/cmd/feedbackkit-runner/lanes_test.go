@@ -210,6 +210,23 @@ func TestFeedbackKit106SelectDeferredMacLane(t *testing.T) {
 	}
 }
 
+func TestPRHub212CalleeRequiresAppToken(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	api := &poolAPI{ctx: context.Background(), clients: map[string]lanes.API{
+		"org/callee": &ghLanesAPI{ctx: ctx, repo: "org/callee"},
+	}}
+	for _, path := range []string{
+		"repos/org/callee/git/matching-refs/tags/v1",
+		"repos/org/callee/contents/.github/workflows/test.yml?ref=refs%2Ftags%2Fv1",
+	} {
+		_, err := api.Get(path, "")
+		if err == nil || !strings.Contains(err.Error(), "App token required") {
+			t.Fatalf("expected the missing App token to stop %s before gh, got %v", path, err)
+		}
+	}
+}
+
 func TestPRHub212GuardReusesInstallationToken(t *testing.T) {
 	const repo = "o/guard"
 	dir := t.TempDir()
