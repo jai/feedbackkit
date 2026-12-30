@@ -144,7 +144,7 @@ func Lanes(workflows map[string]string, files []string, branch string) ([]Lane, 
 			if err != nil {
 				return nil, err
 			}
-			found = append(found, Lane{File: file, Dispatch: t.Dispatch, Mac: mac})
+			found = append(found, Lane{File: file, Dispatch: t.Dispatch, Mac: mac != noMac})
 		}
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].File < found[j].File })
@@ -169,7 +169,8 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 					return nil, err
 				}
 				out.Dispatch = t.Dispatch
-				out.Mac, err = needsMac(head, lane.File, nil)
+				mac, err := needsMac(head, lane.File, nil)
+				out.Mac = mac != noMac
 				if err != nil {
 					return nil, err
 				}

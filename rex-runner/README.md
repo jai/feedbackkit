@@ -275,18 +275,21 @@ jai/prhub, which this matches otherwise, dispatches only `test-*` and `lint-*`. 
 
 For a builder branch, `lanes --dispatch` allows one Mac workflow run per repository across all builders.
 An active builder Mac run or a Mac release blocks the batch before any dispatch. The release holds
-the slot until completion, including during prerequisites. When the slot is free, the first Mac lane
+the slot until completion, including during prerequisites and waits for environment approval. When the slot is free, the first Mac lane
 starts and later Mac lanes are listed as waiting. Rerun with `--mac-lane file.yml` to start just that
 lane once the slot is free. Linux-only batches skip the budget check. The runner reads job `runs-on`
 labels at the run's commit, including local reusable workflows. Unresolved labels and remote reusable
-workflows reserve a Mac slot. For running builders the runner checks the job labels GitHub reports. The limit is per repo because
+workflows reserve a Mac slot. For unresolved running builders, GitHub job labels can resolve the runner.
+A literal Mac label always reserves the slot. The limit is per repo because
 GitHub exposes the queue by repository. Repositories sharing a runner pool can still compete.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. Every minute the guard checks for
 direct dispatches, keeps the oldest builder run if a slot is free, and requests cancellation of the newest
 excess queued runs. An active Mac release reserves the slot. The guard rereads the run and all its jobs before
-each request. A started job protects the entire run. GitHub has no atomic queued-only cancellation, so a job
+each request. Cancellation requires a literal Mac label in the workflow or a Mac label on a listed job.
+If the runner cannot read a builder’s `run.json`, it skips the guard pass for all repositories.
+A started job protects the entire run. GitHub has no atomic queued-only cancellation, so a job
 can still start between the last read and the request. The guard logs each request and sends its ID and reason
 to the matching builder's Rex tab, or to the coordinator inbox when ownership is ambiguous.
 It never cancels a push run or a dispatch on main or the default branch.

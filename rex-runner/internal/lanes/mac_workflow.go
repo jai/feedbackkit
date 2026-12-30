@@ -10,121 +10,146 @@ import (
 
 var macRunner = regexp.MustCompile(`(?i)^(macos|mac|darwin|osx|xcode)([-_]|$)`)
 
+// A literal Mac label outranks an unresolved runner anywhere in the workflow.
+type macRequirement uint8
+
+const (
+	noMac macRequirement = iota
+	unknownMac
+	literalMac
+)
+
 // needsMac follows local reusable workflows at the same commit. A release
 // can have only Linux jobs of its own and delegate every Mac job.
-func needsMac(files map[string]string, file string, load func(string) (string, error)) (bool, error) {
+func needsMac(files map[string]string, file string, load func(string) (string, error)) (macRequirement, error) {
 	seen := make(map[string]bool)
-	var visit func(string) (bool, error)
-	visit = func(name string) (bool, error) {
+	var visit func(string) (macRequirement, error)
+	visit = func(name string) (macRequirement, error) {
 		if seen[name] {
-			return false, nil
+			return noMac, nil
 		}
 		if len(seen) >= 100 {
-			return false, fmt.Errorf("%s: too many reusable workflows", file)
+			return noMac, fmt.Errorf("%s: too many reusable workflows", file)
 		}
 		seen[name] = true
 		text, ok := files[name]
 		if !ok {
 			if load == nil {
-				return false, fmt.Errorf("missing workflow %s", name)
+				return noMac, fmt.Errorf("missing workflow %s", name)
 			}
 			var err error
 			text, err = load(name)
 			if err != nil {
-				return false, err
+				return noMac, err
 			}
 			files[name] = text
 		}
 		root, err := workflowRoot(text, name)
 		if err != nil {
-			return false, err
+			return noMac, err
 		}
 		if root["jobs"] == nil {
-			return false, nil
+			return noMac, nil
 		}
 		jobs, err := mapping(root["jobs"], name+".jobs")
 		if err != nil {
-			return false, err
+			return noMac, err
 		}
+		requirement := noMac
 		for key, node := range jobs {
 			job, err := mapping(node, name+".jobs."+key)
 			if err != nil {
-				return false, err
+				return noMac, err
 			}
-			if runner := job["runs-on"]; runner != nil && macLabels(runner, job["strategy"]) {
-				return true, nil
+			if runner := job["runs-on"]; runner != nil {
+				requirement = max(requirement, macLabels(runner, job["strategy"]))
 			}
 			if uses := job["uses"]; uses != nil {
 				path := strings.TrimPrefix(aliasTarget(uses).Value, "./")
 				if !strings.HasPrefix(aliasTarget(uses).Value, "./") || !workflow.MatchString(path) {
 					// A remote callee can choose a Mac without exposing its
 					// runner in this repository's workflow.
-					return true, nil
+					requirement = max(requirement, unknownMac)
+					continue
 				}
 				mac, err := visit(strings.TrimPrefix(path, ".github/workflows/"))
-				if mac || err != nil {
-					return mac, err
+				if err != nil {
+					return noMac, err
 				}
+				requirement = max(requirement, mac)
 			}
 		}
-		return false, nil
+		return requirement, nil
 	}
 	return visit(file)
 }
 
-func macLabels(node, strategy *yaml.Node) bool {
+func macLabels(node, strategy *yaml.Node) macRequirement {
 	node = aliasTarget(node)
 	switch node.Kind {
 	case yaml.SequenceNode:
+		result := noMac
 		for _, label := range node.Content {
-			if macLabels(label, strategy) {
-				return true
-			}
+			result = max(result, macLabels(label, strategy))
 		}
+		return result
 	case yaml.MappingNode:
-		labels, _ := mapping(node, "runs-on")
-		return labels["labels"] != nil && macLabels(labels["labels"], strategy)
+		fields, err := mapping(node, "runs-on")
+		if err != nil {
+			return unknownMac
+		}
+		result := noMac
+		if labels := fields["labels"]; labels != nil {
+			result = macLabels(labels, strategy)
+		}
+		if group := fields["group"]; group != nil && strings.Contains(aliasTarget(group).Value, "${{") {
+			result = max(result, unknownMac)
+		}
+		return result
 	case yaml.ScalarNode:
-		if macRunner.MatchString(node.Value) {
-			return true
-		}
 		if !strings.Contains(node.Value, "${{") {
-			return false
-		}
-		// Only a simple matrix key with a known set of values is
-		// resolvable. Inputs, variables and expressions reserve a slot.
-		if strategy == nil {
-			return true
-		}
-		expr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(node.Value, "${{"), "}}"))
-		key, ok := strings.CutPrefix(expr, "matrix.")
-		if !ok || strings.Contains(key, ".") {
-			return true
-		}
-		fields, _ := mapping(strategy, "strategy")
-		if fields["matrix"] == nil {
-			return true
-		}
-		matrix, _ := mapping(fields["matrix"], "matrix")
-		resolved := false
-		if value := matrix[key]; value != nil {
-			if macLabels(value, nil) {
-				return true
+			if macRunner.MatchString(node.Value) {
+				return literalMac
 			}
-			resolved = true
+			return noMac
 		}
-		if include := matrix["include"]; include != nil {
-			for _, entry := range aliasTarget(include).Content {
-				row, _ := mapping(entry, "matrix.include")
-				if value := row[key]; value != nil {
-					if macLabels(value, nil) {
-						return true
-					}
-					resolved = true
-				}
-			}
-		}
-		return !resolved
+		return matrixRunner(node.Value, strategy)
 	}
-	return false
+	return unknownMac
+}
+
+func matrixRunner(value string, strategy *yaml.Node) macRequirement {
+	// Only a simple matrix key with a known set of values is resolvable.
+	if strategy == nil {
+		return unknownMac
+	}
+	expr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(value, "${{"), "}}"))
+	key, ok := strings.CutPrefix(expr, "matrix.")
+	if !ok || strings.Contains(key, ".") {
+		return unknownMac
+	}
+	fields, _ := mapping(strategy, "strategy")
+	if fields["matrix"] == nil {
+		return unknownMac
+	}
+	matrix, _ := mapping(fields["matrix"], "matrix")
+	result := noMac
+	resolved := false
+	if value := matrix[key]; value != nil {
+		result = macLabels(value, nil)
+		resolved = true
+	}
+	if include := matrix["include"]; include != nil {
+		for _, entry := range aliasTarget(include).Content {
+			row, _ := mapping(entry, "matrix.include")
+			if value := row[key]; value != nil {
+				result = max(result, macLabels(value, nil))
+				resolved = true
+			}
+		}
+	}
+	if !resolved {
+		return unknownMac
+	}
+	return result
 }

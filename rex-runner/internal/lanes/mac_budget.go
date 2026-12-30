@@ -28,6 +28,7 @@ const (
 )
 
 type activeRun struct {
+	mac     macRequirement
 	ID      int64     `json:"id"`
 	Event   runEvent  `json:"event"`
 	Status  runStatus `json:"status"`
@@ -135,17 +136,18 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 				if err != nil {
 					return macBudget{}, fmt.Errorf("run %d: %w", r.ID, err)
 				}
-				if r.builder(info.Default) && r.Status == inProgress {
+				if mac == unknownMac && r.builder(info.Default) && r.Status == inProgress {
 					jobs, err := runJobs(api, repo, r.ID)
 					if err != nil {
 						return macBudget{}, err
 					}
-					mac = runningBuilderNeedsMac(jobs, mac)
+					mac = jobMacRequirement(jobs)
 				}
-				if !mac {
+				if mac == noMac {
 					continue
 				}
 				if r.builder(info.Default) {
+					r.mac = mac
 					budget.builders = append(budget.builders, r)
 					continue
 				}
@@ -185,23 +187,22 @@ type runJob struct {
 	Labels   []string  `json:"labels"`
 }
 
-func runningBuilderNeedsMac(jobs []runJob, workflowMac bool) bool {
-	// GitHub resolves expressions for the actual jobs. Fall back to the
-	// workflow if there are no labels or a job has yet to resolve a runner.
+func jobMacRequirement(jobs []runJob) macRequirement {
 	if len(jobs) == 0 {
-		return workflowMac
+		return unknownMac
 	}
-	for _, j := range jobs {
-		if len(j.Labels) == 0 && workflowMac {
-			return true
+	result := noMac
+	for _, job := range jobs {
+		if len(job.Labels) == 0 {
+			result = unknownMac
 		}
-		for _, label := range j.Labels {
+		for _, label := range job.Labels {
 			if macRunner.MatchString(label) {
-				return true
+				return literalMac
 			}
 		}
 	}
-	return false
+	return result
 }
 
 func runJobs(api API, repo string, id int64) ([]runJob, error) {
@@ -357,6 +358,9 @@ func cancelQueued(api API, repo string, r activeRun) (cancelOutcome, error) {
 		if job.Status != queued || job.RunnerID != 0 {
 			return skip("job has started or is assigned", started)
 		}
+	}
+	if r.mac != literalMac && jobMacRequirement(jobs) != literalMac {
+		return skip("no confirmed Mac label", deferred)
 	}
 	_, err = api.Post(path+"/cancel", nil)
 	return cancelled, err
