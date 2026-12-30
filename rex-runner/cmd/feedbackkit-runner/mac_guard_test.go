@@ -13,7 +13,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
-func TestPRHub212GuardOptIn(t *testing.T) {
+func TestFeedbackKit106GuardOptIn(t *testing.T) {
 	repos, err := macGuardRepos("")
 	if err != nil || len(repos) != 0 {
 		t.Fatalf("default guard must be off: %v %v", repos, err)
@@ -27,7 +27,7 @@ func TestPRHub212GuardOptIn(t *testing.T) {
 	}
 }
 
-func TestPRHub212NoticeWaitsForTheRightBuilder(t *testing.T) {
+func TestFeedbackKit106NoticeWaitsForTheRightBuilder(t *testing.T) {
 	cfg := config.Config{StateDir: t.TempDir()}
 	m := state.RunManifest{Dir: t.TempDir(), ChatID: "builder", Repo: "org/app", Branch: "builder", Status: state.StatusActive, RexSessionID: "sess-1", RexBlockID: "blk-main"}
 	if err := state.Save(m); err != nil {
