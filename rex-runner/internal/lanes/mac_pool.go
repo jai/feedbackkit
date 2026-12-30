@@ -72,3 +72,8 @@ func (b *macBudget) loadPool(api API, repo string, fallback int) {
 		log.Printf("Mac budget: %s: P=%d (%s), %d builder jobs, at most one UI run", repo, size, source, b.capacity)
 	}
 }
+
+type MacPool struct {
+	Fallback int
+	Repos    []string
+}

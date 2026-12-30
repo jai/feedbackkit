@@ -224,5 +224,5 @@ func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, fall
 		}
 		break
 	}
-	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, fallback, time.Now, func() { time.Sleep(3 * time.Second) })
+	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, lanes.MacPool{Fallback: fallback}, time.Now, func() { time.Sleep(3 * time.Second) })
 }

@@ -77,7 +77,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, 2, time.Now, func() {})
+			_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, MacPool{Fallback: 2}, time.Now, func() {})
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || len(f.posts) != 0 {
 					t.Fatalf("want refusal naming %s before any dispatch, got %v, posts %v", tc.refusal, err, f.posts)
@@ -129,7 +129,7 @@ func TestFeedbackKit106DispatchOneMacLaneAndListTheRest(t *testing.T) {
 	}
 	emptyQueue106(f)
 	f.postResp = func(string, []byte) ([]byte, error) { return []byte(`{"workflow_run_id":99}`), nil }
-	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, 2, time.Now, func() {})
+	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, MacPool{Fallback: 2}, time.Now, func() {})
 	if err != nil || len(f.posts) != 2 || len(runs) != 3 || runs[1].File != "b.yml" || runs[1].ID != 0 || !runs[1].Waiting || runs[1].Error != "" {
 		t.Fatalf("want a.yml and linux.yml dispatched, b.yml waiting, got %+v, %v, %v", runs, err, f.posts)
 	}
@@ -253,7 +253,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				f.postResp = func(string, []byte) ([]byte, error) { return nil, fmt.Errorf("timeout") }
 			}
 			var got []int64
-			err := GuardMac(f, f.repo, 2, func(c Cancellation) {
+			err := GuardMac(f, f.repo, MacPool{Fallback: 2}, func(c Cancellation) {
 				got = append(got, c.ID)
 				if c.Branch != fmt.Sprintf("ci/%d", c.ID) || c.Reason == "" {
 					t.Errorf("incomplete notice: %+v", c)
@@ -344,7 +344,7 @@ func TestFeedbackKit106DispatchQueuePagesAndErrors(t *testing.T) {
 				f.runs[path+"2"] = tc.second
 			}
 			f.postResp = func(string, []byte) ([]byte, error) { return []byte(`{"workflow_run_id":88}`), nil }
-			_, err := Dispatch(f, f.repo, "ci/x", head, []Lane{{File: "test.yml", Mac: true, Dispatch: true}}, 2, time.Now, func() {})
+			_, err := Dispatch(f, f.repo, "ci/x", head, []Lane{{File: "test.yml", Mac: true, Dispatch: true}}, MacPool{Fallback: 2}, time.Now, func() {})
 			if tc.blocked && (err == nil || len(f.posts) != 0) || !tc.blocked && (err != nil || len(f.posts) != 1) {
 				t.Fatalf("blocked=%t, posts=%v, err=%v", tc.blocked, f.posts, err)
 			}
@@ -399,12 +399,12 @@ func TestPRHub212DispatchBudgets(t *testing.T) {
 	}{
 		{"fallback", "", []string{"lint-ios.yml", "test-unit-ios.yml"}},
 		{"three runners", pool212, []string{"lint-ios.yml", "test-unit-ios.yml"}},
-		{"empty pool", `{"total_count":0,"runners":[]}`, nil},
+		{"empty pool uses fallback", `{"total_count":0,"runners":[]}`, []string{"lint-ios.yml", "test-unit-ios.yml"}},
 		{"one runner", `{"total_count":1,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]}]}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
-			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, DefaultMacPoolSize, time.Now, func() {})
+			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {})
 			var got []string
 			for _, run := range runs {
 				if !run.Waiting {
@@ -429,7 +429,7 @@ func TestPRHub212ConfiguredPool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
-			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, tc.fallback, time.Now, func() {})
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, MacPool{Fallback: tc.fallback}, time.Now, func() {})
 			if err != nil || len(f.posts) != tc.want {
 				t.Fatalf("want %d dispatches, got %v, %v", tc.want, f.posts, err)
 			}
@@ -454,7 +454,7 @@ func TestPRHub212ActiveMatrix(t *testing.T) {
 			f, result := macQueue212(t, tc.pool)
 			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":"workflow_dispatch","head_branch":"ci/other","head_sha":%q,"path":".github/workflows/test-ui-ios.yml","status":"in_progress","created_at":"2026-01-01T00:00:00Z"}]}`, result.Head)
 			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = fmt.Sprintf(`{"total_count":%d,"jobs":%s}`, strings.Count(tc.jobs, "status"), tc.jobs)
-			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[:1], DefaultMacPoolSize, time.Now, func() {})
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[:1], MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {})
 			if (err == nil) != tc.allow || (len(f.posts) == 1) != tc.allow {
 				t.Fatalf("allow %t, got %v, posts %v", tc.allow, err, f.posts)
 			}
@@ -469,6 +469,7 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 	}{
 		{"fallback matrix fills budget", "", []int64{3, 2}},
 		{"matrix fills live budget", pool212, []int64{3, 2}},
+		{"restart does not shrink guard budget", `{"total_count":1,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]}]}`, []int64{3, 2}},
 		{"duplicate UI keeps short", pool212, []int64{2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -491,7 +492,7 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 			}
 			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":3,"workflow_runs":[%s]}`, strings.Join(queued, ","))
 			var got []int64
-			err := GuardMac(f, f.repo, DefaultMacPoolSize, func(c Cancellation) { got = append(got, c.ID) })
+			err := GuardMac(f, f.repo, MacPool{Fallback: DefaultMacPoolSize}, func(c Cancellation) { got = append(got, c.ID) })
 			if err != nil || !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) {
 				t.Fatalf("want cancellations %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
 			}
@@ -510,7 +511,7 @@ func TestPRHub212UIRunLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, DefaultMacPoolSize, time.Now, func() {})
+	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {})
 	if err != nil || len(runs) != 3 || runs[0].Waiting || !runs[1].Waiting || runs[2].Waiting || len(f.posts) != 2 {
 		t.Fatalf("want one UI and one short lane, got %v, posts %v, err %v", runs, f.posts, err)
 	}
@@ -521,6 +522,9 @@ func TestPRHub212WorkflowWidth(t *testing.T) {
 		name, workflow string
 		want           int
 	}{
+		{"include enriches existing rows", "jobs:\n  test:\n    runs-on: xcode-27\n    strategy:\n      matrix:\n        device: [phone, tablet]\n        include: [{device: phone, extra: true}]", 2},
+		{"exclude removes a row", "jobs:\n  test:\n    runs-on: xcode-27\n    strategy:\n      matrix:\n        device: [phone, tablet]\n        exclude: [{device: phone}]", 1},
+		{"include adds a row", "jobs:\n  test:\n    runs-on: xcode-27\n    strategy:\n      matrix:\n        device: [phone, tablet]\n        include: [{device: desktop}]", 3},
 		{"mixed platforms", "jobs:\n  test:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, xcode-27]\n        device: [phone, tablet]", 2},
 		{"repeated callee", "jobs:\n  first:\n    uses: ./.github/workflows/ui.yml\n  second:\n    uses: ./.github/workflows/ui.yml", 4},
 		{"remote plus matrix", ui212 + "  lint:\n    uses: org/tools/.github/workflows/lint.yml@main", 2},
@@ -529,6 +533,101 @@ func TestPRHub212WorkflowWidth(t *testing.T) {
 			work, err := needsMac(map[string]string{"main.yml": tc.workflow, "ui.yml": ui212}, "main.yml", nil)
 			if err != nil || work.jobs != tc.want {
 				t.Fatalf("want %d known Mac jobs, got %+v, %v", tc.want, work, err)
+			}
+		})
+	}
+}
+
+func TestPRHub212NeverFits(t *testing.T) {
+	f, result := macQueue212(t, "")
+	_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[1:2], MacPool{Fallback: 2}, time.Now, func() {})
+	if err == nil || !strings.Contains(err.Error(), "needs 2 Mac jobs; budget P-1=1; can never fit") || len(f.posts) != 0 {
+		t.Fatalf("expected permanent refusal, got %v, posts %v", err, f.posts)
+	}
+}
+
+func TestPRHub212UnresolvedMatrixRunsAlone(t *testing.T) {
+	f, _ := macQueue212(t, "")
+	head := f.commit("ci/new", map[string]string{
+		".github/workflows/test-ui-ios.yml":   strings.Replace(ui212, "[phone, tablet]", "${{ fromJSON(inputs.devices) }}", 1),
+		".github/workflows/test-unit-ios.yml": macWorkflow106,
+	})
+	result, err := Read(f, f.repo, head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := Dispatch(f, f.repo, "ci/new", head, result.Lanes, MacPool{Fallback: 3}, time.Now, func() {})
+	if err != nil || len(runs) != 2 || runs[0].Waiting || !runs[1].Waiting || len(f.posts) != 1 {
+		t.Fatalf("dynamic matrix must run alone: %v, %v, %v", runs, f.posts, err)
+	}
+}
+
+func TestPRHub212ReusableUICap(t *testing.T) {
+	f, _ := macQueue212(t, "")
+	head := f.commit("ci/new", map[string]string{
+		".github/workflows/TEST-UI-ios.yml": macWorkflow106,
+		".github/workflows/build.yml":       "on: [push, workflow_dispatch]\njobs:\n  ui:\n    uses: ./.github/workflows/TEST-UI-ios.yml",
+	})
+	result, err := Read(f, f.repo, head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Dispatch(f, f.repo, "ci/new", head, result.Lanes, MacPool{Fallback: 3}, time.Now, func() {})
+	if err != nil || len(f.posts) != 1 {
+		t.Fatalf("want one UI run, got %v, %v", f.posts, err)
+	}
+}
+
+type forbiddenPool212 struct{ *fakeGitHub }
+
+func (f forbiddenPool212) Get(path, accept string) ([]byte, error) {
+	if strings.Contains(path, "/actions/runners?") {
+		return nil, fmt.Errorf("HTTP 403: forbidden")
+	}
+	return f.fakeGitHub.Get(path, accept)
+}
+
+func TestPRHub212ForbiddenPool(t *testing.T) {
+	f, result := macQueue212(t, "")
+	api := forbiddenPool212{f}
+	if _, reason := macPool(api, f.repo); !strings.Contains(reason, "HTTP 403") {
+		t.Fatalf("want HTTP 403 reason, got %q", reason)
+	}
+	_, err := Dispatch(api, f.repo, "ci/new", result.Head, result.Lanes, MacPool{Fallback: 3}, time.Now, func() {})
+	if err != nil || len(f.posts) != 2 || strings.Contains(strings.Join(f.posts, " "), "test-ui") {
+		t.Fatalf("expected only two short jobs: %v, %v", f.posts, err)
+	}
+}
+
+func TestPRHub212SharedPool(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, file string
+		want              string
+	}{
+		{"other matrix", "workflow_dispatch", "test-ui-ios.yml", "run 72"},
+		{"other UI", "workflow_dispatch", "test-ui-mac.yml", "one builder UI"},
+		{"other release", "release", "release.yml", "release needs a Mac"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, "")
+			f.runs["repos/o/other"] = `{"default_branch":"main"}`
+			for _, status := range []string{"queued", "waiting", "requested", "pending", "in_progress"} {
+				f.runs["repos/o/other/actions/runs?status="+status+"&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
+			}
+			f.runs["repos/o/other/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":72,"event":%q,"head_branch":"ci/other","head_sha":%q,"path":".github/workflows/%s","status":"queued","created_at":"2026-01-01T00:00:00Z"}]}`, tc.event, result.Head, tc.file)
+			workflow := macWorkflow106
+			if tc.file == "test-ui-ios.yml" {
+				workflow = ui212
+			}
+			f.runs["repos/o/other/contents/.github/workflows/"+tc.file+"?ref="+result.Head] = workflow
+			f.runs["repos/o/other/actions/runs/72/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"queued","labels":["xcode-27"]}]}`
+			lane := result.Lanes[:1]
+			if tc.name == "other UI" {
+				lane = []Lane{{File: "test-ui-new.yml", Mac: true, Dispatch: true, work: macWork{jobs: 1}}}
+			}
+			_, err := Dispatch(f, f.repo, "ci/new", result.Head, lane, MacPool{Fallback: 3, Repos: []string{"o/r", "o/other"}}, time.Now, func() {})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || len(f.posts) != 0 {
+				t.Fatalf("want refusal %q, got %v, posts %v", tc.want, err, f.posts)
 			}
 		})
 	}

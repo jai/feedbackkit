@@ -354,8 +354,8 @@ type Cancellation struct {
 
 // GuardMac removes the newest excess dispatches. A run already doing work
 // consumes the slot regardless of age, even when GitHub calls it queued.
-func GuardMac(api API, repo string, fallback int, notify func(Cancellation)) error {
-	budget, err := readMacBudget(api, repo, fallback)
+func GuardMac(api API, repo string, pool MacPool, notify func(Cancellation)) error {
+	budget, err := readMacBudget(api, repo, pool.Fallback)
 	if err != nil {
 		return err
 	}

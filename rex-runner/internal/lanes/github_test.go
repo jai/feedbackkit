@@ -227,7 +227,7 @@ func TestRefusedLetsCheckLanesThroughAndKeepsSideEffectWorkflows(t *testing.T) {
 	g := newFake("main")
 	h := g.commit("ci/x", map[string]string{"x": "1"})
 	runs, err := Dispatch(g, "o/r", "ci/x", h, []Lane{{File: "lint-release-clock.yml", Dispatch: true},
-		{File: "test-unit-release-clock.yml", Dispatch: true}}, DefaultMacPoolSize, time.Now, func() {})
+		{File: "test-unit-release-clock.yml", Dispatch: true}}, MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {})
 	if len(g.posts) != 2 || len(runs) != 2 {
 		t.Fatalf("release-clock lanes: runs %+v, err %v, posts %v", runs, err, g.posts)
 	}
@@ -250,7 +250,7 @@ func TestDispatchStartsEveryLaneOrNoneAndReturnsRunIDs(t *testing.T) {
 		{"id": 6, "head_sha": "` + head + `", "html_url": "u6", "created_at": "2026-12-14T00:00:00Z"}]}`
 	polls := 0
 	runs, err := Dispatch(f, "o/r", "ci/x", head, []Lane{{File: "lint-a.yml", Dispatch: true}, {File: "test-b.yml", Dispatch: true}},
-		DefaultMacPoolSize, func() time.Time { return now }, func() { polls++ })
+		MacPool{Fallback: DefaultMacPoolSize}, func() time.Time { return now }, func() { polls++ })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,14 +272,14 @@ func TestDispatchStartsEveryLaneOrNoneAndReturnsRunIDs(t *testing.T) {
 	} {
 		g := newFake("main")
 		h := g.commit("ci/x", map[string]string{"x": "1"})
-		if _, err := Dispatch(g, "o/r", "ci/x", h, refused, DefaultMacPoolSize, time.Now, func() {}); err == nil || len(g.posts) != 0 {
+		if _, err := Dispatch(g, "o/r", "ci/x", h, refused, MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {}); err == nil || len(g.posts) != 0 {
 			t.Errorf("%+v: err %v, posts %v", refused, err, g.posts)
 		}
 	}
 	// A branch that isn't at head starts nothing.
 	g := newFake("main")
 	g.commit("ci/x", map[string]string{"x": "1"})
-	if _, err := Dispatch(g, "o/r", "ci/x", hash("elsewhere"), []Lane{{File: "test-a.yml", Dispatch: true}}, DefaultMacPoolSize, time.Now, func() {}); err == nil ||
+	if _, err := Dispatch(g, "o/r", "ci/x", hash("elsewhere"), []Lane{{File: "test-a.yml", Dispatch: true}}, MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {}); err == nil ||
 		!strings.Contains(err.Error(), "not the head") || len(g.posts) != 0 {
 		t.Errorf("moved ref: %v %v", err, g.posts)
 	}
@@ -299,7 +299,7 @@ func TestDispatchStartsTheRestWhenOneLaneFails(t *testing.T) {
 	}
 	f.runs["repos/o/r/actions/workflows/test-b.yml/runs?event=workflow_dispatch&per_page=10&branch=b"] = `{"workflow_runs": []}`
 	runs, err := Dispatch(f, "o/r", "b", head, []Lane{{File: "test-a.yml", Dispatch: true}, {File: "test-b.yml", Dispatch: true},
-		{File: "test-c.yml", Dispatch: true}}, DefaultMacPoolSize, time.Now, func() {})
+		{File: "test-c.yml", Dispatch: true}}, MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {})
 	if err == nil || !strings.Contains(err.Error(), "test-a.yml: HTTP 422") || !strings.Contains(err.Error(), "test-b.yml: dispatched, but") {
 		t.Fatalf("err = %v", err)
 	}
@@ -319,7 +319,7 @@ func TestDispatchRetriesWithoutRunDetailsWhenGitHubRefusesTheKey(t *testing.T) {
 	head := f.commit("b", map[string]string{"x": "1"})
 	f.runs["repos/o/r/actions/workflows/test-a.yml/runs?event=workflow_dispatch&per_page=10&branch=b"] =
 		`{"workflow_runs": [{"id": 9, "head_sha": "` + head + `", "html_url": "u9", "created_at": "2030-01-01T00:00:00Z"}]}`
-	runs, err := Dispatch(f, "o/r", "b", head, []Lane{{File: "test-a.yml", Dispatch: true}}, DefaultMacPoolSize, time.Now, func() {})
+	runs, err := Dispatch(f, "o/r", "b", head, []Lane{{File: "test-a.yml", Dispatch: true}}, MacPool{Fallback: DefaultMacPoolSize}, time.Now, func() {})
 	if err != nil || len(runs) != 1 || runs[0].ID != 9 || len(f.posts) != 2 {
 		t.Fatalf("runs %+v err %v posts %v", runs, err, f.posts)
 	}
