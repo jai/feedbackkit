@@ -603,15 +603,27 @@ func TestPRHub212ForbiddenPool(t *testing.T) {
 }
 
 func TestPRHub212LoneOversizedRun(t *testing.T) {
+	for _, tc := range []struct{
+		name, devices string
+		cancel bool
+	}{
+		{"known", "[phone, tablet, desktop]", true},
+		{"unknown", "${{ fromJSON(inputs.devices) }}", false},
+	}{
+	t.Run(tc.name,func(t *testing.T) {
 	f,result := macQueue212(t,"")
+	f.runs["repos/o/r/contents/.github/workflows/test-ui-ios.yml?ref="+result.Head] = strings.Replace(ui212,"[phone, tablet]",tc.devices,1)
 	f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:01Z","path":".github/workflows/test-ui-ios.yml"}]}`,result.Head)
 	f.runs["repos/o/r/actions/runs/1/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`
 	f.runs["repos/o/r/actions/runs/1"] = fmt.Sprintf(`{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued"}`,result.Head)
 	f.runs["repos/o/r/git/matching-refs/heads/ci%2Fone"] = `[{"ref":"refs/heads/ci/one"}]`
 	f.runs["repos/o/r/git/matching-refs/tags/ci%2Fone"] = "[]"
-	err := GuardMac(f,f.repo,MacPool{Fallback:2},func(Cancellation){})
-	if err != nil || len(f.posts)!=0 {
-		t.Fatalf("lone oversized run must be left alone: %v, %v",f.posts,err)
+	var reason string
+	err := GuardMac(f,f.repo,MacPool{Fallback:2},func(c Cancellation){reason=c.Reason})
+	if err != nil || (len(f.posts)==1)!=tc.cancel || (tc.cancel && !strings.Contains(reason,"needs 3 Mac jobs")) {
+		t.Fatalf("cancel %t, got %v, %v, %v",tc.cancel,f.posts,reason,err)
+	}
+	})
 	}
 }
 
@@ -657,5 +669,39 @@ func TestPRHub212SharedPool(t *testing.T) {
 				t.Fatalf("shared guard: %v, %v", f.posts,err)
 			}
 		})
+	}
+}
+
+func TestPRHub212LiveDipAndLinux(t *testing.T) {
+	const liveTwo = `{"total_count":2,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]},{"id":2,"status":"online","labels":[{"name":"xcode-27"}]}]}`
+	for _,tc:=range []struct{
+		name, pool string
+		fallback int
+		permanent bool
+	}{
+		{"temporary dip",liveTwo,3,false},
+		{"permanent width","",2,true},
+		{"live exceeds fallback",pool212,2,false},
+	}{
+		t.Run(tc.name,func(t *testing.T){
+			f,result:=macQueue212(t,tc.pool)
+			lanes:=[]Lane{result.Lanes[1],{File:"linux.yml",Dispatch:true}}
+			runs,err:=Dispatch(f,f.repo,"ci/new",result.Head,lanes,MacPool{Fallback:tc.fallback},time.Now,func(){})
+			if !strings.Contains(strings.Join(f.posts," "),"/linux.yml/") || strings.Contains(fmt.Sprint(err),"can never fit")!=tc.permanent {
+				t.Fatalf("Linux must run, permanent=%t: %v %v %v",tc.permanent,runs,f.posts,err)
+			}
+			if tc.name=="temporary dip" && (len(runs)!=2 || !runs[0].Waiting || len(f.posts)!=1) {
+				t.Fatalf("temporary dip should defer UI: %v, %v",runs,f.posts)
+			}
+		})
+	}
+}
+
+func TestPRHub212MissingMember(t *testing.T) {
+	f,result:=macQueue212(t,"")
+	pool:=MacPool{Fallback:3,Repos:[]string{"o/r","o/missing"}}
+	_,err:=Dispatch(f,f.repo,"ci/new",result.Head,result.Lanes,pool,time.Now,func(){})
+	if err==nil || !strings.Contains(err.Error(),"o/missing") || len(f.posts)!=0 {
+		t.Fatalf("member failure must be identified before posting: %v, %v",err,f.posts)
 	}
 }
