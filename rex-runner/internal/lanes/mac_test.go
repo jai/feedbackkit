@@ -599,6 +599,19 @@ func TestPRHub212ForbiddenPool(t *testing.T) {
 	}
 }
 
+func TestPRHub212LoneOversizedRun(t *testing.T) {
+	f,result := macQueue212(t,"")
+	f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:01Z","path":".github/workflows/test-ui-ios.yml"}]}`,result.Head)
+	f.runs["repos/o/r/actions/runs/1/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`
+	f.runs["repos/o/r/actions/runs/1"] = fmt.Sprintf(`{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued"}`,result.Head)
+	f.runs["repos/o/r/git/matching-refs/heads/ci%2Fone"] = `[{"ref":"refs/heads/ci/one"}]`
+	f.runs["repos/o/r/git/matching-refs/tags/ci%2Fone"] = "[]"
+	err := GuardMac(f,f.repo,MacPool{Fallback:2},func(Cancellation){})
+	if err != nil || len(f.posts)!=0 {
+		t.Fatalf("lone oversized run must be left alone: %v, %v",f.posts,err)
+	}
+}
+
 func TestPRHub212SharedPool(t *testing.T) {
 	for _, tc := range []struct {
 		name, event, file string
@@ -628,6 +641,17 @@ func TestPRHub212SharedPool(t *testing.T) {
 			_, err := Dispatch(f, f.repo, "ci/new", result.Head, lane, MacPool{Fallback: 3, Repos: []string{"o/r", "o/other"}}, time.Now, func() {})
 			if err == nil || !strings.Contains(err.Error(), tc.want) || len(f.posts) != 0 {
 				t.Fatalf("want refusal %q, got %v, posts %v", tc.want, err, f.posts)
+			}
+			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":73,"event":"workflow_dispatch","head_branch":"ci/new","head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:01Z","path":".github/workflows/test-unit-ios.yml"}]}`,result.Head)
+			f.runs["repos/o/r/actions/runs/73/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"queued","labels":["xcode-27"]}]}`
+			f.runs["repos/o/r/actions/runs/73"] = fmt.Sprintf(`{"id":73,"event":"workflow_dispatch","head_branch":"ci/new","head_sha":%q,"status":"queued"}`,result.Head)
+			f.runs["repos/o/r/git/matching-refs/heads/ci%2Fnew"] = `[{"ref":"refs/heads/ci/new"}]`
+			f.runs["repos/o/r/git/matching-refs/tags/ci%2Fnew"] = "[]"
+			err = GuardMac(f,f.repo,MacPool{Fallback:3,Repos:[]string{"o/r","o/other"}},func(Cancellation){})
+			want := 1
+			if tc.name=="other UI" {want=0}
+			if err!=nil || len(f.posts)!=want || (want==1 && !strings.Contains(f.posts[0],"/o/r/actions/runs/73/cancel")) {
+				t.Fatalf("shared guard: %v, %v", f.posts,err)
 			}
 		})
 	}

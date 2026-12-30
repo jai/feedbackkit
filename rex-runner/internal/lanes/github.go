@@ -317,7 +317,7 @@ func Dispatch(api API, repo, ref, head string, found []Lane, pool MacPool, now f
 	if at != head {
 		return nil, fmt.Errorf("nothing was started: %s is at %s, not the head %s", ref, at[:12], head[:12])
 	}
-	waiting, err := planMacDispatch(api, repo, ref, found, pool.Fallback)
+	waiting, err := planMacDispatch(api, repo, ref, found, pool)
 	if err != nil {
 		return nil, err
 	}

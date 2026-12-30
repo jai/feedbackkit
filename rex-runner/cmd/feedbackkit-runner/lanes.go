@@ -114,14 +114,16 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	head := fs.String("head", "", "head commit, branch or tag (accepts ^ and ~N)")
 	dispatch := fs.Bool("dispatch", false, "run non-Mac lanes and Mac lanes within budget on --ref")
 	pool := fs.Int("mac-pool-size", lanes.DefaultMacPoolSize, "Mac runner count when the repository runner list is unavailable")
+	poolRepos := fs.String("mac-pool-repos", defaultMacPoolRepos, "comma-separated repositories sharing the xcode-27 pool")
 	macLane := fs.String("mac-lane", "", "dispatch just this Mac workflow file (requires --dispatch)")
 	ref := fs.String("ref", "", "branch to dispatch on (with --dispatch)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *pool < 1 {
-		return errors.New("--mac-pool-size must be positive")
+	budget, err := parseMacPool(*pool, *poolRepos)
+	if err != nil {
+		return err
 	}
 	if fs.NArg() != 0 || !strings.Contains(*repo, "/") || *base == "" || *head == "" || *dispatch != (*ref != "") || (*macLane != "" && !*dispatch) {
 		return errors.New(lanesUsage)
@@ -134,7 +136,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	var runs []lanes.Run
 	var dispatchErr error
 	if *dispatch {
-		runs, dispatchErr = dispatchLanes(api, result, *ref, *macLane, *pool)
+		runs, dispatchErr = dispatchLanes(&poolAPI{ctx:ctx, clients:map[string]lanes.API{strings.ToLower(*repo):api}}, result, *ref, *macLane, budget)
 	}
 	if *asJSON {
 		out := struct {
@@ -188,7 +190,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 
 // A local lock keeps two lanes commands from both observing an empty queue
 // before either has posted. Direct gh dispatches are handled by serve.
-func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, fallback int) ([]lanes.Run, error) {
+func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, pool lanes.MacPool) ([]lanes.Run, error) {
 	if macLane != "" {
 		var selected []lanes.Lane
 		for _, lane := range result.Lanes {
@@ -213,7 +215,7 @@ func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, fall
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
-		key := sha256.Sum256([]byte(strings.ToLower(result.Repo)))
+		key := sha256.Sum256([]byte("xcode-27"))
 		lock, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%x.lock", key)), os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return nil, err
@@ -224,5 +226,5 @@ func dispatchLanes(api lanes.API, result lanes.Result, ref, macLane string, fall
 		}
 		break
 	}
-	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, lanes.MacPool{Fallback: fallback}, time.Now, func() { time.Sleep(3 * time.Second) })
+	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, pool, time.Now, func() { time.Sleep(3 * time.Second) })
 }

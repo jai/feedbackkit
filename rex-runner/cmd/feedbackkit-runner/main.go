@@ -2094,11 +2094,13 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 	reapTTL := fs.Duration("reap-ttl", 24*time.Hour, "idle TTL before reaping")
 	reapMaxPerTick := fs.Int("reap-max-per-tick", 8, "maximum eligible runs reaped per serve tick")
 	pool := fs.Int("mac-pool-size", lanes.DefaultMacPoolSize, "Mac runner count when the repository runner list is unavailable")
+	poolRepos := fs.String("mac-pool-repos", defaultMacPoolRepos, "comma-separated repositories sharing the xcode-27 pool")
 	guardFlag := fs.String("mac-guard-repos", "", "comma-separated owner/repo list for queued Mac dispatch cancellation (default off)")
 	stallAfter := fs.Duration("builder-stall-after", defaultBuilderStallAfter, "time without pane changes or transcript growth before reporting a stalled builder")
 	_ = fs.Parse(args)
-	if *pool < 1 {
-		return errors.New("--mac-pool-size must be positive")
+	budget, err := parseMacPool(*pool, *poolRepos)
+	if err != nil {
+		return err
 	}
 	guardRepos, err := macGuardRepos(*guardFlag)
 	if err != nil {
@@ -2396,7 +2398,7 @@ func cmdServe(ctx context.Context, cfg config.Config, args []string) error {
 			if guardBusy.TryLock() {
 				go func(c config.Config) {
 					defer guardBusy.Unlock()
-					runMacGuard(ctx, c, rc, guardRepos, *pool)
+					runMacGuard(ctx, c, rc, guardRepos, budget)
 				}(getCfg())
 			}
 		case <-syncReleasesTicker.C:

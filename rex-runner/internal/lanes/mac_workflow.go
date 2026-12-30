@@ -2,6 +2,7 @@ package lanes
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 
@@ -20,6 +21,7 @@ const (
 )
 
 type macWork struct {
+	ui bool
 	kind       macRequirement
 	jobs       int
 	unresolved bool
@@ -34,6 +36,7 @@ func (w macWork) add(other macWork) macWork {
 		return w
 	}
 	return macWork{
+		ui: w.ui || other.ui,
 		kind:       max(w.kind, other.kind),
 		jobs:       w.jobs + other.jobs,
 		unresolved: w.unresolved || other.unresolved,
@@ -113,14 +116,15 @@ func needsMac(files map[string]string, file string, load func(string) (string, e
 				requirement = requirement.add(mac)
 			}
 		}
+		requirement.ui = requirement.ui || uiLane(name)
 		resolved[name] = requirement
 		return requirement, nil
 	}
 	return visit(file)
 }
 
-// Count the Cartesian product before dispatch. Includes may add rows;
-// exclusions only reduce the count. Dynamic matrices reserve the whole budget.
+// Count the original Cartesian product, apply exclusions, then add only
+// includes that cannot enrich an original row. Dynamic axes are unresolved.
 func matrixWidth(strategy, runner *yaml.Node) int {
 	if strategy == nil {
 		return 1
@@ -136,41 +140,91 @@ func matrixWidth(strategy, runner *yaml.Node) int {
 	if err != nil {
 		return 0
 	}
-	width, extra := 1, 0
 	var runnerKey string
 	if runner != nil {
 		runnerKey = matrixKey(aliasTarget(runner).Value)
 	}
+	type row map[string]string
+	rows := []row{{}}
 	for key, axis := range matrix {
-		if key == "exclude" {
+		if key == "exclude" || key == "include" {
 			continue
 		}
 		values := aliasTarget(axis)
-		if values.Kind != yaml.SequenceNode || len(values.Content) == 0 {
+		if values.Kind != yaml.SequenceNode || len(values.Content) == 0 || len(rows)*len(values.Content) > 256 {
 			return 0
 		}
-		if key == "include" {
-			extra = len(values.Content)
-			continue
-		}
-		count := len(values.Content)
-		if key == runnerKey {
-			count = 0
+		var expanded []row
+		for _, original := range rows {
 			for _, value := range values.Content {
-				if macLabels(value, nil) != noMac {
-					count++
+				value = aliasTarget(value)
+				if value.Kind != yaml.ScalarNode || strings.Contains(value.Value, "${{") {
+					return 0
 				}
+				next := maps.Clone(original)
+				next[key] = value.Value
+				expanded = append(expanded, next)
 			}
 		}
-		width *= count
-		if width > 256 {
+		rows = expanded
+	}
+	if len(rows) == 1 && len(rows[0]) == 0 {
+		rows = nil
+	}
+	var added []row
+	for _, field := range []string{"exclude", "include"} {
+		if matrix[field] == nil {
+			continue
+		}
+		entries := aliasTarget(matrix[field])
+		if entries.Kind != yaml.SequenceNode {
 			return 0
 		}
+		for _, entry := range entries.Content {
+			keys, err := mapping(entry, "matrix."+field)
+			if err != nil {
+				return 0
+			}
+			filter := row{}
+			for key, value := range keys {
+				value = aliasTarget(value)
+				if value.Kind != yaml.ScalarNode || strings.Contains(value.Value, "${{") {
+					return 0
+				}
+				filter[key] = value.Value
+			}
+			matched := false
+			for i, original := range rows {
+				if original == nil {
+					continue
+				}
+				fits := true
+				for key, value := range filter {
+					current, present := original[key]
+					if (!present && field == "exclude") || (present && current != value) {
+						fits = false
+						break
+					}
+				}
+				if fits {
+					matched = true
+					if field == "exclude" {
+						rows[i] = nil
+					}
+				}
+			}
+			if field == "include" && !matched {
+				added = append(added, filter)
+			}
+		}
 	}
-	if len(matrix) == 1 && matrix["include"] != nil {
-		return extra
+	width := 0
+	for _, original := range append(rows, added...) {
+		if original != nil && (runnerKey == "" || macRunner.MatchString(original[runnerKey])) {
+			width++
+		}
 	}
-	return width + extra
+	return width
 }
 
 func (w macWork) reservation(capacity int) int {

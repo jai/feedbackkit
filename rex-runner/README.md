@@ -273,22 +273,30 @@ effects (release, deploy, publish, notify, upload, sync, cleanup) are never disp
 jai/prhub, which this matches otherwise, dispatches only `test-*` and `lint-*`. Every push lane in this repo has
 `workflow_dispatch`, and a unit test keeps it that way.
 
-For a builder branch, `lanes --dispatch` allows one `test-ui-*` Mac run per repository. All other Mac
-workflows count as short runs. When GitHub lists the repository's `xcode-27` runners, the runner counts
-online runners, including busy ones, and reserves one for releases. The remaining slots cover both lane
-types. For example, with three runners, a two-device UI matrix uses both builder slots. A single-job UI
-run leaves one short slot. When the listing is unavailable, both `lanes` and `serve` use `--mac-pool-size` (default 3).
-The runner logs the pool size and source once per repository per process. Set the same fallback on both commands.
-With the default, a two-device UI matrix runs alone, or two single-job short runs can share the budget.
+Both `lanes --dispatch` and the guard count builder jobs and releases across the shared
+`xcode-27` pool. Set `--mac-pool-repos` to the same comma-separated list on both commands.
+The default is `jai/agentchatkit,jai/durable-networking,jai/feedbackkit,jai/prhub`. A
+Mac release in any member blocks the batch until completion, including prerequisites
+and environment approvals. Linux-only batches skip the check.
 
-Dispatch counts the workflow's Mac jobs, including matrix entries, before posting. It lists later lanes
-that exceed the budget as waiting. Rerun with `--mac-lane file.yml` to start just that lane. A Mac release
-blocks the entire batch until completion, including prerequisites and waits for environment approval.
-Linux-only batches skip the budget check. The runner reads job `runs-on`
-labels at the run's commit, including local reusable workflows. Unresolved labels and remote reusable
-workflows reserve a Mac slot. For unresolved running builders, GitHub job labels can resolve the runner.
-A literal Mac label always reserves the slot. The limit is per repo because
-GitHub exposes the queue by repository. Repositories sharing a runner pool can still compete.
+The runner counts online runners including busy ones, and reserves one for releases.
+If the runner list is unavailable or empty, both commands use `--mac-pool-size` (default
+3, minimum 2). The runner logs the size and source on first use and when either changes.
+For cancellations the guard uses the larger of the live and configured sizes, so a
+temporary drop during a restart does not cancel queued work.
+
+The pool admits at most one UI run. A workflow or local reusable workflow whose name
+starts with `test-ui-` is UI, regardless of case. Both UI and short workflows count
+against the same job limit. With three runners a two-device UI matrix runs alone.
+One UI job leaves room for one short job, and two short jobs fit without UI.
+
+Dispatch counts matrix entries before posting and lists later lanes that lack room as
+waiting. Rerun with `--mac-lane file.yml` to start one lane. A static workflow wider
+than the budget gets a permanent refusal. The guard leaves a lone oversized run alone.
+A dynamic matrix or remote reusable workflow of unknown width may run only by itself,
+reserving all builder slots. Its actual width can still take the release runner.
+The runner reads local workflows at the run's commit and uses GitHub's jobs to count
+active work, including queued matrix siblings.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. Every minute the guard checks for

@@ -30,6 +30,8 @@ const (
 )
 
 type activeRun struct {
+	repo string
+	ui bool
 	mac     macRequirement
 	jobs    int
 	ID      int64     `json:"id"`
@@ -53,7 +55,7 @@ func (r activeRun) release() bool {
 }
 
 func (r activeRun) description() string {
-	return fmt.Sprintf("run %d (%s, %s, %s)", r.ID, r.Branch, r.Path, r.Status)
+	return fmt.Sprintf("run %d (%s, %s, %s, %s)", r.ID, r.repo, r.Branch, r.Path, r.Status)
 }
 
 type macBudget struct {
@@ -64,19 +66,19 @@ type macBudget struct {
 }
 
 func uiLane(file string) bool {
-	return strings.HasPrefix(strings.TrimPrefix(file, ".github/workflows/"), "test-ui-")
+	return strings.HasPrefix(strings.ToLower(strings.TrimPrefix(file, ".github/workflows/")), "test-ui-")
 }
 
 type macUsage struct {
 	ui, jobs int
 }
 
-func (b macBudget) count(file string, jobs int) macUsage {
+func (b macBudget) count(ui bool, jobs int) macUsage {
 	// An unresolved matrix can use all available builder slots.
 	if jobs == 0 {
 		jobs = max(1, b.capacity)
 	}
-	if uiLane(file) {
+	if ui {
 		return macUsage{ui: 1, jobs: jobs}
 	}
 	return macUsage{jobs: jobs}
@@ -90,16 +92,16 @@ func (u *macUsage) add(run macUsage) {
 func (b macBudget) usage() macUsage {
 	var used macUsage
 	for _, r := range b.builders {
-		used.add(b.count(r.Path, r.jobs))
+		used.add(b.count(r.ui, r.jobs))
 	}
 	return used
 }
 
-func (b macBudget) excess(used macUsage, file string) string {
+func (b macBudget) excess(used macUsage, ui bool) string {
 	switch {
 	case b.release != nil:
 		return "release needs a Mac: " + b.release.description()
-	case used.ui > 1 && uiLane(file):
+	case used.ui > 1 && ui:
 		return "only one builder UI run allowed"
 	case used.jobs > b.capacity:
 		return fmt.Sprintf("builder Mac jobs exceed the %d slots available after reserving one for releases", b.capacity)
@@ -109,7 +111,7 @@ func (b macBudget) excess(used macUsage, file string) string {
 
 // Reserve capacity before the first POST. A second lane in this batch
 // must count the first even if GitHub hasn't exposed the new run yet.
-func planMacDispatch(api API, repo, ref string, found []Lane, fallback int) (map[string]bool, error) {
+func planMacDispatch(api API, repo, ref string, found []Lane, pool MacPool) (map[string]bool, error) {
 	waiting := make(map[string]bool)
 	var mac []Lane
 	for _, lane := range found {
@@ -130,7 +132,7 @@ func planMacDispatch(api API, repo, ref string, found []Lane, fallback int) (map
 	if ref == "main" {
 		return protected(), nil
 	}
-	budget, err := readMacBudget(api, repo, fallback)
+	budget, err := readMacBudget(api, repo, pool, false)
 	if err != nil {
 		return nil, fmt.Errorf("nothing was started: cannot verify Mac budget in %s: %w", repo, err)
 	}
@@ -141,8 +143,12 @@ func planMacDispatch(api API, repo, ref string, found []Lane, fallback int) (map
 	var reason string
 	for _, lane := range mac {
 		next := used
-		next.add(budget.count(lane.File, lane.work.reservation(budget.capacity)))
-		if blocked := budget.excess(next, lane.File); blocked != "" {
+		ui := lane.work.ui || uiLane(lane.File)
+		if lane.work.jobs > budget.capacity && budget.release == nil {
+			return nil, fmt.Errorf("nothing was started: %s needs %d Mac jobs; budget P-1=%d; can never fit", lane.File, lane.work.jobs, budget.capacity)
+		}
+		next.add(budget.count(ui, lane.work.reservation(budget.capacity)))
+		if blocked := budget.excess(next, ui); blocked != "" {
 			reason = blocked
 			waiting[lane.File] = true
 			continue
@@ -158,18 +164,36 @@ func planMacDispatch(api API, repo, ref string, found []Lane, fallback int) (map
 	return waiting, nil
 }
 
-func readMacBudget(api API, repo string, fallback int) (macBudget, error) {
+func readMacBudget(api API, repo string, pool MacPool, guard bool) (macBudget, error) {
+	var budget macBudget
+	budget.loadPool(api, repo, pool.Fallback, guard)
+	seen := map[string]bool{}
+	for _, member := range append([]string{repo}, pool.Repos...) {
+		key := strings.ToLower(member)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if err := budget.readRepo(api, member); err != nil {
+			return macBudget{}, fmt.Errorf("%s: %w", member, err)
+		}
+	}
+	return budget, nil
+}
+
+func (budget *macBudget) readRepo(api API, repo string) error {
 	var info struct {
 		Default string `json:"default_branch"`
 	}
 	if err := getJSON(api, "repos/"+repo, &info); err != nil {
-		return macBudget{}, err
+		return err
 	}
 	if info.Default == "" {
-		return macBudget{}, fmt.Errorf("%s has no default branch", repo)
+		return fmt.Errorf("%s has no default branch", repo)
 	}
-	budget := macBudget{defaultBranch: info.Default}
-	budget.loadPool(api, repo, fallback)
+	if budget.defaultBranch == "" {
+		budget.defaultBranch = info.Default
+	}
 	seen := make(map[int64]bool)
 	files := make(map[string]map[string]string)
 	// Read queued first. A run that moves to in_progress between pages still
@@ -182,15 +206,16 @@ func readMacBudget(api API, repo string, fallback int) (macBudget, error) {
 			}
 			path := fmt.Sprintf("repos/%s/actions/runs?status=%s&per_page=100&page=%d", repo, status, page)
 			if err := getJSON(api, path, &list); err != nil {
-				return macBudget{}, err
+				return err
 			}
 			for _, r := range list.Runs {
 				if seen[r.ID] || (!r.builder(info.Default) && !r.release()) {
 					continue
 				}
 				seen[r.ID] = true
+				r.repo = repo
 				if r.ID <= 0 || !fullSHA.MatchString(r.SHA) || !workflow.MatchString(r.Path) || r.Created.IsZero() {
-					return macBudget{}, fmt.Errorf("incomplete workflow run %d", r.ID)
+					return fmt.Errorf("incomplete workflow run %d", r.ID)
 				}
 				if files[r.SHA] == nil {
 					files[r.SHA] = make(map[string]string)
@@ -200,7 +225,7 @@ func readMacBudget(api API, repo string, fallback int) (macBudget, error) {
 					return string(raw), err
 				})
 				if err != nil {
-					return macBudget{}, fmt.Errorf("run %d: %w", r.ID, err)
+					return fmt.Errorf("run %d: %w", r.ID, err)
 				}
 				if mac.kind == noMac {
 					continue
@@ -208,7 +233,7 @@ func readMacBudget(api API, repo string, fallback int) (macBudget, error) {
 				if r.builder(info.Default) {
 					jobs, err := runJobs(api, repo, r.ID)
 					if err != nil {
-						return macBudget{}, err
+						return err
 					}
 					if mac.kind == unknownMac && r.Status == inProgress {
 						mac.kind = jobMacRequirement(jobs)
@@ -218,6 +243,7 @@ func readMacBudget(api API, repo string, fallback int) (macBudget, error) {
 					}
 					mac.jobs = activeMacJobs(jobs, mac.jobs)
 					r.mac = mac.kind
+					r.ui = mac.ui
 					r.jobs = mac.reservation(budget.capacity)
 					budget.builders = append(budget.builders, r)
 					continue
@@ -228,14 +254,14 @@ func readMacBudget(api API, repo string, fallback int) (macBudget, error) {
 				}
 				tag, err := hasRef(api, repo, "tags", strings.TrimPrefix(r.Branch, "refs/tags/"))
 				if err != nil {
-					return macBudget{}, err
+					return err
 				}
 				if !tag {
 					// A release tag can be removed while its run is queued.
 					// Only an existing branch proves this was a branch push.
 					branch, err := hasRef(api, repo, "heads", r.Branch)
 					if err != nil {
-						return macBudget{}, err
+						return err
 					}
 					if branch {
 						continue
@@ -249,11 +275,11 @@ func readMacBudget(api API, repo string, fallback int) (macBudget, error) {
 				break
 			}
 			if page >= 10 || len(list.Runs) != 100 {
-				return macBudget{}, fmt.Errorf("incomplete %s run listing for %s", status, repo)
+				return fmt.Errorf("incomplete %s run listing for %s", status, repo)
 			}
 		}
 	}
-	return budget, nil
+	return nil
 }
 
 type runJob struct {
@@ -355,7 +381,7 @@ type Cancellation struct {
 // GuardMac removes the newest excess dispatches. A run already doing work
 // consumes the slot regardless of age, even when GitHub calls it queued.
 func GuardMac(api API, repo string, pool MacPool, notify func(Cancellation)) error {
-	budget, err := readMacBudget(api, repo, pool.Fallback)
+	budget, err := readMacBudget(api, repo, pool, true)
 	if err != nil {
 		return err
 	}
@@ -371,7 +397,7 @@ func GuardMac(api API, repo string, pool MacPool, notify func(Cancellation)) err
 	for _, r := range budget.builders {
 		switch r.Status {
 		case inProgress:
-			reserved.add(budget.count(r.Path, r.jobs))
+			reserved.add(budget.count(r.ui, r.jobs))
 		default:
 			queuedRuns = append(queuedRuns, r)
 		}
@@ -383,8 +409,8 @@ func GuardMac(api API, repo string, pool MacPool, notify func(Cancellation)) err
 		rejected := make(map[int64]string)
 		for _, r := range queuedRuns {
 			next := used
-			next.add(budget.count(r.Path, r.jobs))
-			if reason := budget.excess(next, r.Path); reason != "" {
+			next.add(budget.count(r.ui, r.jobs))
+			if reason := budget.excess(next, r.ui); reason != "" && !(budget.release == nil && used.jobs == 0 && r.jobs > budget.capacity) {
 				rejected[r.ID] = reason
 				continue
 			}
@@ -400,6 +426,9 @@ func GuardMac(api API, repo string, pool MacPool, notify func(Cancellation)) err
 				continue
 			}
 			queuedRuns = append(queuedRuns[:i], queuedRuns[i+1:]...)
+			if !strings.EqualFold(r.repo, repo) {
+				continue
+			}
 			if r.Status != queued {
 				log.Printf("Mac guard: %s skipped run %d: %s", repo, r.ID, r.Status)
 				continue
@@ -410,7 +439,7 @@ func GuardMac(api API, repo string, pool MacPool, notify func(Cancellation)) err
 			}
 			if outcome == started {
 				// A job started after the listing. Replan with its slots held.
-				reserved.add(budget.count(r.Path, r.jobs))
+				reserved.add(budget.count(r.ui, r.jobs))
 				break
 			}
 			if outcome == cancelled {

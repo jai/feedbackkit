@@ -46,6 +46,9 @@ func macPool(api API, repo string) (int, string) {
 			}
 		}
 		if len(seen) == list.Total {
+			if online == 0 {
+				return 0, "no online xcode-27 runners listed"
+			}
 			return online, ""
 		}
 		if len(list.Runners) != 100 {
@@ -60,19 +63,30 @@ const DefaultMacPoolSize = 3
 
 var loggedPool sync.Map
 
-func (b *macBudget) loadPool(api API, repo string, fallback int) {
+type poolReading struct {
+	size int
+	source string
+}
+
+func (b *macBudget) loadPool(api API, repo string, fallback int, guard bool) {
 	size, reason := macPool(api, repo)
 	source := "online xcode-27 runners"
 	if reason != "" {
 		size = fallback
 		source = "configured --mac-pool-size; " + reason
 	}
+	if guard && size < fallback {
+		size = fallback
+		source += "; configured cancellation floor"
+	}
 	b.capacity = max(0, size-1)
-	if _, logged := loggedPool.LoadOrStore(repo, true); !logged {
+	current := poolReading{size:size, source:source}
+	if previous, logged := loggedPool.Swap(repo, current); !logged || previous != current {
 		log.Printf("Mac budget: %s: P=%d (%s), %d builder jobs, at most one UI run", repo, size, source, b.capacity)
 	}
 }
 
+// MacPool lists repositories competing for the same runners.
 type MacPool struct {
 	Fallback int
 	Repos    []string
