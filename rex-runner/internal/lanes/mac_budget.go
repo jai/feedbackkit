@@ -148,7 +148,15 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 					return macBudget{}, err
 				}
 				if !tag {
-					continue
+					// A release tag can be removed while its run is queued.
+					// Only an existing branch proves this was a branch push.
+					branch, err := hasRef(api, repo, "heads", r.Branch)
+					if err != nil {
+						return macBudget{}, err
+					}
+					if branch {
+						continue
+					}
 				}
 				if r.Status.awaitingRunner() {
 					budget.release = &r

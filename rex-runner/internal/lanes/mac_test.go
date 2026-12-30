@@ -24,6 +24,7 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 		{"queued builder", "queued", "workflow_dispatch", "ci/other", "xcode-27", "run 42"},
 		{"running builder", "in_progress", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"waiting release", "waiting", "push", "rc-ios-v1", "macos-15", "run 42"},
+		{"deleted release tag", "queued", "push", "rc-deleted", "xcode-27", "run 42"},
 		{"branch push with release name", "queued", "push", "release/feature", "macos-latest", ""},
 		{"queued release", "queued", "push", "release-v1", "xcode-27", "run 42"},
 		{"version tag", "queued", "push", "v1.2.3", "macos-latest", "run 42"},
@@ -45,8 +46,12 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 				}
 			}
 			f.runs["repos/o/r/git/matching-refs/tags/"+url.PathEscape(tc.ref)] = fmt.Sprintf(`[{"ref":"refs/tags/%s"}]`, tc.ref)
-			if tc.ref == "release/feature" {
+			if tc.ref == "release/feature" || tc.ref == "rc-deleted" {
 				f.runs["repos/o/r/git/matching-refs/tags/"+url.PathEscape(tc.ref)] = "[]"
+				f.runs["repos/o/r/git/matching-refs/heads/"+url.PathEscape(tc.ref)] = "[]"
+			}
+			if tc.ref == "release/feature" {
+				f.runs["repos/o/r/git/matching-refs/heads/"+url.PathEscape(tc.ref)] = `[{"ref":"refs/heads/release/feature"}]`
 			}
 			f.runs["repos/o/r/contents/.github/workflows/other.yml?ref="+other] = f.commits[other].files[".github/workflows/other.yml"]
 			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"in_progress","labels":["ubuntu-latest"]},{"status":"queued","labels":["macos-15"]}]}`
