@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,12 +27,30 @@ type ghLanesAPI struct {
 	tok  string
 }
 
+type cachedLanesToken struct {
+	value string
+	until time.Time
+}
+
+var lanesTokens sync.Map
+
 func newGHLanesAPI(ctx context.Context, repo string) *ghLanesAPI {
 	a := &ghLanesAPI{ctx: ctx, repo: repo}
+	if cached, ok := lanesTokens.Load(repo); ok {
+		token := cached.(cachedLanesToken)
+		if time.Now().Before(token.until) {
+			a.tok = token.value
+			return a
+		}
+		lanesTokens.Delete(repo)
+	}
 	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if tok, err := exec.CommandContext(tctx, "jai-agents-token", repo).Output(); err == nil {
 		a.tok = strings.TrimSpace(string(tok))
+		if a.tok != "" {
+			lanesTokens.Store(repo, cachedLanesToken{value: a.tok, until: time.Now().Add(5 * time.Minute)})
+		}
 	}
 	return a
 }
@@ -62,6 +81,9 @@ func (a *ghLanesAPI) run(method, path, accept string, body []byte) ([]byte, erro
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if strings.Contains(stderr.String(), "HTTP 401") {
+			lanesTokens.Delete(a.repo)
+		}
 		msg := strings.TrimSpace(stderr.String() + " " + string(out))
 		if len(msg) > 300 {
 			msg = msg[:300]
@@ -136,7 +158,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	var runs []lanes.Run
 	var dispatchErr error
 	if *dispatch {
-		runs, dispatchErr = dispatchLanes(&poolAPI{ctx:ctx, clients:map[string]lanes.API{strings.ToLower(*repo):api}}, result, *ref, *macLane, budget)
+		runs, dispatchErr = dispatchLanes(&poolAPI{ctx: ctx, clients: map[string]lanes.API{strings.ToLower(*repo): api}}, result, *ref, *macLane, budget)
 	}
 	if *asJSON {
 		out := struct {

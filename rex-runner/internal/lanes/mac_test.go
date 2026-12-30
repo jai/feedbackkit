@@ -253,7 +253,7 @@ func TestFeedbackKit106Guard(t *testing.T) {
 				f.postResp = func(string, []byte) ([]byte, error) { return nil, fmt.Errorf("timeout") }
 			}
 			var got []int64
-			err := GuardMac(f, f.repo, MacPool{Fallback: 2}, func(c Cancellation) {
+			err := GuardMac(f, []string{f.repo}, MacPool{Fallback: 2}, func(c Cancellation) {
 				got = append(got, c.ID)
 				if c.Branch != fmt.Sprintf("ci/%d", c.ID) || c.Reason == "" {
 					t.Errorf("incomplete notice: %+v", c)
@@ -495,7 +495,7 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 			}
 			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":3,"workflow_runs":[%s]}`, strings.Join(queued, ","))
 			var got []int64
-			err := GuardMac(f, f.repo, MacPool{Fallback: DefaultMacPoolSize}, func(c Cancellation) { got = append(got, c.ID) })
+			err := GuardMac(f, []string{f.repo}, MacPool{Fallback: DefaultMacPoolSize}, func(c Cancellation) { got = append(got, c.ID) })
 			if err != nil || !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) {
 				t.Fatalf("want cancellations %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
 			}
@@ -603,27 +603,27 @@ func TestPRHub212ForbiddenPool(t *testing.T) {
 }
 
 func TestPRHub212LoneOversizedRun(t *testing.T) {
-	for _, tc := range []struct{
+	for _, tc := range []struct {
 		name, devices string
-		cancel bool
+		cancel        bool
 	}{
 		{"known", "[phone, tablet, desktop]", true},
 		{"unknown", "${{ fromJSON(inputs.devices) }}", false},
-	}{
-	t.Run(tc.name,func(t *testing.T) {
-	f,result := macQueue212(t,"")
-	f.runs["repos/o/r/contents/.github/workflows/test-ui-ios.yml?ref="+result.Head] = strings.Replace(ui212,"[phone, tablet]",tc.devices,1)
-	f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:01Z","path":".github/workflows/test-ui-ios.yml"}]}`,result.Head)
-	f.runs["repos/o/r/actions/runs/1/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`
-	f.runs["repos/o/r/actions/runs/1"] = fmt.Sprintf(`{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued"}`,result.Head)
-	f.runs["repos/o/r/git/matching-refs/heads/ci%2Fone"] = `[{"ref":"refs/heads/ci/one"}]`
-	f.runs["repos/o/r/git/matching-refs/tags/ci%2Fone"] = "[]"
-	var reason string
-	err := GuardMac(f,f.repo,MacPool{Fallback:2},func(c Cancellation){reason=c.Reason})
-	if err != nil || (len(f.posts)==1)!=tc.cancel || (tc.cancel && !strings.Contains(reason,"needs 3 Mac jobs")) {
-		t.Fatalf("cancel %t, got %v, %v, %v",tc.cancel,f.posts,reason,err)
-	}
-	})
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, "")
+			f.runs["repos/o/r/contents/.github/workflows/test-ui-ios.yml?ref="+result.Head] = strings.Replace(ui212, "[phone, tablet]", tc.devices, 1)
+			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:01Z","path":".github/workflows/test-ui-ios.yml"}]}`, result.Head)
+			f.runs["repos/o/r/actions/runs/1/jobs?per_page=100&page=1"] = `{"total_count":3,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`
+			f.runs["repos/o/r/actions/runs/1"] = fmt.Sprintf(`{"id":1,"event":"workflow_dispatch","head_branch":"ci/one","head_sha":%q,"status":"queued"}`, result.Head)
+			f.runs["repos/o/r/git/matching-refs/heads/ci%2Fone"] = `[{"ref":"refs/heads/ci/one"}]`
+			f.runs["repos/o/r/git/matching-refs/tags/ci%2Fone"] = "[]"
+			var reason string
+			err := GuardMac(f, []string{f.repo}, MacPool{Fallback: 3}, func(c Cancellation) { reason = c.Reason })
+			if err != nil || (len(f.posts) == 1) != tc.cancel || (tc.cancel && !strings.Contains(reason, "needs 3 Mac jobs")) {
+				t.Fatalf("cancel %t, got %v, %v, %v", tc.cancel, f.posts, reason, err)
+			}
+		})
 	}
 }
 
@@ -657,16 +657,18 @@ func TestPRHub212SharedPool(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) || len(f.posts) != 0 {
 				t.Fatalf("want refusal %q, got %v, posts %v", tc.want, err, f.posts)
 			}
-			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":73,"event":"workflow_dispatch","head_branch":"ci/new","head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:01Z","path":".github/workflows/test-unit-ios.yml"}]}`,result.Head)
+			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":73,"event":"workflow_dispatch","head_branch":"ci/new","head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:01Z","path":".github/workflows/test-unit-ios.yml"}]}`, result.Head)
 			f.runs["repos/o/r/actions/runs/73/jobs?per_page=100&page=1"] = `{"total_count":1,"jobs":[{"status":"queued","labels":["xcode-27"]}]}`
-			f.runs["repos/o/r/actions/runs/73"] = fmt.Sprintf(`{"id":73,"event":"workflow_dispatch","head_branch":"ci/new","head_sha":%q,"status":"queued"}`,result.Head)
+			f.runs["repos/o/r/actions/runs/73"] = fmt.Sprintf(`{"id":73,"event":"workflow_dispatch","head_branch":"ci/new","head_sha":%q,"status":"queued"}`, result.Head)
 			f.runs["repos/o/r/git/matching-refs/heads/ci%2Fnew"] = `[{"ref":"refs/heads/ci/new"}]`
 			f.runs["repos/o/r/git/matching-refs/tags/ci%2Fnew"] = "[]"
-			err = GuardMac(f,f.repo,MacPool{Fallback:3,Repos:[]string{"o/r","o/other"}},func(Cancellation){})
+			err = GuardMac(f, []string{f.repo}, MacPool{Fallback: 3, Repos: []string{"o/r", "o/other"}}, func(Cancellation) {})
 			want := 1
-			if tc.name=="other UI" {want=0}
-			if err!=nil || len(f.posts)!=want || (want==1 && !strings.Contains(f.posts[0],"/o/r/actions/runs/73/cancel")) {
-				t.Fatalf("shared guard: %v, %v", f.posts,err)
+			if tc.name == "other UI" {
+				want = 0
+			}
+			if err != nil || len(f.posts) != want || (want == 1 && !strings.Contains(f.posts[0], "/o/r/actions/runs/73/cancel")) {
+				t.Fatalf("shared guard: %v, %v", f.posts, err)
 			}
 		})
 	}
@@ -674,34 +676,57 @@ func TestPRHub212SharedPool(t *testing.T) {
 
 func TestPRHub212LiveDipAndLinux(t *testing.T) {
 	const liveTwo = `{"total_count":2,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]},{"id":2,"status":"online","labels":[{"name":"xcode-27"}]}]}`
-	for _,tc:=range []struct{
+	for _, tc := range []struct {
 		name, pool string
-		fallback int
-		permanent bool
+		fallback   int
+		permanent  bool
 	}{
-		{"temporary dip",liveTwo,3,false},
-		{"permanent width","",2,true},
-		{"live exceeds fallback",pool212,2,false},
-	}{
-		t.Run(tc.name,func(t *testing.T){
-			f,result:=macQueue212(t,tc.pool)
-			lanes:=[]Lane{result.Lanes[1],{File:"linux.yml",Dispatch:true}}
-			runs,err:=Dispatch(f,f.repo,"ci/new",result.Head,lanes,MacPool{Fallback:tc.fallback},time.Now,func(){})
-			if !strings.Contains(strings.Join(f.posts," "),"/linux.yml/") || strings.Contains(fmt.Sprint(err),"can never fit")!=tc.permanent {
-				t.Fatalf("Linux must run, permanent=%t: %v %v %v",tc.permanent,runs,f.posts,err)
+		{"temporary dip", liveTwo, 3, false},
+		{"permanent width", "", 2, true},
+		{"live exceeds fallback", pool212, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, tc.pool)
+			lanes := []Lane{result.Lanes[1], {File: "linux.yml", Dispatch: true}}
+			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, lanes, MacPool{Fallback: tc.fallback}, time.Now, func() {})
+			if !strings.Contains(strings.Join(f.posts, " "), "/linux.yml/") || strings.Contains(fmt.Sprint(err), "can never fit") != tc.permanent {
+				t.Fatalf("Linux must run, permanent=%t: %v %v %v", tc.permanent, runs, f.posts, err)
 			}
-			if tc.name=="temporary dip" && (len(runs)!=2 || !runs[0].Waiting || len(f.posts)!=1) {
-				t.Fatalf("temporary dip should defer UI: %v, %v",runs,f.posts)
+			if tc.name == "temporary dip" && (len(runs) != 2 || !runs[0].Waiting || len(f.posts) != 1) {
+				t.Fatalf("temporary dip should defer UI: %v, %v", runs, f.posts)
 			}
 		})
 	}
 }
 
 func TestPRHub212MissingMember(t *testing.T) {
-	f,result:=macQueue212(t,"")
-	pool:=MacPool{Fallback:3,Repos:[]string{"o/r","o/missing"}}
-	_,err:=Dispatch(f,f.repo,"ci/new",result.Head,result.Lanes,pool,time.Now,func(){})
-	if err==nil || !strings.Contains(err.Error(),"o/missing") || len(f.posts)!=0 {
-		t.Fatalf("member failure must be identified before posting: %v, %v",err,f.posts)
+	f, result := macQueue212(t, "")
+	pool := MacPool{Fallback: 3, Repos: []string{"o/r", "o/missing"}}
+	_, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes, pool, time.Now, func() {})
+	if err == nil || !strings.Contains(err.Error(), "pool member o/missing") || len(f.posts) != 0 {
+		t.Fatalf("member failure must be identified before posting: %v, %v", err, f.posts)
+	}
+	err = GuardMac(f, []string{f.repo}, pool, func(Cancellation) {})
+	if err == nil || !strings.Contains(err.Error(), "pool member o/missing") || len(f.posts) != 0 {
+		t.Fatalf("guard must identify the failed member and skip cancellation: %v, %v", err, f.posts)
+	}
+}
+
+func TestPRHub212OnePoolScanPerTick(t *testing.T) {
+	f, _ := macQueue212(t, "")
+	members := []string{"o/r", "o/a", "o/b", "o/c"}
+	for _, repo := range members[1:] {
+		f.runs["repos/"+repo] = `{"default_branch":"main"}`
+		for _, status := range []string{"queued", "waiting", "requested", "pending", "in_progress"} {
+			f.runs["repos/"+repo+"/actions/runs?status="+status+"&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
+		}
+	}
+	for _, guarded := range [][]string{members[:1], members} {
+		f.gets = nil
+		err := GuardMac(f, guarded, MacPool{Fallback: 3, Repos: members}, func(Cancellation) {})
+		if err != nil || len(f.gets) != 25 || len(f.posts) != 0 {
+			t.Fatalf("%d guarded repos: want 25 GitHub GETs and no POSTs, got %d %v %v", len(guarded), len(f.gets), f.posts, err)
+		}
+		t.Logf("%d guarded repos: %d GETs per tick", len(guarded), len(f.gets))
 	}
 }

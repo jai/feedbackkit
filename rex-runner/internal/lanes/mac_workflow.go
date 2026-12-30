@@ -21,7 +21,7 @@ const (
 )
 
 type macWork struct {
-	ui bool
+	ui         bool
 	kind       macRequirement
 	jobs       int
 	unresolved bool
@@ -36,7 +36,7 @@ func (w macWork) add(other macWork) macWork {
 		return w
 	}
 	return macWork{
-		ui: w.ui || other.ui,
+		ui:         w.ui || other.ui,
 		kind:       max(w.kind, other.kind),
 		jobs:       w.jobs + other.jobs,
 		unresolved: w.unresolved || other.unresolved,

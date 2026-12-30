@@ -20,7 +20,7 @@ import (
 
 const defaultMacPoolRepos = "jai/agentchatkit,jai/durable-networking,jai/feedbackkit,jai/prhub"
 
-func parseMacPool(size int, members string) (lanes.MacPool,error) {
+func parseMacPool(size int, members string) (lanes.MacPool, error) {
 	if size < 2 {
 		return lanes.MacPool{}, fmt.Errorf("--mac-pool-size must be at least 2")
 	}
@@ -28,31 +28,31 @@ func parseMacPool(size int, members string) (lanes.MacPool,error) {
 	if err != nil || len(repos) == 0 {
 		return lanes.MacPool{}, fmt.Errorf("--mac-pool-repos must list owner/repo entries")
 	}
-	return lanes.MacPool{Fallback:size, Repos:repos}, nil
+	return lanes.MacPool{Fallback: size, Repos: repos}, nil
 }
 
 // Each repository gets its own installation credentials. Reuse its client
 // within a single check, even when several runs share the same workflow.
 type poolAPI struct {
-	ctx context.Context
+	ctx     context.Context
 	clients map[string]lanes.API
 }
 
 func (p *poolAPI) client(path string) lanes.API {
-	parts := strings.SplitN(path,"/",4)
-	repo := strings.ToLower(parts[1]+"/"+parts[2])
+	parts := strings.SplitN(path, "/", 4)
+	repo := strings.ToLower(parts[1] + "/" + parts[2])
 	if p.clients[repo] == nil {
 		p.clients[repo] = newLanesAPI(p.ctx, repo)
 	}
 	return p.clients[repo]
 }
 
-func (p *poolAPI) Get(path, accept string) ([]byte,error) {
-	return p.client(path).Get(path,accept)
+func (p *poolAPI) Get(path, accept string) ([]byte, error) {
+	return p.client(path).Get(path, accept)
 }
 
-func (p *poolAPI) Post(path string, body []byte) ([]byte,error) {
-	return p.client(path).Post(path,body)
+func (p *poolAPI) Post(path string, body []byte) ([]byte, error) {
+	return p.client(path).Post(path, body)
 }
 
 var guardRepo = regexp.MustCompile(`^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$`)
@@ -82,22 +82,17 @@ func runMacGuard(ctx context.Context, cfg config.Config, rc *rex.Client, repos [
 		log.Printf("Mac guard: read builders: %v", err)
 		return
 	}
-	for _, repo := range repos {
-		if ctx.Err() != nil {
-			return
+	checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	api := &poolAPI{ctx: checkCtx, clients: make(map[string]lanes.API)}
+	err = lanes.GuardMac(api, repos, pool, func(c lanes.Cancellation) {
+		log.Printf("Mac guard: %s requested cancellation of run %d on %q: %s", c.Repo, c.ID, c.Branch, c.Reason)
+		if err := queueMacNotice(cfg, runs, c.Repo, c); err != nil {
+			log.Printf("Mac guard: notice for %s run %d: %v", c.Repo, c.ID, err)
 		}
-		checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
-		api := &poolAPI{ctx:checkCtx, clients:make(map[string]lanes.API)}
-		err := lanes.GuardMac(api, repo, pool, func(c lanes.Cancellation) {
-			log.Printf("Mac guard: %s requested cancellation of run %d on %q: %s", repo, c.ID, c.Branch, c.Reason)
-			if err := queueMacNotice(cfg, runs, repo, c); err != nil {
-				log.Printf("Mac guard: notice for %s run %d: %v", repo, c.ID, err)
-			}
-		})
-		cancel()
-		if err != nil {
-			log.Printf("Mac guard: %s: %v", repo, err)
-		}
+	})
+	cancel()
+	if err != nil {
+		log.Printf("Mac guard: %v", err)
 	}
 	for _, m := range runs {
 		if err := drainMacNotices(ctx, cfg, rc, m); err != nil {

@@ -292,7 +292,9 @@ One UI job leaves room for one short job, and two short jobs fit without UI.
 
 Dispatch counts matrix entries before posting and lists later lanes that lack room as
 waiting. Rerun with `--mac-lane file.yml` to start one lane. A static workflow wider
-than the budget gets a permanent refusal. The guard leaves a lone oversized run alone.
+than both the configured and live budgets gets a permanent refusal. A live dip only
+defers Mac work. Linux lanes can still start. The guard cancels queued builders
+with a known oversized matrix, even when alone.
 A dynamic matrix or remote reusable workflow of unknown width may run only by itself,
 reserving all builder slots. Its actual width can still take the release runner.
 The runner reads local workflows at the run's commit and uses GitHub's jobs to count
@@ -300,7 +302,7 @@ active work, including queued matrix siblings.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. Every minute the guard checks for
-direct dispatches, keeps the oldest runs that fit the budget, and requests cancellation of the newest
+direct dispatches in one shared pool scan, keeps the oldest runs that fit the budget, and requests cancellation of the newest
 excess queued runs. An active Mac release takes priority over all queued builders. The guard rereads the run and all its jobs before
 each request. Cancellation requires a literal Mac label in the workflow or a Mac label on a listed job.
 If the runner cannot read a builder’s `run.json`, it skips the guard pass for all repositories.

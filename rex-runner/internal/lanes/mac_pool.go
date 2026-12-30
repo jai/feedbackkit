@@ -64,7 +64,7 @@ const DefaultMacPoolSize = 3
 var loggedPool sync.Map
 
 type poolReading struct {
-	size int
+	size   int
 	source string
 }
 
@@ -75,12 +75,13 @@ func (b *macBudget) loadPool(api API, repo string, fallback int, guard bool) {
 		size = fallback
 		source = "configured --mac-pool-size; " + reason
 	}
+	b.maximum = max(size, fallback) - 1
 	if guard && size < fallback {
 		size = fallback
 		source += "; configured cancellation floor"
 	}
 	b.capacity = max(0, size-1)
-	current := poolReading{size:size, source:source}
+	current := poolReading{size: size, source: source}
 	if previous, logged := loggedPool.Swap(repo, current); !logged || previous != current {
 		log.Printf("Mac budget: %s: P=%d (%s), %d builder jobs, at most one UI run", repo, size, source, b.capacity)
 	}

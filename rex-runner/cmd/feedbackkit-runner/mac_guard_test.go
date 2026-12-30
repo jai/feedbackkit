@@ -64,31 +64,31 @@ func TestFeedbackKit106NoticeWaitsForTheRightBuilder(t *testing.T) {
 }
 
 func TestPRHub212PoolFlags(t *testing.T) {
-	if _,err:=parseMacPool(1,defaultMacPoolRepos);err==nil || !strings.Contains(err.Error(),"at least 2") {
-		t.Fatalf("expected clear error for a one-runner pool: %v",err)
+	if _, err := parseMacPool(1, defaultMacPoolRepos); err == nil || !strings.Contains(err.Error(), "at least 2") {
+		t.Fatalf("expected clear error for a one-runner pool: %v", err)
 	}
-	pool,err:=parseMacPool(4,"org/one, org/two, ORG/one")
-	if err!=nil || pool.Fallback!=4 || !slices.Equal(pool.Repos,[]string{"org/one","org/two"}) {
-		t.Fatalf("unexpected pool configuration: %+v, %v",pool,err)
+	pool, err := parseMacPool(4, "org/one, org/two, ORG/one")
+	if err != nil || pool.Fallback != 4 || !slices.Equal(pool.Repos, []string{"org/one", "org/two"}) {
+		t.Fatalf("unexpected pool configuration: %+v, %v", pool, err)
 	}
 }
 
 func TestPRHub212PoolClients(t *testing.T) {
 	old := newLanesAPI
-	t.Cleanup(func(){newLanesAPI=old})
+	t.Cleanup(func() { newLanesAPI = old })
 	var opened []string
-	newLanesAPI=func(_ context.Context,repo string) lanes.API {
-		opened=append(opened,repo)
-		return mapAPI{"repos/"+repo:repo}
+	newLanesAPI = func(_ context.Context, repo string) lanes.API {
+		opened = append(opened, repo)
+		return mapAPI{"repos/" + repo: repo}
 	}
-	api:=&poolAPI{ctx:context.Background(),clients:make(map[string]lanes.API)}
-	for _,repo:=range []string{"org/one","org/two","org/one"} {
-		raw,err:=api.Get("repos/"+repo,"")
-		if err!=nil || string(raw)!=repo {
-			t.Fatalf("unexpected response for %s: %s %v",repo,raw,err)
+	api := &poolAPI{ctx: context.Background(), clients: make(map[string]lanes.API)}
+	for _, repo := range []string{"org/one", "org/two", "org/one"} {
+		raw, err := api.Get("repos/"+repo, "")
+		if err != nil || string(raw) != repo {
+			t.Fatalf("unexpected response for %s: %s %v", repo, raw, err)
 		}
 	}
-	if !slices.Equal(opened,[]string{"org/one","org/two"}) {
-		t.Fatalf("expected one client per repository: %v",opened)
+	if !slices.Equal(opened, []string{"org/one", "org/two"}) {
+		t.Fatalf("expected one client per repository: %v", opened)
 	}
 }
