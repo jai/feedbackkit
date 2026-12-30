@@ -302,11 +302,13 @@ active work, including queued matrix siblings.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. The guard checks the shared pool
-every minute while Mac work is active. When idle, it waits one minute, then two, then five between
+every minute while Mac work is active. When idle, it waits one minute, then two between
 scans. A local Mac dispatch wakes it on the next minute tick. The guard checks all five active statuses
 so older runs stay visible. It uses GitHub ETags for those lists and logs GETs, unchanged responses,
 POSTs and the next delay. Only the guard's run lists can reuse a body after a 304 response.
-The guard keeps the oldest runs that fit the budget and requests cancellation of the newest excess queued runs. An active Mac release takes priority over all queued builders. The guard rereads the run and all its jobs before
+If GitHub rate-limits a list request, the guard respects the reset or retry time before polling again.
+The guard keeps the oldest runs that fit the budget and requests cancellation of the newest excess queued runs.
+An active Mac release takes priority over all queued builders. The guard rereads the run and all its jobs before
 each request. Cancellation requires a literal Mac label in the workflow or a Mac label on a listed job.
 If the runner cannot read a builder’s `run.json`, it skips the guard pass for all repositories.
 A started job protects the entire run. GitHub has no atomic queued-only cancellation, so a job

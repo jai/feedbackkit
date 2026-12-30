@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,9 +45,13 @@ type poolAPI struct {
 	gets, unchanged, posts int
 }
 
-func (p *poolAPI) client(path string) lanes.API {
+func poolRepo(path string) string {
 	parts := strings.SplitN(path, "/", 4)
-	repo := strings.ToLower(parts[1] + "/" + parts[2])
+	return strings.ToLower(parts[1] + "/" + parts[2])
+}
+
+func (p *poolAPI) client(path string) lanes.API {
+	repo := poolRepo(path)
 	if p.clients[repo] == nil {
 		p.clients[repo] = newLanesAPI(p.ctx, repo)
 	}
@@ -99,13 +106,18 @@ type guardList struct {
 	body []byte
 }
 
+// guardBusy serializes every poll, including updates to these entries.
 type guardLists struct {
-	base    string
-	entries map[string]guardList
+	client              http.Client
+	firstUsed, lastUsed string
+	rotations           int
+	credentials         map[string][sha256.Size]byte
+	base                string
+	entries             map[string]guardList
 }
 
 func newGuardLists(base string) *guardLists {
-	return &guardLists{base: base, entries: make(map[string]guardList)}
+	return &guardLists{base: base, entries: make(map[string]guardList), credentials: make(map[string][sha256.Size]byte)}
 }
 
 func (lists *guardLists) get(ctx context.Context, path, token string) ([]byte, bool, error) {
@@ -113,23 +125,43 @@ func (lists *guardLists) get(ctx context.Context, path, token string) ([]byte, b
 	if err != nil {
 		return nil, false, err
 	}
+	req.Header.Set("User-Agent", "feedbackkit-runner")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	// Count token rotations without retaining or logging credentials.
+	repo := poolRepo(path)
+	identity := sha256.Sum256([]byte(token))
+	if previous, ok := lists.credentials[repo]; ok && previous != identity {
+		lists.rotations++
+	}
+	lists.credentials[repo] = identity
 	cached := lists.entries[path]
 	if cached.etag != "" {
 		req.Header.Set("If-None-Match", cached.etag)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := lists.client.Do(req)
 	if err != nil {
 		return nil, false, err
 	}
 	defer resp.Body.Close()
+	if used := resp.Header.Get("X-RateLimit-Used"); used != "" {
+		if lists.firstUsed == "" {
+			lists.firstUsed = used
+		}
+		lists.lastUsed = used
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer io.Copy(io.Discard, resp.Body)
+	}
 	if resp.StatusCode == http.StatusNotModified && cached.etag != "" {
 		return cached.body, true, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized {
+			lanesTokens.Delete(repo)
+		}
+		return nil, false, guardListError(path, token, resp)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -143,10 +175,54 @@ func (lists *guardLists) get(ctx context.Context, path, token string) ([]byte, b
 	return body, false, nil
 }
 
+type guardRateLimit struct {
+	err   error
+	until time.Time
+}
+
+func (e *guardRateLimit) Error() string {
+	return fmt.Sprintf("%v; polling paused until %s", e.err, e.until.UTC().Format(time.RFC3339))
+}
+
+func guardListError(path, token string, resp *http.Response) error {
+	var detail struct {
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&detail)
+	message := strings.TrimSpace(strings.ReplaceAll(detail.Message, token, "[redacted]"))
+	if len(message) > 240 {
+		message = message[:240]
+	}
+	err := fmt.Errorf("GET %s: HTTP %d %s", path, resp.StatusCode, message)
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return err
+	}
+	now := time.Now()
+	var until time.Time
+	if reset, e := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); e == nil {
+		until = time.Unix(reset, 0)
+	}
+	retry := resp.Header.Get("Retry-After")
+	retryAt, e := http.ParseTime(retry)
+	if seconds, parseErr := strconv.ParseInt(retry, 10, 32); parseErr == nil && seconds > 0 {
+		retryAt = now.Add(time.Duration(seconds) * time.Second)
+	} else if e != nil {
+		retryAt = time.Time{}
+	}
+	if retryAt.After(until) {
+		until = retryAt
+	}
+	if until.After(now) {
+		return &guardRateLimit{err: err, until: until}
+	}
+	return err
+}
+
 type guardSchedule struct {
 	idleDelay time.Duration
 	skip      int
 	dispatch  time.Time
+	retryAt   time.Time
 	lists     *guardLists
 }
 
@@ -158,15 +234,16 @@ func (s *guardSchedule) next(active bool) time.Duration {
 	switch s.idleDelay {
 	case 0:
 		s.idleDelay = time.Minute
-	case time.Minute:
-		s.idleDelay = 2 * time.Minute
 	default:
-		s.idleDelay = 5 * time.Minute
+		s.idleDelay = 2 * time.Minute
 	}
 	return s.idleDelay
 }
 
 func (s *guardSchedule) due() bool {
+	if time.Now().Before(s.retryAt) {
+		return false
+	}
 	if path, err := macDispatchLock(); err == nil {
 		if info, err := os.Stat(path); err == nil && info.ModTime().After(s.dispatch) {
 			s.dispatch = info.ModTime()
@@ -203,6 +280,7 @@ func (s *guardSchedule) poll(ctx context.Context, cfg config.Config, runs []stat
 	if s.lists == nil {
 		s.lists = newGuardLists("https://api.github.com/")
 	}
+	s.lists.firstUsed, s.lists.lastUsed, s.lists.rotations = "", "", 0
 	checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
 	api := &poolAPI{ctx: checkCtx, clients: make(map[string]lanes.API), lists: s.lists}
@@ -217,7 +295,12 @@ func (s *guardSchedule) poll(ctx context.Context, cfg config.Config, runs []stat
 	}
 	delay := s.next(active || err != nil)
 	s.skip = int(delay/time.Minute) - 1
-	log.Printf("Mac guard: active=%t error=%t GETs=%d unchanged=%d POSTs=%d next=%s", active, err != nil, api.gets, api.unchanged, api.posts, delay)
+	var limit *guardRateLimit
+	if errors.As(err, &limit) {
+		s.retryAt = limit.until
+		delay = time.Until(limit.until).Round(time.Second)
+	}
+	log.Printf("Mac guard: active=%t error=%t GETs=%d unchanged=%d POSTs=%d next=%s rate_used_first=%s rate_used_last=%s token_rotations=%d", active, err != nil, api.gets, api.unchanged, api.posts, delay, s.lists.firstUsed, s.lists.lastUsed, s.lists.rotations)
 }
 
 func macNoticeQueue(m state.RunManifest) *inbox.Queue {

@@ -137,7 +137,7 @@ func TestFeedbackKit106SelectDeferredMacLane(t *testing.T) {
 			t.Fatalf("invalid selection %s: %v, %v", name, err, api.posts)
 		}
 	}
-	schedule := guardSchedule{idleDelay: 5 * time.Minute, skip: 4}
+	schedule := guardSchedule{idleDelay: 2 * time.Minute, skip: 1}
 	if schedule.due() {
 		t.Fatal("idle guard should wait")
 	}
