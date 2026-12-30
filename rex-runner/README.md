@@ -299,9 +299,13 @@ with a known oversized matrix, even when alone.
 A dynamic matrix or remote reusable workflow of unknown width may run only by itself,
 reserving all builder slots. Its actual width can still take the release runner.
 The runner reads local workflows at the run's commit and caches remote workflows
-pinned to a tag or full SHA for the process lifetime. Branches and failed reads
-leave the width unresolved. For a builder with listed jobs, only queued and
-in-progress jobs labeled `xcode-27` count. An empty list uses the workflow estimate.
+pinned to a tag or full SHA for the process lifetime. Restart `serve` after moving
+a tag. Branches, failed reads and malformed remote YAML leave the width unresolved.
+For a builder, the guard counts queued, in-progress, waiting, pending and requested
+jobs whose labels match a runner in the pool. When the runner list is unavailable,
+it uses the workflow's Mac label rules. A known workflow width minus completed
+pool jobs sets a minimum so prerequisites and expanding matrices retain their slots.
+An empty list uses the full workflow estimate.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. The guard checks the shared pool

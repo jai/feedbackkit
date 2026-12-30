@@ -3,17 +3,45 @@ package lanes
 import (
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 )
 
 const macPoolLabel = "xcode-27"
 
+type runnerLabels []string
+
+// A job must match one runner, not a union of labels across the pool.
+func (b macBudget) matchesPool(job runJob) bool {
+	if len(job.Labels) == 0 {
+		return job.RunnerGroup != ""
+	}
+	if len(b.runners) == 0 {
+		return job.macRequirement() == literalMac
+	}
+	for _, runner := range b.runners {
+		if runner.matches(job.Labels) {
+			return true
+		}
+	}
+	return false
+}
+
+func (labels runnerLabels) matches(required []string) bool {
+	for _, label := range required {
+		if !slices.Contains(labels, strings.ToLower(label)) {
+			return false
+		}
+	}
+	return true
+}
+
 // Only runners available to this repository can take its release jobs.
 // Busy runners belong to the pool too: the budget counts their jobs separately.
-func macPool(api API, repo string) (int, string) {
+func macPool(api API, repo string) ([]runnerLabels, string) {
 	seen := make(map[int64]bool)
-	online := 0
+	var online []runnerLabels
 	for page := 1; page <= 10; page++ {
 		var list struct {
 			Total   int `json:"total_count"`
@@ -29,27 +57,26 @@ func macPool(api API, repo string) (int, string) {
 		if err := getJSON(api, path, &list); err != nil {
 			// Never log raw command output or a credential from the API adapter.
 			if strings.Contains(err.Error(), "HTTP 403") {
-				return 0, "runner list forbidden (HTTP 403)"
+				return nil, "runner list forbidden (HTTP 403)"
 			}
-			return 0, "runner list unavailable"
+			return nil, "runner list unavailable"
 		}
 		for _, runner := range list.Runners {
 			if runner.ID <= 0 || seen[runner.ID] {
-				return 0, "incomplete runner list"
+				return nil, "incomplete runner list"
 			}
 			seen[runner.ID] = true
+			var labels runnerLabels
 			for _, label := range runner.Labels {
-				if strings.EqualFold(label.Name, macPoolLabel) {
-					if runner.Status == "online" {
-						online++
-					}
-					break
-				}
+				labels = append(labels, strings.ToLower(label.Name))
+			}
+			if runner.Status == "online" && slices.Contains(labels, macPoolLabel) {
+				online = append(online, labels)
 			}
 		}
 		if len(seen) == list.Total {
-			if online == 0 {
-				return 0, "no online xcode-27 runners listed"
+			if len(online) == 0 {
+				return nil, "no online xcode-27 runners listed"
 			}
 			return online, ""
 		}
@@ -57,7 +84,7 @@ func macPool(api API, repo string) (int, string) {
 			break
 		}
 	}
-	return 0, "incomplete runner list"
+	return nil, "incomplete runner list"
 }
 
 // DefaultMacPoolSize is the configured fallback for both lanes and serve.
@@ -71,7 +98,9 @@ type poolReading struct {
 }
 
 func (b *macBudget) loadPool(api API, repo string, fallback int, guard bool) {
-	size, reason := macPool(api, repo)
+	runners, reason := macPool(api, repo)
+	b.runners = runners
+	size := len(runners)
 	source := "online xcode-27 runners"
 	if reason != "" {
 		size = fallback

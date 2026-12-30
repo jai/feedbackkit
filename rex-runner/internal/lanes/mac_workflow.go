@@ -46,12 +46,12 @@ func (w macWork) add(other macWork) macWork {
 }
 
 func needsMac(files map[string]string, file string, api API) (macWork, error) {
-	return walkMac(files, file, api, nil)
+	return walkMac(files, file, newRemoteReader(api), nil)
 }
 
 // Use one traversal for local and remote calls, including local calls
 // inside a pinned workflow. Only the source text is shared across callers.
-func walkMac(files map[string]string, file string, api API, load func(string) (string, error)) (macWork, error) {
+func walkMac(files map[string]string, file string, reader *remoteReader, load func(string) (string, error)) (macWork, error) {
 	seen := make(map[string]bool)
 	parsed := make(map[string]map[string]*yaml.Node)
 	type call struct {
@@ -80,7 +80,7 @@ func walkMac(files map[string]string, file string, api API, load func(string) (s
 		root, ok := parsed[name]
 		if !ok {
 			var err error
-			root, err = loadWorkflow(source, files, api, load)
+			root, err = loadWorkflow(source, files, reader, load)
 			if err != nil {
 				return macWork{}, err
 			}
@@ -93,12 +93,20 @@ func walkMac(files map[string]string, file string, api API, load func(string) (s
 			return macWork{}, nil
 		}
 		jobs, err := mapping(root["jobs"], name+".jobs")
+		if err != nil && source.repo != "" {
+			source.unresolved("invalid remote jobs", nil)
+			return macWork{kind: unknownMac, unresolved: true, remoteUnknown: true}, nil
+		}
 		if err != nil {
 			return macWork{}, err
 		}
 		var requirement macWork
 		for key, node := range jobs {
 			job, err := mapping(node, name+".jobs."+key)
+			if err != nil && source.repo != "" {
+				source.unresolved("invalid remote job", nil)
+				return macWork{kind: unknownMac, unresolved: true, remoteUnknown: true}, nil
+			}
 			if err != nil {
 				return macWork{}, err
 			}
@@ -118,7 +126,7 @@ func walkMac(files map[string]string, file string, api API, load func(string) (s
 				callee := source
 				if local && workflow.MatchString(path) {
 					callee.file = strings.TrimPrefix(path, ".github/workflows/")
-				} else if remote, ok := parseRemote(value); ok && api != nil {
+				} else if remote, ok := parseRemote(value); ok && reader.api != nil {
 					callee = remote
 				} else {
 					requirement = requirement.add(macWork{kind: unknownMac, unresolved: true, remoteUnknown: true})
@@ -143,13 +151,9 @@ func walkMac(files map[string]string, file string, api API, load func(string) (s
 	return visit(remoteWorkflow{file: file}, nil)
 }
 
-func loadWorkflow(source remoteWorkflow, files map[string]string, api API, load func(string) (string, error)) (map[string]*yaml.Node, error) {
+func loadWorkflow(source remoteWorkflow, files map[string]string, reader *remoteReader, load func(string) (string, error)) (map[string]*yaml.Node, error) {
 	if source.repo != "" {
-		text, ok := source.load(api)
-		if !ok {
-			return nil, nil
-		}
-		return workflowRoot(text, source.key())
+		return reader.load(source)
 	}
 	name := source.file
 	text, ok := files[name]

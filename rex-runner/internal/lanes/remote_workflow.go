@@ -33,13 +33,43 @@ func (w remoteWorkflow) key() string {
 
 var remoteFiles, remoteWarnings sync.Map
 
+// Failed reads can recover on the next guard pass. Within one pass, the
+// same failure must be used by every caller, including both sides of a diff.
+type remoteReader struct {
+	api    API
+	failed map[remoteWorkflow]bool
+}
+
+func newRemoteReader(api API) *remoteReader {
+	return &remoteReader{api: api, failed: make(map[remoteWorkflow]bool)}
+}
+
+func (reader *remoteReader) load(w remoteWorkflow) (map[string]*yaml.Node, error) {
+	if reader.failed[w] {
+		return nil, nil
+	}
+	text, ok := w.load(reader.api)
+	if !ok {
+		reader.failed[w] = true
+		return nil, nil
+	}
+	root, err := workflowRoot(text, w.key())
+	if err != nil || root["jobs"] == nil {
+		w.unresolved("invalid remote workflow YAML", nil)
+		reader.failed[w] = true
+		return nil, nil
+	}
+	return root, nil
+}
+
 func (w remoteWorkflow) load(api API) (string, bool) {
 	key := w.key()
 	if cached, ok := remoteFiles.Load(key); ok {
 		return cached.(string), true
 	}
-	// A version-shaped name can still be a branch. GitHub selects a tag
-	// over a branch of the same name. Only cache successful reads.
+	// A version-shaped name can still be a branch. Pin the tag namespace
+	// explicitly when both refs exist.
+	ref := w.ref
 	if !fullSHA.MatchString(strings.ToLower(w.ref)) {
 		tag, err := hasRef(api, w.repo, "tags", w.ref)
 		if err != nil {
@@ -48,8 +78,9 @@ func (w remoteWorkflow) load(api API) (string, bool) {
 		if !tag {
 			return w.unresolved("branch or missing tag", nil)
 		}
+		ref = "refs/tags/" + w.ref
 	}
-	path := "repos/" + w.repo + "/contents/.github/workflows/" + url.PathEscape(w.file) + "?ref=" + url.QueryEscape(w.ref)
+	path := "repos/" + w.repo + "/contents/.github/workflows/" + url.PathEscape(w.file) + "?ref=" + url.QueryEscape(ref)
 	raw, err := api.Get(path, "application/vnd.github.raw+json")
 	if err != nil {
 		return w.unresolved("cannot fetch workflow", err)

@@ -13,11 +13,12 @@ import (
 type runStatus string
 
 const (
-	queued     runStatus = "queued"
-	waiting    runStatus = "waiting"
-	requested  runStatus = "requested"
-	pending    runStatus = "pending"
-	inProgress runStatus = "in_progress"
+	queued       runStatus = "queued"
+	waiting      runStatus = "waiting"
+	requested    runStatus = "requested"
+	pending      runStatus = "pending"
+	inProgress   runStatus = "in_progress"
+	completedJob runStatus = "completed"
 )
 
 type runEvent string
@@ -60,6 +61,7 @@ func (r activeRun) description() string {
 }
 
 type macBudget struct {
+	runners       []runnerLabels
 	defaultBranch string
 	builders      []activeRun
 	release       *activeRun
@@ -197,6 +199,7 @@ func planMacDispatch(api API, repo, ref string, found []Lane, pool MacPool) (map
 
 func readMacBudget(api API, repo string, pool MacPool, guard bool) (macBudget, error) {
 	var budget macBudget
+	reader := newRemoteReader(api)
 	if !guard {
 		budget.loadPool(api, repo, pool.Fallback, false)
 	}
@@ -219,7 +222,7 @@ func readMacBudget(api API, repo string, pool MacPool, guard bool) (macBudget, e
 		if guard && budget.defaultBranch == "" {
 			budget.loadPool(api, repo, pool.Fallback, true)
 		}
-		if err := budget.readRepo(api, member, runs); err != nil {
+		if err := budget.readRepo(reader, member, runs); err != nil {
 			return macBudget{}, fmt.Errorf("pool member %s: %w", member, err)
 		}
 	}
@@ -256,7 +259,8 @@ func listMacCandidates(api API, repo string) ([]activeRun, error) {
 	return candidates, nil
 }
 
-func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error {
+func (budget *macBudget) readRepo(reader *remoteReader, repo string, runs []activeRun) error {
+	api := reader.api
 	var info struct {
 		Default string `json:"default_branch"`
 	}
@@ -283,7 +287,7 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 		if files[r.SHA] == nil {
 			files[r.SHA] = make(map[string]string)
 		}
-		mac, err := walkMac(files[r.SHA], strings.TrimPrefix(r.Path, ".github/workflows/"), api, func(name string) (string, error) {
+		mac, err := walkMac(files[r.SHA], strings.TrimPrefix(r.Path, ".github/workflows/"), reader, func(name string) (string, error) {
 			raw, err := api.Get("repos/"+repo+"/contents/.github/workflows/"+name+"?ref="+r.SHA, "application/vnd.github.raw+json")
 			return string(raw), err
 		})
@@ -303,18 +307,11 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 			}
 			r.mac = mac.kind
 			r.ui = mac.ui
-			if len(jobs) == 0 {
-				if mac.kind == noMac {
-					continue
-				}
-				r.unresolved = mac.unresolved
-				r.remoteUnknown = mac.remoteUnknown
-				r.jobs = max(1, mac.reservation(budget.capacity))
-			} else {
-				r.jobs = activeMacJobs(jobs)
-				if r.jobs == 0 {
-					continue
-				}
+			r.unresolved = mac.unresolved
+			r.remoteUnknown = mac.remoteUnknown
+			r.jobs = budget.builderJobs(mac, jobs)
+			if r.jobs == 0 {
+				continue
 			}
 			budget.builders = append(budget.builders, r)
 			continue
@@ -349,26 +346,36 @@ func (budget *macBudget) readRepo(api API, repo string, runs []activeRun) error 
 }
 
 type runJob struct {
-	ID       int64     `json:"id"`
-	Status   runStatus `json:"status"`
-	RunnerID int64     `json:"runner_id"`
-	Labels   []string  `json:"labels"`
+	ID          int64     `json:"id"`
+	Status      runStatus `json:"status"`
+	RunnerGroup string    `json:"runner_group_name"`
+	RunnerID    int64     `json:"runner_id"`
+	Labels      []string  `json:"labels"`
 }
 
-func activeMacJobs(jobs []runJob) int {
-	var active int
+// A prerequisite or an expanding matrix can hide jobs from the API.
+// Only a completed pool job discharges a known static reservation.
+func (b macBudget) builderJobs(mac macWork, jobs []runJob) int {
+	if len(jobs) == 0 && mac.kind != noMac {
+		return max(1, mac.reservation(b.capacity))
+	}
+	var active, completed int
 	for _, job := range jobs {
-		if job.Status != queued && job.Status != inProgress {
+		if !b.matchesPool(job) {
 			continue
 		}
-		for _, label := range job.Labels {
-			if strings.EqualFold(label, macPoolLabel) {
-				active++
-				break
-			}
+		switch job.Status {
+		case queued, inProgress, waiting, pending, requested:
+			active++
+		case completedJob:
+			completed++
 		}
 	}
-	return active
+	if mac.kind == unknownMac {
+		// A dynamic runner expression alone does not establish a Mac width.
+		return active
+	}
+	return max(active, mac.jobs-completed)
 }
 
 func (job runJob) macRequirement() macRequirement {

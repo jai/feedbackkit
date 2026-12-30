@@ -20,7 +20,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/lanes"
 )
 
-// ghLanesAPI is GitHub through `gh api`, as the jai-agents app for repo when `jai-agents-token` gives a token.
+// ghLanesAPI uses the jai-agents installation for the repository being read.
 type ghLanesAPI struct {
 	ctx  context.Context
 	repo string
@@ -62,6 +62,9 @@ func newGHLanesAPI(ctx context.Context, repo string) *ghLanesAPI {
 }
 
 func (a *ghLanesAPI) run(method, path, accept string, body []byte) ([]byte, error) {
+	if a.tok == "" {
+		return nil, fmt.Errorf("GitHub App token required for %s", a.repo)
+	}
 	ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
 	defer cancel()
 	gh := "/opt/homebrew/bin/gh"
@@ -76,10 +79,7 @@ func (a *ghLanesAPI) run(method, path, accept string, body []byte) ([]byte, erro
 		args = append(args, "--input", "-")
 	}
 	cmd := exec.CommandContext(ctx, gh, args...)
-	cmd.Env = os.Environ()
-	if a.tok != "" {
-		cmd.Env = append(cmd.Env, "GH_TOKEN="+a.tok)
-	}
+	cmd.Env = append(os.Environ(), "GH_TOKEN="+a.tok)
 	if body != nil {
 		cmd.Stdin = bytes.NewReader(body)
 	}

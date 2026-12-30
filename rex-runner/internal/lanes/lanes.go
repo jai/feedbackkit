@@ -130,10 +130,10 @@ func RunsOnPush(push map[string][]string, files []string, branch string) (bool, 
 // Lanes lists the workflow files ({file: text}) that a push of files to branch starts, sorted, each with whether it
 // can be dispatched.
 func Lanes(workflows map[string]string, files []string, branch string) ([]Lane, error) {
-	return lanesForPush(nil, workflows, files, branch)
+	return lanesForPush(newRemoteReader(nil), workflows, files, branch)
 }
 
-func lanesForPush(api API, workflows map[string]string, files []string, branch string) ([]Lane, error) {
+func lanesForPush(reader *remoteReader, workflows map[string]string, files []string, branch string) ([]Lane, error) {
 	var found []Lane
 	for file, text := range workflows {
 		t, err := ParseTriggers(text, file)
@@ -145,7 +145,7 @@ func lanesForPush(api API, workflows map[string]string, files []string, branch s
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		if runs {
-			mac, err := needsMac(workflows, file, api)
+			mac, err := walkMac(workflows, file, reader, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -163,9 +163,10 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 }
 
 func union(api API, base, head map[string]string, files []string, branch string) ([]Lane, error) {
+	reader := newRemoteReader(api)
 	byFile := map[string]Lane{}
 	for _, workflows := range []map[string]string{base, head} {
-		found, err := lanesForPush(api, workflows, files, branch)
+		found, err := lanesForPush(reader, workflows, files, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +179,7 @@ func union(api API, base, head map[string]string, files []string, branch string)
 					return nil, err
 				}
 				out.Dispatch = t.Dispatch
-				mac, err := needsMac(head, lane.File, api)
+				mac, err := walkMac(head, lane.File, reader, nil)
 				out.Mac = mac.kind != noMac
 				out.work = mac
 				if err != nil {

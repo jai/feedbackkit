@@ -366,7 +366,7 @@ jobs:
 `
 
 const pool212 = `{"total_count":5,"runners":[
-	{"id":1,"status":"online","busy":true,"labels":[{"name":"xcode-27"}]},
+	{"id":1,"status":"online","busy":true,"labels":[{"name":"xcode-27"},{"name":"self-hosted"},{"name":"macOS"}]},
 	{"id":2,"status":"online","labels":[{"name":"Xcode-27"}]},
 	{"id":3,"status":"online","labels":[{"name":"xcode-27"}]},
 	{"id":4,"status":"offline","labels":[{"name":"xcode-27"}]},
