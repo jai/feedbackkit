@@ -14,8 +14,14 @@ type runStatus string
 const (
 	queued     runStatus = "queued"
 	waiting    runStatus = "waiting"
+	requested  runStatus = "requested"
+	pending    runStatus = "pending"
 	inProgress runStatus = "in_progress"
 )
+
+func (s runStatus) awaitingRunner() bool {
+	return s == queued || s == waiting || s == requested || s == pending
+}
 
 type runEvent string
 
@@ -102,7 +108,7 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 	files := make(map[string]map[string]string)
 	// Read queued first. A run that moves to in_progress between pages still
 	// consumes one slot, and the guard checks its current state again.
-	for _, status := range []runStatus{queued, waiting, inProgress} {
+	for _, status := range []runStatus{queued, waiting, requested, pending, inProgress} {
 		for page := 1; ; page++ {
 			var list struct {
 				Total int         `json:"total_count"`
@@ -135,7 +141,7 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 				}
 				if r.builder(info.Default) {
 					budget.builders = append(budget.builders, r)
-				} else if r.Status == queued || r.Status == waiting {
+				} else if r.Status.awaitingRunner() {
 					budget.release = &r
 				} else if r.Status == inProgress {
 					jobs, err := runJobs(api, repo, r.ID)
@@ -168,7 +174,7 @@ type runJob struct {
 }
 
 func (j runJob) waitingForMac() bool {
-	if j.Status != queued && j.Status != waiting {
+	if !j.Status.awaitingRunner() {
 		return false
 	}
 	for _, label := range j.Labels {
@@ -280,8 +286,14 @@ func cancelQueued(api API, repo string, r activeRun) (bool, error) {
 	if err := getJSON(api, path, &current); err != nil {
 		return false, err
 	}
-	if current.Status != queued || current.ID != r.ID || current.Event != dispatchEvent || current.Branch != r.Branch || current.SHA != r.SHA {
+	if current.ID != r.ID || current.Event != dispatchEvent || current.Branch != r.Branch || current.SHA != r.SHA {
+		return false, fmt.Errorf("run identity changed")
+	}
+	if current.Status == inProgress {
 		return false, nil
+	}
+	if current.Status != queued {
+		return false, fmt.Errorf("run is now %s, recheck next tick", current.Status)
 	}
 	// GitHub can still report queued while a matrix sibling is running.
 	// Read every job immediately before the POST. A queued job may have

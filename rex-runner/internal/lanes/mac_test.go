@@ -19,6 +19,8 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, event, ref, runner, refusal string
 	}{
+		{"pending builder", "pending", "workflow_dispatch", "feature", "macos-latest", "run 42"},
+		{"requested release", "requested", "push", "rc-ios-v1", "macos-latest", "run 42"},
 		{"queued builder", "queued", "workflow_dispatch", "ci/other", "xcode-27", "run 42"},
 		{"running builder", "in_progress", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"waiting release", "waiting", "push", "rc-ios-v1", "macos-15", "run 42"},
@@ -35,7 +37,7 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 			head := f.commit("ci/new", map[string]string{".github/workflows/check.yml": macWorkflow212, "file": "change"}, base)
 			other := f.commit("other", map[string]string{".github/workflows/other.yml": "on: push\njobs:\n  check:\n    runs-on: " + tc.runner})
 			f.runs["repos/o/r/actions/runs?status="+tc.status+"&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":%q,"head_branch":%q,"head_sha":%q,"path":".github/workflows/other.yml","status":%q,"created_at":"2026-01-01T00:00:00Z"}]}`, tc.event, tc.ref, other, tc.status)
-			for _, status := range []string{"queued", "waiting", "in_progress"} {
+			for _, status := range []string{"queued", "waiting", "requested", "pending", "in_progress"} {
 				path := "repos/o/r/actions/runs?status=" + status + "&per_page=100&page=1"
 				if f.runs[path] == "" {
 					f.runs[path] = `{"total_count":0,"workflow_runs":[]}`
@@ -117,6 +119,7 @@ func TestPRHub212Guard(t *testing.T) {
 		{"same-named tag", false, false, false, []int64{2, 1}},
 		{"completed matrix job", false, false, false, []int64{2, 1}},
 		{"in progress builder", false, false, false, []int64{2, 1}},
+		{"failed cancel leaves older runs alone", false, false, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake("main")
@@ -162,7 +165,7 @@ func TestPRHub212Guard(t *testing.T) {
 			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":6,"workflow_runs":[%s]}`, strings.Join(queued, ","))
 			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
 			if tc.name == "in progress builder" {
-				f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":5,"workflow_runs":[%s]}`, strings.Join(append(queued[:2], queued[3:]...), ","))
+				f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":5,"workflow_runs":[%s]}`, strings.Join(slices.Delete(slices.Clone(queued), 2, 3), ","))
 				f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[%s]}`, strings.Replace(queued[2], `"queued"`, `"in_progress"`, 1))
 			}
 			waiting := `{"total_count":0,"workflow_runs":[]}`
@@ -170,6 +173,12 @@ func TestPRHub212Guard(t *testing.T) {
 				waiting = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":7,"created_at":"2026-01-01T00:00:07Z","event":"push","head_branch":"rc-ios-v1","head_sha":%q,"path":".github/workflows/release.yml","status":"waiting"}]}`, sha)
 			}
 			f.runs["repos/o/r/actions/runs?status=waiting&per_page=100&page=1"] = waiting
+			for _, status := range []string{"requested", "pending"} {
+				f.runs["repos/o/r/actions/runs?status="+status+"&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
+			}
+			if tc.want == nil {
+				f.postResp = func(string, []byte) ([]byte, error) { return nil, fmt.Errorf("timeout") }
+			}
 			var got []int64
 			err := GuardMac(f, f.repo, func(c Cancellation) {
 				got = append(got, c.ID)
@@ -177,6 +186,12 @@ func TestPRHub212Guard(t *testing.T) {
 					t.Errorf("incomplete notice: %+v", c)
 				}
 			})
+			if tc.want == nil {
+				if err == nil || len(f.posts) != 1 || !strings.Contains(f.posts[0], "/3/cancel") || len(got) != 0 {
+					t.Fatalf("want only the failed request, got %v, %v, %v", f.posts, got, err)
+				}
+				return
+			}
 			if err != nil || !slices.Equal(got, tc.want) || len(f.posts) != len(tc.want) {
 				t.Fatalf("want cancellations %v, got %v, posts %v, err %v", tc.want, got, f.posts, err)
 			}

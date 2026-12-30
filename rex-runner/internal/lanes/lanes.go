@@ -185,9 +185,6 @@ func Union(base, head map[string]string, files []string, branch string) ([]Lane,
 	return out, nil
 }
 
-// ParseTriggers decodes the entire YAML document, including anchors and aliases,
-// then reads only the event names and push filters used to determine lanes.
-// An unsupported shape is an error, so a lane is never dropped by a misreading.
 func workflowRoot(text, file string) (map[string]*yaml.Node, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var document, extra yaml.Node
@@ -209,6 +206,9 @@ func workflowRoot(text, file string) (map[string]*yaml.Node, error) {
 	return root, nil
 }
 
+// ParseTriggers decodes the entire YAML document, including anchors and aliases,
+// then reads only the event names and push filters used to determine lanes.
+// An unsupported shape is an error, so a lane is never dropped by a misreading.
 func ParseTriggers(text, file string) (Triggers, error) {
 	root, err := workflowRoot(text, file)
 	if err != nil {
