@@ -34,6 +34,10 @@ type cachedLanesToken struct {
 	until time.Time
 }
 
+// jai-agents-token prints only the one-hour token. Leave ten minutes
+// for minting and clock skew when no expiry timestamp is available.
+const lanesTokenLifetime = 50 * time.Minute
+
 var lanesTokens sync.Map
 
 func newGHLanesAPI(ctx context.Context, repo string) *ghLanesAPI {
@@ -51,7 +55,7 @@ func newGHLanesAPI(ctx context.Context, repo string) *ghLanesAPI {
 	if tok, err := exec.CommandContext(tctx, "jai-agents-token", repo).Output(); err == nil {
 		a.tok = strings.TrimSpace(string(tok))
 		if a.tok != "" {
-			lanesTokens.Store(repo, cachedLanesToken{value: a.tok, until: time.Now().Add(5 * time.Minute)})
+			lanesTokens.Store(repo, cachedLanesToken{value: a.tok, until: time.Now().Add(lanesTokenLifetime)})
 		}
 	}
 	return a

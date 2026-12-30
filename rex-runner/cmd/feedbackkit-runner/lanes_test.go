@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -147,5 +149,46 @@ func TestFeedbackKit106SelectDeferredMacLane(t *testing.T) {
 	}
 	if !schedule.due() || schedule.next(false) != time.Minute {
 		t.Fatal("local Mac dispatch should wake the guard and reset idle backoff")
+	}
+}
+
+func TestPRHub212GuardReusesInstallationToken(t *testing.T) {
+	const repo = "o/guard"
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Cleanup(func() { lanesTokens.Delete(repo) })
+	// A second mint returns a different credential. No network or real
+	// installation credentials are involved.
+	helper := `#!/bin/sh
+if [ -f "$0.minted" ]; then
+	echo replacement
+else
+	: > "$0.minted"
+	echo initial
+fi
+`
+	if err := os.WriteFile(filepath.Join(dir, "jai-agents-token"), []byte(helper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	first := newGHLanesAPI(context.Background(), repo)
+	saved, ok := lanesTokens.Load(repo)
+	if !ok || first.tok == "" {
+		t.Fatal("missing cached installation token")
+	}
+	token := saved.(cachedLanesToken)
+	if token.until.Before(start.Add(50*time.Minute)) || token.until.After(time.Now().Add(50*time.Minute)) {
+		t.Fatalf("cache window %s, want 50 minutes", token.until.Sub(start))
+	}
+	// Model a later poll without sleeping through the cache window.
+	token.until = token.until.Add(-10 * time.Minute)
+	lanesTokens.Store(repo, token)
+	if newGHLanesAPI(context.Background(), repo).tok != first.tok {
+		t.Fatal("token rotated within the cache window")
+	}
+	token.until = start
+	lanesTokens.Store(repo, token)
+	if next := newGHLanesAPI(context.Background(), repo); next.tok == "" || next.tok == first.tok {
+		t.Fatal("expired token was not replaced")
 	}
 }
