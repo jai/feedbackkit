@@ -758,6 +758,8 @@ func TestPRHub212RemoteWorkflow(t *testing.T) {
 				f.runs["repos/org/checks/git/matching-refs/heads/main"] = `[{"ref":"refs/heads/main"}]`
 			}
 			path := "repos/org/checks/contents/.github/workflows/lint.yml?ref=" + tc.ref
+			key := remoteWorkflow{"org/checks", "lint.yml", tc.ref}.key()
+			t.Cleanup(func() { remoteFiles.Delete(key) })
 			if tc.runner != "" {
 				f.runs[path] = "on: workflow_call\njobs:\n  lint:\n    runs-on: " + tc.runner
 			}
@@ -866,7 +868,7 @@ func TestPRHub212LiveJobsReplaceUnresolvedWidth(t *testing.T) {
 		if err != nil || budget.usage().jobs != tc.want {
 			t.Errorf("jobs %s: want %d slots, got %+v, %v", tc.jobs, tc.want, budget.usage(), err)
 		}
-		if len(tc.jobs) == 2 {
+		if tc.jobs == "[]" {
 			runs, err := Dispatch(f, f.repo, "ci/new", result.Head, result.Lanes[:1], MacPool{Fallback: 3}, time.Now, func() {})
 			if err == nil || len(runs) != 1 || !runs[0].Waiting || !strings.Contains(runs[0].Reason, "run 42 lint-ios.yml counts 2 (unresolved remote callee)") {
 				t.Errorf("expected the blocking run and reservation: %v, %v", runs, err)

@@ -324,6 +324,14 @@ func Dispatch(api API, repo, ref, head string, found []Lane, pool MacPool, now f
 	}
 	waiting, budgetErr := planMacDispatch(api, repo, ref, found, pool)
 	var runs []Run
+	if budgetErr != nil {
+		for _, lane := range found {
+			if run, ok := waiting[lane.File]; ok {
+				runs = append(runs, run)
+			}
+		}
+		return runs, budgetErr
+	}
 	var failed []string
 	for _, l := range found {
 		if blocked, ok := waiting[l.File]; ok {
@@ -343,7 +351,7 @@ func Dispatch(api API, repo, ref, head string, found []Lane, pool MacPool, now f
 	if len(failed) > 0 {
 		return runs, fmt.Errorf("dispatch on %s: %s", ref, strings.Join(failed, "; "))
 	}
-	return runs, budgetErr
+	return runs, nil
 }
 
 func dispatchOne(api API, repo, ref, head, file string, started time.Time, poll func()) (Run, error) {

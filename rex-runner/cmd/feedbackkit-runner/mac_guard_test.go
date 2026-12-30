@@ -252,11 +252,14 @@ func TestPRHub212GuardPollSchedule(t *testing.T) {
 func TestPRHub212GuardFreshCancellation(t *testing.T) {
 	const sha = "1234567890123456789012345678901234567890"
 	const run = `{"id":42,"event":"workflow_dispatch","head_branch":"ci/new","head_sha":"` + sha + `","path":".github/workflows/check.yml","status":"queued","created_at":"2026-01-01T00:00:00Z"}`
-	for _, change := range []string{"run", "job", "none"} {
+	for _, change := range []string{"run", "job", "none", "new job list"} {
 		t.Run(change, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("ETag", `"queue"`)
-				if r.Header.Get("If-None-Match") != "" {
+				if change == "new job list" && r.URL.Path == "/repos/o/r/actions/runs/42/jobs" && r.Header.Get("If-None-Match") == `"queue"` {
+					w.Header().Set("ETag", `"started"`)
+					fmt.Fprint(w, `{"total_count":2,"jobs":[{"status":"completed","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`)
+				} else if r.Header.Get("If-None-Match") != "" {
 					w.WriteHeader(http.StatusNotModified)
 				} else if r.URL.Path == "/repos/o/r/actions/runs/42/jobs" {
 					fmt.Fprint(w, `{"total_count":2,"jobs":[{"status":"queued","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]}`)
@@ -275,7 +278,11 @@ func TestPRHub212GuardFreshCancellation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if pass == 1 && pool.unchanged != 6 {
+				wantUnchanged := 6
+				if change == "new job list" {
+					wantUnchanged = 5
+				}
+				if pass == 1 && pool.unchanged != wantUnchanged {
 					t.Fatal("expected revalidated queue and jobs")
 				}
 			}
@@ -283,11 +290,13 @@ func TestPRHub212GuardFreshCancellation(t *testing.T) {
 			if change == "none" {
 				want = 2
 			}
-			wantJobs := 2
-			if change == "run" {
+			wantRuns, wantJobs := 2, 2
+			if change == "new job list" {
+				wantRuns, wantJobs = 1, 1
+			} else if change == "run" {
 				wantJobs = 1
 			}
-			if api.posts != want || api.runs != 2 || api.jobs != wantJobs {
+			if api.posts != want || api.runs != wantRuns || api.jobs != wantJobs {
 				t.Fatalf("cancels=%d run reads=%d job reads=%d", api.posts, api.runs, api.jobs)
 			}
 		})

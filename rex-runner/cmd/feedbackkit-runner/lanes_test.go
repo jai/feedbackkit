@@ -137,6 +137,16 @@ func TestPRHub212WaitingReasons(t *testing.T) {
 			t.Errorf("want %q for %s in JSON and text, got %+v, %s", want, run.File, run, plain)
 		}
 	}
+	api.mapAPI["repos/o/r/actions/runners?per_page=100&page=1"] = `{"total_count":1,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]}]}`
+	out.Reset()
+	if code := exitLanes(context.Background(), args, &out, &errOut); code != 1 || len(api.posts) != 2 {
+		t.Fatalf("expected all lanes deferred, got %d, %v", code, api.posts)
+	}
+	for _, run := range result.Runs {
+		if !strings.Contains(out.String(), run.File+": builder Mac jobs exceed") {
+			t.Errorf("missing capacity reason for %s: %s", run.File, out.String())
+		}
+	}
 }
 
 func TestLanesCommandUsage(t *testing.T) {

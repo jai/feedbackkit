@@ -53,6 +53,7 @@ func needsMac(files map[string]string, file string, api API) (macWork, error) {
 // inside a pinned workflow. Only the source text is shared across callers.
 func walkMac(files map[string]string, file string, api API, load func(string) (string, error)) (macWork, error) {
 	seen := make(map[string]bool)
+	parsed := make(map[string]map[string]*yaml.Node)
 	type call struct {
 		name string
 		with *yaml.Node
@@ -76,28 +77,17 @@ func walkMac(files map[string]string, file string, api API, load func(string) (s
 		}
 		seen[name] = true
 		defer func() { seen[name] = false }()
-		text, ok := files[name]
-		if source.repo != "" {
-			text, ok = source.load(api)
-			if !ok {
-				resolved[key] = macWork{kind: unknownMac, unresolved: true, remoteUnknown: true}
-				return resolved[key], nil
-			}
-		}
+		root, ok := parsed[name]
 		if !ok {
-			if load == nil {
-				return macWork{}, fmt.Errorf("missing workflow %s", name)
-			}
 			var err error
-			text, err = load(name)
+			root, err = loadWorkflow(source, files, api, load)
 			if err != nil {
 				return macWork{}, err
 			}
-			files[name] = text
+			parsed[name] = root
 		}
-		root, err := workflowRoot(text, name)
-		if err != nil {
-			return macWork{}, err
+		if root == nil {
+			return macWork{kind: unknownMac, unresolved: true, remoteUnknown: true}, nil
 		}
 		if root["jobs"] == nil {
 			return macWork{}, nil
@@ -119,7 +109,7 @@ func walkMac(files map[string]string, file string, api API, load func(string) (s
 				kind := macLabels(runner, job["strategy"])
 				if kind != noMac {
 					width := matrixWidth(job["strategy"], runner)
-					requirement = requirement.add(macWork{kind: kind, jobs: width, unresolved: width == 0 || kind == unknownMac})
+					requirement = requirement.add(macWork{kind: kind, jobs: width, unresolved: width == 0 || source.repo != "" && kind == unknownMac})
 				}
 			}
 			if uses := job["uses"]; uses != nil {
@@ -151,6 +141,30 @@ func walkMac(files map[string]string, file string, api API, load func(string) (s
 		return requirement, nil
 	}
 	return visit(remoteWorkflow{file: file}, nil)
+}
+
+func loadWorkflow(source remoteWorkflow, files map[string]string, api API, load func(string) (string, error)) (map[string]*yaml.Node, error) {
+	if source.repo != "" {
+		text, ok := source.load(api)
+		if !ok {
+			return nil, nil
+		}
+		return workflowRoot(text, source.key())
+	}
+	name := source.file
+	text, ok := files[name]
+	if !ok {
+		if load == nil {
+			return nil, fmt.Errorf("missing workflow %s", name)
+		}
+		var err error
+		text, err = load(name)
+		if err != nil {
+			return nil, err
+		}
+		files[name] = text
+	}
+	return workflowRoot(text, name)
 }
 
 // Count the original Cartesian product, apply exclusions, then add only
