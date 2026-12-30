@@ -397,7 +397,7 @@ func TestPRHub212DispatchBudgets(t *testing.T) {
 		name, pool string
 		want       []string
 	}{
-		{"fallback", "", []string{"lint-ios.yml", "test-ui-ios.yml"}},
+		{"fallback", "", []string{"lint-ios.yml", "test-unit-ios.yml"}},
 		{"three runners", pool212, []string{"lint-ios.yml", "test-unit-ios.yml"}},
 		{"empty pool", `{"total_count":0,"runners":[]}`, nil},
 		{"one runner", `{"total_count":1,"runners":[{"id":1,"status":"online","labels":[{"name":"xcode-27"}]}]}`, nil},
@@ -423,7 +423,8 @@ func TestPRHub212ActiveMatrix(t *testing.T) {
 		name, pool, jobs string
 		allow            bool
 	}{
-		{"fallback", "", `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, true},
+		{"fallback matrix blocks short", "", `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, false},
+		{"fallback one finished", "", `[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]`, true},
 		{"both devices", pool212, `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, false},
 		{"one finished", pool212, `[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]`, true},
 		{"jobs not listed yet", pool212, `[]`, false},
@@ -447,7 +448,7 @@ func TestPRHub212GuardBudgets(t *testing.T) {
 		name, pool string
 		want       []int64
 	}{
-		{"one per class", "", []int64{3}},
+		{"fallback matrix fills budget", "", []int64{3, 2}},
 		{"matrix fills live budget", pool212, []int64{3, 2}},
 		{"duplicate UI keeps short", pool212, []int64{2}},
 	} {
