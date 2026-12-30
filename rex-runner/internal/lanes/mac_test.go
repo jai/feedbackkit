@@ -2,6 +2,7 @@ package lanes
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,8 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 		{"running builder", "in_progress", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"waiting release", "waiting", "push", "rc-ios-v1", "macos-15", "run 42"},
 		{"queued release", "queued", "push", "release-v1", "xcode-27", "run 42"},
+		{"version tag", "queued", "push", "v1.2.3", "macos-latest", "run 42"},
+		{"running release with queued Mac job", "in_progress", "push", "rc-ios-v1", "macos-15", "run 42"},
 		{"main dispatch", "queued", "workflow_dispatch", "main", "xcode-27", ""},
 		{"main push", "queued", "push", "main", "xcode-27", ""},
 		{"Linux builder", "queued", "workflow_dispatch", "ci/other", "ubuntu-latest", ""},
@@ -39,6 +42,7 @@ func TestPRHub212DispatchMacBudget(t *testing.T) {
 				}
 			}
 			f.runs["repos/o/r/contents/.github/workflows/other.yml?ref="+other] = f.commits[other].files[".github/workflows/other.yml"]
+			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = `{"total_count":2,"jobs":[{"status":"in_progress","labels":["ubuntu-latest"]},{"status":"queued","labels":["macos-15"]}]}`
 			f.postResp = func(string, []byte) ([]byte, error) {
 				return []byte(`{"workflow_run_id":99}`), nil
 			}
@@ -110,6 +114,9 @@ func TestPRHub212Guard(t *testing.T) {
 		{"queued run with running matrix job", false, true, false, []int64{2, 1}},
 		{"job starts after listing", false, false, true, []int64{2, 1}},
 		{"release with running matrix job", true, true, false, []int64{2, 1}},
+		{"same-named tag", false, false, false, []int64{2, 1}},
+		{"completed matrix job", false, false, false, []int64{2, 1}},
+		{"in progress builder", false, false, false, []int64{2, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake("main")
@@ -129,7 +136,7 @@ func TestPRHub212Guard(t *testing.T) {
 				case 5:
 					event, branch = "push", "main"
 				case 6:
-					event, branch = "push", "v1.2.3"
+					event, branch = "push", "other-tag"
 				}
 				run := fmt.Sprintf(`{"id":%d,"event":%q,"head_branch":%q,"head_sha":%q,"status":"queued","created_at":"2026-01-01T00:00:0%dZ","path":".github/workflows/check.yml"}`, id, event, branch, sha, id)
 				queued = append(queued, run)
@@ -138,8 +145,15 @@ func TestPRHub212Guard(t *testing.T) {
 				if tc.changed && id == 3 {
 					f.runs[path] = strings.Replace(run, `"queued"`, `"in_progress"`, 1)
 				}
-				f.runs["repos/o/r/git/ref/heads/"+branch] = fmt.Sprintf(`{"ref":"refs/heads/%s"}`, branch)
+				f.runs["repos/o/r/git/matching-refs/tags/"+url.PathEscape(branch)] = "[]"
+				f.runs["repos/o/r/git/ref/heads/"+url.PathEscape(branch)] = fmt.Sprintf(`{"ref":"refs/heads/%s"}`, branch)
 				jobs := `{"total_count":2,"jobs":[{"status":"queued"},{"status":"queued"}]}`
+				if tc.name == "same-named tag" && id == 3 {
+					f.runs["repos/o/r/git/matching-refs/tags/"+url.PathEscape(branch)] = `[{"ref":"refs/tags/ci/3"}]`
+				}
+				if tc.name == "completed matrix job" && id == 3 {
+					jobs = `{"total_count":2,"jobs":[{"status":"queued"},{"status":"completed"}]}`
+				}
 				if tc.started && id == 3 {
 					jobs = `{"total_count":2,"jobs":[{"status":"queued"},{"status":"in_progress"}]}`
 				}
@@ -147,9 +161,13 @@ func TestPRHub212Guard(t *testing.T) {
 			}
 			f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":6,"workflow_runs":[%s]}`, strings.Join(queued, ","))
 			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = `{"total_count":0,"workflow_runs":[]}`
+			if tc.name == "in progress builder" {
+				f.runs["repos/o/r/actions/runs?status=queued&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":5,"workflow_runs":[%s]}`, strings.Join(append(queued[:2], queued[3:]...), ","))
+				f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[%s]}`, strings.Replace(queued[2], `"queued"`, `"in_progress"`, 1))
+			}
 			waiting := `{"total_count":0,"workflow_runs":[]}`
 			if tc.release {
-				waiting = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":7,"event":"push","head_branch":"rc-ios-v1","head_sha":%q,"path":".github/workflows/release.yml","status":"waiting"}]}`, sha)
+				waiting = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":7,"created_at":"2026-01-01T00:00:07Z","event":"push","head_branch":"rc-ios-v1","head_sha":%q,"path":".github/workflows/release.yml","status":"waiting"}]}`, sha)
 			}
 			f.runs["repos/o/r/actions/runs?status=waiting&per_page=100&page=1"] = waiting
 			var got []int64
