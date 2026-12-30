@@ -116,7 +116,11 @@ func TestPRHub212GuardConditionalLists(t *testing.T) {
 	const changed = `{"total_count":1,"workflow_runs":[{"id":42}]}`
 	var calls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test" || r.UserAgent() != "feedbackkit-runner" {
+		token := "test"
+		if calls >= 2 {
+			token = "new"
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token || r.UserAgent() != "feedbackkit-runner" {
 			t.Error("missing app authentication or runner user agent")
 		}
 		status := r.URL.Query().Get("status")
@@ -139,7 +143,11 @@ func TestPRHub212GuardConditionalLists(t *testing.T) {
 	defer server.Close()
 	cache := newGuardLists(server.URL + "/")
 	for pass, want := range []int{0, 2, 1, 2} {
-		api := &poolAPI{ctx: context.Background(), clients: map[string]lanes.API{"o/r": &ghLanesAPI{tok: "test"}}, lists: cache}
+		token := "test"
+		if pass > 0 {
+			token = "new"
+		}
+		api := &poolAPI{ctx: context.Background(), clients: map[string]lanes.API{"o/r": &ghLanesAPI{tok: token}}, lists: cache}
 		for _, status := range []string{"queued", "waiting"} {
 			path := "repos/o/r/actions/runs?status=" + status + "&per_page=100&page=1"
 			got, err := api.Get(path, "")
@@ -210,8 +218,12 @@ func TestPRHub212GuardPollSchedule(t *testing.T) {
 					t.Fatal("retry with a new token next minute")
 				}
 			default:
-				if s.due() || s.due() {
+				if time.Until(s.retryAt) < 9*time.Minute || s.due() || s.due() {
 					t.Fatal("polling during GitHub cooldown")
+				}
+				s.retryAt = time.Now().Add(-time.Second)
+				if !s.due() {
+					t.Fatal("polling did not resume after cooldown")
 				}
 			}
 		})
