@@ -1,8 +1,8 @@
 package lanes
 
 import (
-	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -38,7 +38,7 @@ var releaseTag = regexp.MustCompile(`^(rc-|release[-/]|v[0-9]|[a-z][a-z0-9-]*-v[
 
 func (r activeRun) builder(defaultBranch string) bool {
 	return r.Event == dispatchEvent && r.Branch != "" && r.Branch != "main" && r.Branch != defaultBranch &&
-		!strings.HasPrefix(r.Branch, "refs/tags/") && !releaseTag.MatchString(r.Branch)
+		!strings.HasPrefix(r.Branch, "refs/tags/")
 }
 
 func (r activeRun) release() bool {
@@ -153,7 +153,7 @@ func readMacBudget(api API, repo string) (macBudget, error) {
 			if page*100 >= list.Total && len(list.Runs) < 100 {
 				break
 			}
-			if page >= 10 || len(list.Runs) == 0 {
+			if page >= 10 || len(list.Runs) != 100 {
 				return macBudget{}, fmt.Errorf("incomplete %s run listing for %s", status, repo)
 			}
 		}
@@ -194,7 +194,7 @@ func runJobs(api API, repo string, id int64) ([]runJob, error) {
 		if len(jobs) == list.Total && len(jobs) > 0 {
 			return jobs, nil
 		}
-		if len(list.Jobs) == 0 {
+		if len(list.Jobs) != 100 {
 			break
 		}
 	}
@@ -232,7 +232,6 @@ func GuardMac(api API, repo string, notify func(Cancellation)) error {
 		}
 		return a.Created.After(b.Created)
 	})
-	var failures []error
 	for _, r := range budget.builders {
 		if excess == 0 {
 			break
@@ -242,15 +241,14 @@ func GuardMac(api API, repo string, notify func(Cancellation)) error {
 		}
 		cancelled, err := cancelQueued(api, repo, r)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("run %d: %w", r.ID, err))
-			continue
+			return fmt.Errorf("run %d: %w", r.ID, err)
 		}
 		if cancelled {
 			excess--
 			notify(Cancellation{ID: r.ID, Branch: r.Branch, Reason: reason})
 		}
 	}
-	return errors.Join(failures...)
+	return nil
 }
 
 func cancelQueued(api API, repo string, r activeRun) (bool, error) {
@@ -258,11 +256,24 @@ func cancelQueued(api API, repo string, r activeRun) (bool, error) {
 	var ref struct {
 		Ref string `json:"ref"`
 	}
-	if err := getJSON(api, "repos/"+repo+"/git/ref/heads/"+r.Branch, &ref); err != nil {
+	if err := getJSON(api, "repos/"+repo+"/git/ref/heads/"+url.PathEscape(r.Branch), &ref); err != nil {
 		return false, err
 	}
 	if ref.Ref != "refs/heads/"+r.Branch {
 		return false, nil
+	}
+	// GitHub reports the same head_branch for a branch and a tag with the
+	// same name. An ambiguous ref must never be a cancellation target.
+	var tags []struct {
+		Ref string `json:"ref"`
+	}
+	if err := getJSON(api, "repos/"+repo+"/git/matching-refs/tags/"+url.PathEscape(r.Branch), &tags); err != nil {
+		return false, err
+	}
+	for _, tag := range tags {
+		if tag.Ref == "refs/tags/"+r.Branch {
+			return false, nil
+		}
 	}
 	path := fmt.Sprintf("repos/%s/actions/runs/%d", repo, r.ID)
 	var current activeRun

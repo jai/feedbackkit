@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,7 +11,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/lanes"
@@ -125,7 +128,7 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 	var runs []lanes.Run
 	var dispatchErr error
 	if *dispatch {
-		runs, dispatchErr = lanes.Dispatch(api, *repo, *ref, result.Head, result.Lanes, time.Now, func() { time.Sleep(3 * time.Second) })
+		runs, dispatchErr = dispatchLanes(api, result, *ref)
 	}
 	if *asJSON {
 		out := struct {
@@ -171,4 +174,33 @@ upload, sync, cleanup) are never dispatched, unless the name starts with test- o
 		fmt.Fprintf(stdout, "dispatched %s on %s: run %d %s\n", r.File, *ref, r.ID, r.URL)
 	}
 	return dispatchErr
+}
+
+// A local lock keeps two lanes commands from both observing an empty queue
+// before either has posted. Direct gh dispatches are handled by serve.
+func dispatchLanes(api lanes.API, result lanes.Result, ref string) ([]lanes.Run, error) {
+	for _, lane := range result.Lanes {
+		if !lane.Mac {
+			continue
+		}
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return nil, err
+		}
+		dir := filepath.Join(cache, "feedbackkit-runner", "mac-dispatch")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
+		key := sha256.Sum256([]byte(strings.ToLower(result.Repo)))
+		lock, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%x.lock", key)), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return nil, fmt.Errorf("nothing was started: Mac dispatch lock for %s: %w", result.Repo, err)
+		}
+		break
+	}
+	return lanes.Dispatch(api, result.Repo, ref, result.Head, result.Lanes, time.Now, func() { time.Sleep(3 * time.Second) })
 }
