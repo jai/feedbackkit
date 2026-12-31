@@ -31,7 +31,7 @@ func TestFeedbackKit106DispatchMacBudget(t *testing.T) {
 		{"unresolved queued builder", "queued", "workflow_dispatch", "ci/unknown", "${{ inputs.os }}", "run 42"},
 		{"queued builder", "queued", "workflow_dispatch", "ci/other", "xcode-27", "run 42"},
 		{"resolved Mac builder", "in_progress", "workflow_dispatch", "ci/mac", "${{ inputs.runner }}", "run 42"},
-		{"resolved Linux builder", "in_progress", "workflow_dispatch", "ci/linux", "${{ inputs.runner }}", ""},
+		{"dynamic runner after Linux prerequisite", "in_progress", "workflow_dispatch", "ci/linux", "ubuntu-24.04\n  build:\n    needs: check\n    runs-on: ${{ inputs.runner }}", "run 42"},
 		{"Mac job after Linux prerequisite", "in_progress", "workflow_dispatch", "ci/prerequisite", "ubuntu-latest\n  build:\n    needs: check\n    runs-on: xcode-27", "run 42"},
 		{"running builder", "in_progress", "workflow_dispatch", "feature", "macos-latest", "run 42"},
 		{"waiting release", "waiting", "push", "rc-ios-v1", "macos-15", "run 42"},
@@ -453,6 +453,7 @@ func TestPRHub212ActiveMatrix(t *testing.T) {
 		{"fallback one finished", "", `[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]`, true},
 		{"both devices", pool212, `[{"status":"in_progress","labels":["xcode-27"]},{"status":"queued","labels":["xcode-27"]}]`, false},
 		{"one finished", pool212, `[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["xcode-27"]}]`, true},
+		{"one queued and one finished", pool212, `[{"status":"queued","labels":["xcode-27"]},{"status":"completed","labels":["xcode-27"]}]`, true},
 		{"jobs not listed yet", pool212, `[]`, false},
 		{"partial matrix", pool212, `[{"status":"in_progress","labels":["xcode-27"]}]`, false},
 		{"unlabeled completion", pool212, `[{"status":"completed"},{"status":"in_progress","labels":["xcode-27"]}]`, false},
@@ -856,7 +857,7 @@ func TestPRHub212LintIOSSharesPool(t *testing.T) {
 	}
 }
 
-func TestPRHub212LiveJobsReplaceUnresolvedWidth(t *testing.T) {
+func TestPRHub212UnresolvedWidthReservesPool(t *testing.T) {
 	f, result := macQueue212(t, pool212)
 	f.runs["repos/o/r/contents/.github/workflows/lint-ios.yml?ref="+result.Head] = strings.Replace(lintIOS212, "v1.2.0", "main", 1)
 	f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":"workflow_dispatch","head_branch":"ci/other","head_sha":%q,"path":".github/workflows/lint-ios.yml","status":"in_progress","created_at":"2026-01-01T00:00:00Z"}]}`, result.Head)
@@ -865,8 +866,8 @@ func TestPRHub212LiveJobsReplaceUnresolvedWidth(t *testing.T) {
 		want int
 	}{
 		{`[]`, 2},
-		{`[{"status":"queued","labels":["self-hosted","Xcode-27"]},{"status":"completed","labels":["xcode-27"]}]`, 1},
-		{`[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["ubuntu-24.04"]}]`, 0},
+		{`[{"status":"queued","labels":["self-hosted","Xcode-27"]},{"status":"completed","labels":["xcode-27"]}]`, 2},
+		{`[{"status":"completed","labels":["xcode-27"]},{"status":"in_progress","labels":["ubuntu-24.04"]}]`, 2},
 	} {
 		f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = fmt.Sprintf(`{"total_count":%d,"jobs":%s}`, strings.Count(tc.jobs, "status"), tc.jobs)
 		budget, err := readMacBudget(f, f.repo, MacPool{Fallback: 3}, false)
@@ -879,6 +880,26 @@ func TestPRHub212LiveJobsReplaceUnresolvedWidth(t *testing.T) {
 				t.Errorf("expected the blocking run and reservation: %v, %v", runs, err)
 			}
 		}
+	}
+}
+
+func TestPRHub212DynamicWidthAfterPrerequisite(t *testing.T) {
+	for _, tc := range []struct {
+		name, workflow, jobs string
+	}{
+		{"dynamic runs-on", "jobs:\n  check:\n    runs-on: ubuntu-24.04\n  build:\n    needs: check\n    runs-on: ${{ inputs.runner }}", `[{"status":"in_progress","labels":["ubuntu-24.04"]}]`},
+		{"dynamic matrix", strings.Replace(ui212, "[phone, tablet]", "${{ fromJSON(inputs.devices) }}", 1), `[{"status":"in_progress","labels":["xcode-27"]}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, result := macQueue212(t, pool212)
+			f.runs["repos/o/r/contents/.github/workflows/lint-ios.yml?ref="+result.Head] = tc.workflow
+			f.runs["repos/o/r/actions/runs?status=in_progress&per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":42,"event":"workflow_dispatch","head_branch":"ci/other","head_sha":%q,"path":".github/workflows/lint-ios.yml","status":"in_progress","created_at":"2026-01-01T00:00:00Z"}]}`, result.Head)
+			f.runs["repos/o/r/actions/runs/42/jobs?per_page=100&page=1"] = fmt.Sprintf(`{"total_count":1,"jobs":%s}`, tc.jobs)
+			budget, err := readMacBudget(f, f.repo, MacPool{Fallback: 3}, false)
+			if err != nil || budget.usage().jobs != 2 {
+				t.Fatalf("expected all P-1 slots reserved, got %+v, %v", budget.usage(), err)
+			}
+		})
 	}
 }
 
