@@ -371,9 +371,10 @@ func (b macBudget) builderJobs(mac macWork, jobs []runJob) int {
 			completed++
 		}
 	}
-	if mac.kind == unknownMac {
-		// A dynamic runner expression alone does not establish a Mac width.
-		return active
+	if mac.unresolved {
+		// Listed jobs cannot rule out future work from a dynamic runner,
+		// matrix or unreadable callee.
+		return max(active, mac.reservation(b.capacity))
 	}
 	return max(active, mac.jobs-completed)
 }

@@ -305,7 +305,8 @@ For a builder, the guard counts queued, in-progress, waiting, pending and reques
 jobs whose labels match a runner in the pool. When the runner list is unavailable,
 it uses the workflow's Mac label rules. A known workflow width minus completed
 pool jobs sets a minimum so prerequisites and expanding matrices retain their slots.
-An empty list uses the full workflow estimate.
+An empty list uses the full workflow estimate. An unresolved workflow reserves
+all builder slots even when some jobs are listed.
 
 `serve --mac-guard-repos owner/repo,owner/another` opts those repositories into cancellation. The default
 is off so an operator can choose which queues the runner may change. The guard checks the shared pool

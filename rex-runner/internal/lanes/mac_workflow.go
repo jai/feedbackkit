@@ -117,7 +117,7 @@ func walkMac(files map[string]string, file string, reader *remoteReader, load fu
 				kind := macLabels(runner, job["strategy"])
 				if kind != noMac {
 					width := matrixWidth(job["strategy"], runner)
-					requirement = requirement.add(macWork{kind: kind, jobs: width, unresolved: width == 0 || source.repo != "" && kind == unknownMac})
+					requirement = requirement.add(macWork{kind: kind, jobs: width, unresolved: width == 0 || kind == unknownMac})
 				}
 			}
 			if uses := job["uses"]; uses != nil {
