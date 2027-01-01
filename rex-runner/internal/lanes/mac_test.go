@@ -321,6 +321,35 @@ func TestFeedbackKit106MatchingRefsSlashBranch(t *testing.T) {
 	}
 }
 
+func TestRunnerMacBudgetStopsAtTheTenPageCap(t *testing.T) {
+	const path = "repos/o/r/actions/runs?status=queued&per_page=100&page="
+	full := strings.Repeat(`{"event":"push","head_branch":"main"},`, 99) + `{"event":"push","head_branch":"main"}`
+	f := newFake("main")
+	emptyQueue106(f)
+	for page := 1; page <= 10; page++ {
+		f.runs[path+fmt.Sprint(page)] = `{"total_count":1000,"workflow_runs":[` + full + `]}`
+	}
+	if _, err := listMacCandidates(f, f.repo); err == nil || !strings.Contains(err.Error(), "incomplete queued run listing") {
+		t.Fatalf("ten full pages: %v", err)
+	}
+	f.runs[path+"10"] = `{"total_count":1000,"workflow_runs":[{"event":"push","head_branch":"main"}]}`
+	if _, err := listMacCandidates(f, f.repo); err != nil {
+		t.Fatalf("a short tenth page is the end: %v", err)
+	}
+}
+
+func TestRunnerMacPoolToleratesALaggingRunnerCount(t *testing.T) {
+	f := newFake("main")
+	f.runs["repos/o/r/actions/runners?per_page=100&page=1"] = strings.Replace(pool212, `"total_count":5`, `"total_count":6`, 1)
+	if runners, reason := macPool(f, f.repo); reason != "" || len(runners) != 3 {
+		t.Fatalf("a short page is the end: %v %q", runners, reason)
+	}
+	f.runs["repos/o/r/actions/runners?per_page=100&page=1"] = strings.Replace(pool212, `"total_count":5`, `"total_count":4`, 1)
+	if runners, reason := macPool(f, f.repo); reason != "" || len(runners) != 3 {
+		t.Fatalf("a count below the list: %v %q", runners, reason)
+	}
+}
+
 func TestFeedbackKit106DispatchQueuePagesAndErrors(t *testing.T) {
 	const path = "repos/o/r/actions/runs?status=queued&per_page=100&page="
 	full := strings.Repeat(`{"event":"push","head_branch":"main"},`, 99) + `{"event":"push","head_branch":"main"}`
@@ -328,9 +357,12 @@ func TestFeedbackKit106DispatchQueuePagesAndErrors(t *testing.T) {
 		name, first, second string
 		blocked             bool
 	}{
-		{"exact page", `{"total_count":100,"workflow_runs":[` + full + `]}`, "", false},
+		{"exact page", `{"total_count":100,"workflow_runs":[` + full + `]}`, `{"total_count":100,"workflow_runs":[]}`, false},
 		{"second page", `{"total_count":101,"workflow_runs":[` + full + `]}`, `{"total_count":101,"workflow_runs":[{"event":"push","head_branch":"main"}]}`, false},
-		{"short list", `{"total_count":2,"workflow_runs":[]}`, "", true},
+		// GitHub's total_count for a status-filtered list lags while runs change state: a short page is the end.
+		{"lagging total, short page", `{"total_count":2,"workflow_runs":[{"event":"push","head_branch":"main"}]}`, "", false},
+		{"lagging total, empty page", `{"total_count":2,"workflow_runs":[]}`, "", false},
+		{"lagging total, second page", `{"total_count":100,"workflow_runs":[` + full + `]}`, `{"total_count":100,"workflow_runs":[{"event":"push","head_branch":"main"}]}`, false},
 		{"truncated listing", `{"total_count":1000,"workflow_runs":[` + full + `]}`, "", true},
 		{"missing page", `{"total_count":101,"workflow_runs":[` + full + `]}`, "", true},
 		{"API failure", "", "", true},
@@ -604,8 +636,8 @@ func (f forbiddenPool212) Get(path, accept string) ([]byte, error) {
 func TestPRHub212ForbiddenPool(t *testing.T) {
 	f, result := macQueue212(t, "")
 	api := forbiddenPool212{f}
-	if _, reason := macPool(api, f.repo); !strings.Contains(reason, "HTTP 403") {
-		t.Fatalf("want HTTP 403 reason, got %q", reason)
+	if _, reason := macPool(api, f.repo); !strings.Contains(reason, "HTTP 403") || !strings.Contains(reason, "Administration (read)") {
+		t.Fatalf("want an HTTP 403 reason that names the permission, got %q", reason)
 	}
 	_, err := Dispatch(api, f.repo, "ci/new", result.Head, result.Lanes, MacPool{Fallback: 3}, time.Now, func() {})
 	if err != nil || len(f.posts) != 2 || strings.Contains(strings.Join(f.posts, " "), "test-ui") {
