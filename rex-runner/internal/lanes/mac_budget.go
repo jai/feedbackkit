@@ -236,8 +236,7 @@ func listMacCandidates(api API, repo string) ([]activeRun, error) {
 	for _, status := range []runStatus{queued, waiting, requested, pending, inProgress} {
 		for page := 1; ; page++ {
 			var list struct {
-				Total int         `json:"total_count"`
-				Runs  []activeRun `json:"workflow_runs"`
+				Runs []activeRun `json:"workflow_runs"`
 			}
 			path := fmt.Sprintf("repos/%s/actions/runs?status=%s&per_page=100&page=%d", repo, status, page)
 			if err := getJSON(api, path, &list); err != nil {
@@ -248,11 +247,13 @@ func listMacCandidates(api API, repo string) ([]activeRun, error) {
 					candidates = append(candidates, r)
 				}
 			}
-			if (page-1)*100+len(list.Runs) == list.Total && list.Total < 1000 {
+			// A short page is the end. GitHub's total_count for a status-filtered list lags while runs change
+			// state, so it cannot say the list is complete.
+			if len(list.Runs) < 100 {
 				break
 			}
-			if page >= 10 || len(list.Runs) != 100 {
-				return nil, fmt.Errorf("incomplete %s run listing for %s", status, repo)
+			if page >= 10 {
+				return nil, fmt.Errorf("incomplete %s run listing for %s: more than 1,000 runs", status, repo)
 			}
 		}
 	}

@@ -44,7 +44,6 @@ func macPool(api API, repo string) ([]runnerLabels, string) {
 	var online []runnerLabels
 	for page := 1; page <= 10; page++ {
 		var list struct {
-			Total   int `json:"total_count"`
 			Runners []struct {
 				ID     int64  `json:"id"`
 				Status string `json:"status"`
@@ -56,8 +55,10 @@ func macPool(api API, repo string) ([]runnerLabels, string) {
 		path := fmt.Sprintf("repos/%s/actions/runners?per_page=100&page=%d", repo, page)
 		if err := getJSON(api, path, &list); err != nil {
 			// Never log raw command output or a credential from the API adapter.
+			// Listing a repository's runners needs the Administration (read) repository permission, which a token
+			// may lack on purpose: the configured pool size stands in.
 			if strings.Contains(err.Error(), "HTTP 403") {
-				return nil, "runner list forbidden (HTTP 403)"
+				return nil, "runner list needs the Administration (read) repository permission (HTTP 403)"
 			}
 			return nil, "runner list unavailable"
 		}
@@ -74,17 +75,15 @@ func macPool(api API, repo string) ([]runnerLabels, string) {
 				online = append(online, labels)
 			}
 		}
-		if len(seen) == list.Total {
+		// A short page is the end: total_count can lag while runners come and go.
+		if len(list.Runners) < 100 {
 			if len(online) == 0 {
 				return nil, "no online xcode-27 runners listed"
 			}
 			return online, ""
 		}
-		if len(list.Runners) != 100 {
-			break
-		}
 	}
-	return nil, "incomplete runner list"
+	return nil, "incomplete runner list: more than 1,000 runners"
 }
 
 // DefaultMacPoolSize is the configured fallback for both lanes and serve.
