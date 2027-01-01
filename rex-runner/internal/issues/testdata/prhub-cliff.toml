@@ -1,0 +1,28 @@
+# Copied from jai/prhub's cliff.toml at f2b6e25fb6f9aa1ee2f7b631a037c658f14ef832, for the release-clock done check (jai/prhub#213).
+# git-cliff: the next version and the release notes, from the conventional commits since the newest vX.Y.Z tag
+# (generate-release-candidate.yml, release.yml). feat: minor, fix or perf: patch, a breaking change (`!` or a
+# BREAKING CHANGE footer): major. FeedbackKit updates count as fixes. Other types are skipped.
+[changelog]
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+{{ group | striptags | trim }}
+{% for commit in commits %}- {{ commit.message | split(pat="\n") | first | trim }}
+{% endfor %}
+{% endfor %}"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+commit_preprocessors = [
+  { pattern = '^chore\(deps\): (update dependency jai/feedbackkit to )', replace = 'fix(deps): $1' },
+]
+commit_parsers = [
+  { message = "^feat", group = "Features" },
+  { message = "^fix", group = "Fixes" },
+  { message = "^perf", group = "Performance" },
+  { body = ".*BREAKING", group = "Breaking changes" },
+  { message = "^[a-z]+(\\(.*\\))?!:", group = "Breaking changes" },
+  { message = ".*", skip = true },
+]

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +35,14 @@ type GitHub struct {
 	FailCreate error
 	// FailClose fails the next SetState to "closed" once.
 	FailClose error
-	nextIssue map[string]int
+	// Files are the files on each repo's default branch, "repo:path" -> content; FailFile fails File.
+	Files    map[string]string
+	FailFile error
+	// OffBranch names the commits ("repo@sha") that are not on their repo's default branch: every other commit is.
+	// FailOnBranch fails OnDefaultBranch.
+	OffBranch    map[string]bool
+	FailOnBranch error
+	nextIssue    map[string]int
 }
 
 // FakeIssue is one issue as the fake keeps it.
@@ -52,7 +60,7 @@ type FakeIssue struct {
 
 // NewGitHub makes an empty fake with these repos (true: private).
 func NewGitHub(repos map[string]bool) *GitHub {
-	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, nextIssue: map[string]int{}}
+	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, nextIssue: map[string]int{}}
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -285,6 +293,28 @@ func (g *GitHub) Commit(repo, sha string) (issues.CommitInfo, error) {
 		return issues.CommitInfo{}, errors.New("no such commit")
 	}
 	return c, nil
+}
+
+func (g *GitHub) File(repo, path string) ([]byte, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.FailFile != nil {
+		return nil, g.FailFile
+	}
+	content, ok := g.Files[repo+":"+path]
+	if !ok {
+		return nil, fmt.Errorf("%s has no %s: %w", repo, path, fs.ErrNotExist)
+	}
+	return []byte(content), nil
+}
+
+func (g *GitHub) OnDefaultBranch(repo, sha string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.FailOnBranch != nil {
+		return false, g.FailOnBranch
+	}
+	return !g.OffBranch[repo+"@"+sha], nil
 }
 
 // Judge answers each prompt with the first answer whose key the prompt contains.
