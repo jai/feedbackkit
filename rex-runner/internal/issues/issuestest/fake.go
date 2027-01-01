@@ -42,6 +42,11 @@ type GitHub struct {
 	// in the order it was added. FailOnBranch fails OnBranch.
 	OffBranch    map[string]bool
 	FailOnBranch error
+	// Compile shims for the red-first run of the review-2 tests (not for main): the implementation on trial reads
+	// releases through ghAPI, not tags.
+	TagSHAs     map[string]map[string]string
+	FailTags    error
+	FailBetween error
 	added        []string // "repo@sha", in the order added
 	nextIssue    map[string]int
 }
@@ -61,7 +66,7 @@ type FakeIssue struct {
 
 // NewGitHub makes an empty fake with these repos (true: private).
 func NewGitHub(repos map[string]bool) *GitHub {
-	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, nextIssue: map[string]int{}}
+	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, TagSHAs: map[string]map[string]string{}, nextIssue: map[string]int{}}
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }

@@ -1,0 +1,79 @@
+# jai/prhub's .github/workflows/generate-release-candidate.yml as of 8931843 (unchanged through the jai/prhub#213 landing), for the release-clock done check's tests.
+# Generate a release candidate for each component (docs/workflow.md): ios, worker and prkit. jai/ci's release-clock
+# starts it every 3 hours, through workflow_dispatch. For each component, git-cliff gets the next version from the
+# conventional commits that change the component's files since its newest release tag (feat: minor, fix or perf: patch,
+# a breaking change: major; nothing else releases), skipping reverted commits and their reverts; nothing is cut while
+# those files match that tag (release/next-candidate.sh). The RC tag is rc-<component>-v<version>-<short hash>, on
+# the current head of main, including fixes to its test host. Its push starts release.yml.
+name: generate-release-candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Component to validate; the clock keeps the default all.
+        type: choice
+        required: true
+        default: all
+        options: [all, ios, worker, prkit]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: generate-release-candidate
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: candidate (${{ matrix.component }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: ios
+            tag: ios-v
+            paths: app PRKit Package.swift Package.resolved DESIGN.md .swiftlint.yml Makefile .github/workflows .gitleaks.toml cliff.toml
+          - component: worker
+            tag: worker-v
+            paths: worker agent deploy/hosted PRKit/Tests/PRContractFixtures/Fixtures scripts/ask-trace.sh Makefile .github/workflows .gitleaks.toml cliff.toml
+          - component: prkit
+            tag: v
+            paths: PRKit Package.swift Package.resolved .swiftlint.yml Makefile .github/workflows .gitleaks.toml cliff.toml
+    steps:
+      # The jai-agents App's token: a tag pushed with github.token starts no workflow, so release.yml would not run.
+      - id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: 5757830
+          private-key: ${{ secrets.JAI_AGENTS_PRIVATE_KEY }}
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+      - if: inputs.component == 'all' || inputs.component == matrix.component
+        env:
+          COMPONENT: ${{ matrix.component }}
+          TAG: ${{ matrix.tag }}
+          PATHS: ${{ matrix.paths }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          read -ra paths <<< "$PATHS"
+          busy=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=50" \
+            --jq "[.workflow_runs[] | select(.status != \"completed\" and (.head_branch | startswith(\"rc-$COMPONENT-\")))] | length")
+          if [ "$busy" != 0 ]; then
+            echo "nothing cut: a $COMPONENT release is queued or running"
+            exit 0
+          fi
+          # Keep the checked-out head of main. Component paths select version changes, not the tested source tree.
+          rc=$(bash release/next-candidate.sh "$COMPONENT" "$TAG" "${paths[@]}")
+          if [ -z "$rc" ]; then
+            exit 0
+          fi
+          git tag "$rc"
+          git push origin "refs/tags/$rc"
+          echo "release candidate $rc: $(git log -1 --format='%h %s')"
