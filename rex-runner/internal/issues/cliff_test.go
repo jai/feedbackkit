@@ -1,17 +1,20 @@
 package issues
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// The release-clock check for jai/prhub#213 follows git-cliff 2.14 and git-conventional. Each case here is what
-// git-cliff does with the same message.
+// The release-clock check for jai/prhub#213 follows git-cliff and git-conventional. testdata/cliff-golden.json holds
+// git-cliff's own verdicts on a corpus of messages under several cliff.toml files.
 
-func prhubClock(t *testing.T) ReleaseClock {
+func readClock(t *testing.T, name string) ReleaseClock {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/prhub-cliff.toml")
+	raw, err := os.ReadFile("testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,40 +25,140 @@ func prhubClock(t *testing.T) ReleaseClock {
 	return rc
 }
 
-func TestIssue213PrhubsCliffTomlKeepsOnlyReleasingTypes(t *testing.T) {
-	rc := prhubClock(t)
-	for _, c := range []struct {
-		message string
-		group   string // empty: skipped
-		uncon   bool
-	}{
-		{"feat(worker): retry Save", "Features", false},
-		{"fix: keep the form open\n\nRefs jai/prhub#213", "Fixes", false},
-		{"perf(worker)!: read replies by key", "Performance", false},
-		{"refactor(worker)!: drop the old route", "Breaking changes", false},
-		{"docs: rename the route\n\nThis is BREAKING for old clients.", "Breaking changes", false},
-		{"chore(deps): update dependency jai/feedbackkit to v0.52.0", "Fixes", false},
-		{"chore(deps): update dependency wrangler to v4", "", false},
-		{"test(worker): cover Save", "", false},
-		{"ci: run the Save test", "", false},
-		{"chore: tidy", "", false},
-		// A BREAKING CHANGE footer is not the body, so prhub's body parser does not see it.
-		{"docs: rename\n\nBREAKING CHANGE: the old route is gone", "", false},
-		{"Keep the Save form open", "", true},
-		{"Fix the Save form (worker)", "", true},
-		{"Merge pull request #12 from owner/branch", "", true},
-		{`Revert "feat(worker): retry Save"`, "", true},
-		// The body must begin one blank line after the summary.
-		{"fix: keep the form open\nRefs jai/prhub#213", "", true},
-		{"fix(): empty scope", "", true},
-		{"fix:", "", true},
-	} {
-		v := rc.Judge(strings.Repeat("a", 40), c.message)
-		if v.Kept != (c.group != "") || v.Group != c.group || v.Unconventional != c.uncon {
-			t.Errorf("%q: %+v, want group %q unconventional %v", c.message, v, c.group, c.uncon)
+type cliffGolden struct {
+	GitCliff string            `json:"git_cliff"`
+	Configs  map[string]string `json:"configs"` // name: cliff.toml, or "testdata/<file>"
+	Messages []string          `json:"messages"`
+	Kept     map[string][]bool `json:"kept"` // name: whether git-cliff keeps each message
+}
+
+func (g cliffGolden) config(t *testing.T, name string) string {
+	t.Helper()
+	c := g.Configs[name]
+	if path, ok := strings.CutPrefix(c, "testdata/"); ok {
+		raw, err := os.ReadFile(filepath.Join("testdata", path))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !v.Kept && v.Reason == "" {
-			t.Errorf("%q: skipped with no reason", c.message)
+		return string(raw)
+	}
+	return c
+}
+
+// TestIssue213JudgeAgreesWithGitCliff checks Judge against the golden verdicts. With GIT_CLIFF_BIN set, it first
+// checks them against that git-cliff (run in a new repo with one commit per message); CLIFF_GOLDEN_WRITE=1 records
+// that git-cliff's verdicts instead.
+func TestIssue213JudgeAgreesWithGitCliff(t *testing.T) {
+	raw, err := os.ReadFile("testdata/cliff-golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g cliffGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	if g.GitCliff != CliffVersion {
+		t.Fatalf("the golden verdicts are git-cliff %s's, and the check follows %s", g.GitCliff, CliffVersion)
+	}
+	if bin := os.Getenv("GIT_CLIFF_BIN"); bin != "" {
+		live := gitCliffVerdicts(t, bin, g)
+		if os.Getenv("CLIFF_GOLDEN_WRITE") == "1" {
+			g.Kept = live
+			out, _ := json.MarshalIndent(g, "", "  ")
+			if err := os.WriteFile("testdata/cliff-golden.json", append(out, '\n'), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, kept := range live {
+			for i, k := range kept {
+				if g.Kept[name][i] != k {
+					t.Errorf("%s: git-cliff at %s keeps %q: %v; golden: %v", name, bin, g.Messages[i], k, g.Kept[name][i])
+				}
+			}
+		}
+	}
+	for name := range g.Configs {
+		rc, err := ParseReleaseClock([]byte(g.config(t, name)))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(g.Kept[name]) != len(g.Messages) {
+			t.Fatalf("%s: %d verdicts for %d messages", name, len(g.Kept[name]), len(g.Messages))
+		}
+		for i, m := range g.Messages {
+			if v := rc.Judge(m); v.Kept != g.Kept[name][i] {
+				t.Errorf("%s: %q: Judge %+v, git-cliff kept %v", name, m, v, g.Kept[name][i])
+			}
+		}
+	}
+}
+
+func gitCliffVerdicts(t *testing.T, bin string, g cliffGolden) map[string][]bool {
+	t.Helper()
+	if out, err := exec.Command(bin, "--version").Output(); err != nil || !strings.Contains(string(out), g.GitCliff) {
+		t.Fatalf("%s is %q (%v); the golden verdicts are git-cliff %s's", bin, out, err, g.GitCliff)
+	}
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "main")
+	index := map[string]int{}
+	for i, m := range g.Messages {
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte(strings.Repeat("x", i+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "f.txt")
+		git("commit", "-q", "--cleanup=verbatim", "-m", m)
+		index[git("rev-parse", "HEAD")] = i
+	}
+	out := map[string][]bool{}
+	for name := range g.Configs {
+		path := filepath.Join(t.TempDir(), "cliff.toml")
+		if err := os.WriteFile(path, []byte(g.config(t, name)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := exec.Command(bin, "--config", path, "--context", "--repository", dir).Output()
+		if err != nil {
+			t.Fatalf("%s: git-cliff: %v", name, err)
+		}
+		var releases []struct {
+			Commits []struct {
+				ID string `json:"id"`
+			} `json:"commits"`
+		}
+		if err := json.Unmarshal(raw, &releases); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		kept := make([]bool, len(g.Messages))
+		for _, r := range releases {
+			for _, c := range r.Commits {
+				if i, ok := index[c.ID]; ok {
+					kept[i] = true
+				}
+			}
+		}
+		out[name] = kept
+	}
+	return out
+}
+
+func TestIssue213PrhubsCliffTomlSaysWhyAndWhatItKeeps(t *testing.T) {
+	rc := readClock(t, "prhub-cliff.toml")
+	for message, want := range map[string]Verdict{
+		"fix: keep the form open":                                     {Kept: true, Group: "Fixes"},
+		"docs: rename the route\n\nThis is BREAKING for old clients.": {Kept: true, Group: "Breaking changes"},
+		"chore(deps): update dependency jai/feedbackkit to v0.52.0":   {Kept: true, Group: "Fixes"},
+		"test(worker): cover Save":                                    {Reason: "commit_parsers[5] (message .*) skips it"},
+		"Keep the Save form open":                                     {Reason: "it is not a conventional commit (type(scope): description, then a blank line before any body)"},
+	} {
+		if got := rc.Judge(message); got != want {
+			t.Errorf("%q: %+v, want %+v", message, got, want)
 		}
 	}
 	accepted := strings.Join(rc.Accepted(), "; ")
@@ -69,129 +172,67 @@ func TestIssue213PrhubsCliffTomlKeepsOnlyReleasingTypes(t *testing.T) {
 	}
 }
 
-func TestIssue213KeysACliffTomlLeavesOutTakeGitCliffsDefaults(t *testing.T) {
-	// No [git] keys at all: git-cliff's default parsers, which keep docs and test commits and drop unconventional ones.
-	rc, err := ParseReleaseClock([]byte("[changelog]\nbody = \"\"\n"))
-	if err != nil {
-		t.Fatal(err)
+func TestIssue213ACommandPreprocessorIsLeftOut(t *testing.T) {
+	rc := readClock(t, "command-preprocessor-cliff.toml")
+	if v := rc.Judge("docs(prompts): tighten the hub prompt"); v.Kept {
+		t.Errorf("judged as if the command ran: %+v", v)
 	}
-	if v := rc.Judge("a", "test: cover Save"); !v.Kept || !strings.Contains(v.Group, "Testing") {
-		t.Errorf("test commit: %+v", v)
+	if v := rc.Judge("fix(worker): keep the form"); !v.Kept {
+		t.Errorf("%+v", v)
 	}
-	if v := rc.Judge("a", "chore(deps): bump"); v.Kept {
-		t.Errorf("chore(deps): %+v", v)
-	}
-	if v := rc.Judge("a", "Keep the form open"); v.Kept || !v.Unconventional {
-		t.Errorf("plain subject: %+v", v)
-	}
-
-	// Unconventional commits kept, and a parser list with no catch-all: an unmatched commit is kept with no group.
-	rc, err = ParseReleaseClock([]byte("[git]\nfilter_unconventional = false\ncommit_parsers = [ { message = \"^feat\", group = \"Features\" }, { message = \"^Keep\", skip = true } ]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v := rc.Judge("a", "Fix the form"); !v.Kept || v.Group != "" {
-		t.Errorf("unmatched plain subject: %+v", v)
-	}
-	if v := rc.Judge("a", "Keep the form open"); v.Kept || v.Unconventional {
-		t.Errorf("skipped plain subject: %+v", v)
-	}
-
-	rc, err = ParseReleaseClock([]byte("[git]\nfilter_commits = true\ncommit_parsers = [ { message = \"^feat\", group = \"Features\" } ]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v := rc.Judge("a", "fix: keep the form"); v.Kept || !strings.Contains(v.Reason, "filter_commits") {
-		t.Errorf("filtered: %+v", v)
-	}
-
-	rc, err = ParseReleaseClock([]byte("[git]\nrequire_conventional = true\nconventional_commits = true\ncommit_parsers = [ { message = \".*\", group = \"All\" } ]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v := rc.Judge("a", "Keep the form"); v.Kept || !v.Unconventional || !strings.Contains(v.Reason, "require_conventional") {
-		t.Errorf("required: %+v", v)
+	if accepted := strings.Join(rc.Accepted(), "; "); !strings.Contains(accepted, `judged without commit_preprocessors[0] ((?s)^.*$ runs "bash ci/release-type.sh"), which can only keep more`) {
+		t.Errorf("accepted %q does not say the command was left out", accepted)
 	}
 }
 
-func TestIssue213ParsersFollowGitCliffsOrder(t *testing.T) {
-	rc, err := ParseReleaseClock([]byte(`[git]
-protect_breaking_commits = true
-commit_parsers = [
-  { message = "^fix\\(worker\\)", group = "Worker", continue = true },
-  { footer = "^Security", group = "Security" },
-  { sha = "BBBB", skip = true },
-  { message = "^fix", body = "release", group = "Fixes" },
-  { message = ".*", skip = true },
-]
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		sha, message, group string
-	}{
-		// A continuing parser sets the group, and the next match keeps its own.
-		{"a", "fix(worker): x\n\nrelease it", "Fixes"},
-		// A continuing parser does not keep a commit the catch-all skips.
-		{"a", "fix(worker): x", ""},
-		{"a", "chore: x\n\nSecurity: patched", "Security"},
-		{"bbbb", "fix: x\n\nrelease it", ""},
-		// Both conditions of one parser must hold.
-		{"a", "fix: x\n\nno", ""},
-		// protect_breaking_commits keeps a breaking commit a skip parser would drop.
-		{"a", "chore!: x", ""},
-	} {
-		v := rc.Judge(c.sha, c.message)
-		if v.Kept != (c.group != "" || strings.HasPrefix(c.message, "chore!")) || v.Group != c.group {
-			t.Errorf("%s %q: %+v, want group %q", c.sha, c.message, v, c.group)
-		}
-	}
-}
-
-func TestIssue213UnsupportedCliffSettingsAreErrors(t *testing.T) {
+func TestIssue213SettingsTheCheckDoesNotFollowAreErrors(t *testing.T) {
+	parsers := "commit_parsers = [ { message = \"^feat\", group = \"Features\" } ]\n"
 	for _, c := range []struct{ toml, want string }{
-		{"[git]\nprocessing_order = [\"commit_parsers\"]\n", "processing_order"},
-		{"[git]\ncommit_preprocessors = [ { pattern = \".*\", replace_command = \"typos -\" } ]\n", "replace_command"},
-		{"[git]\ncommit_parsers = [ { field = \"author.name\", pattern = \"bot\", skip = true } ]\n", "author.name"},
+		{"[git]\nprocessing_order = [\"commit_parsers\"]\n" + parsers, "git.processing_order"},
+		{"[git]\nsplit_commits = true\n" + parsers, "git.split_commits"},
+		{"[git]\ninclude_paths = [\"worker/**\"]\n" + parsers, "git.include_paths"},
+		{"[git]\ncommit_parsers = [ { field = \"author.name\", pattern = \"bot\", skip = true } ]\n", "git.commit_parsers.field"},
+		{"[git]\ncommit_parsers = [ { message = \"^fix\", continue = true } ]\n", "git.commit_parsers.continue"},
 		{"[git]\ncommit_parsers = [ { message = \"(\", group = \"x\" } ]\n", "commit_parsers[0].message"},
+		{"[git]\nconventional_commits = true\n", "no git.commit_parsers"},
 		{"[git\n", "toml"},
 	} {
 		if _, err := ParseReleaseClock([]byte(c.toml)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q: %v, want an error naming %q", c.toml, err, c.want)
 		}
 	}
+	// Tag, order and link settings do not decide which commits git-cliff keeps.
+	if _, err := ParseReleaseClock([]byte("[changelog]\nbody = \"\"\n[git]\ntag_pattern = \"^v\"\nsort_commits = \"oldest\"\nlink_parsers = [ { pattern = \"#(\\\\d+)\", href = \"x\" } ]\n" + parsers)); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestIssue213ConventionalCommitGrammar(t *testing.T) {
 	for _, c := range []struct {
-		message  string
-		ok       bool
-		body     string
-		footers  []string
-		breaking bool
+		message string
+		ok      bool
+		body    string
 	}{
-		{"feat: x", true, "", nil, false},
-		{"feat: x\n", true, "", nil, false},
-		{"feat(a-b): x\n\nbody line\nmore\n\nRefs #12\nCo-authored-by: A <a@example.com>\n", true, "body line\nmore", []string{"Refs #12", "Co-authored-by:A <a@example.com>"}, false},
-		{"feat: x\n\nRefs: one\ntwo", true, "", []string{"Refs:one\ntwo"}, false},
-		{"feat: x\n\nBREAKING CHANGE: gone", true, "", []string{"BREAKING CHANGE:gone"}, true},
-		{"feat!: x", true, "", nil, true},
-		{"feat: x\n\nRefs:", false, "", nil, false},
-		{"Update: x", true, "", nil, false},
-		{"feat x", false, "", nil, false},
-		{"feat (a): x", false, "", nil, false},
-		{"feat(a: x", false, "", nil, false},
-		{"feat: x\r\n\r\nbody", true, "body", nil, false},
-		{"feat: x\rbody", false, "", nil, false},
+		{"feat: x", true, ""},
+		{"feat: x\n", true, ""},
+		{"feat(a-b): x\n\nbody line\nmore\n\nRefs #12\nCo-authored-by: A <a@example.com>\n", true, "body line\nmore"},
+		{"feat: x\n\nRefs: one\ntwo", true, ""},
+		{"feat: x\n\nBREAKING CHANGE: gone", true, ""},
+		{"feat!: x", true, ""},
+		{"feat: x\n\nRefs:", false, ""},
+		{"Update: x", true, ""},
+		{"feat x", false, ""},
+		{"feat (a): x", false, ""},
+		{"feat(a: x", false, ""},
+		{"feat(): x", false, ""},
+		{"feat:", false, ""},
+		{"feat: x\nbody", false, ""},
+		{"feat: x\r\n\r\nbody", true, "body"},
+		{"feat: x\rbody", false, ""},
 	} {
-		got, ok := parseConventional(c.message)
-		if ok != c.ok {
-			t.Errorf("%q: ok %v", c.message, ok)
-			continue
-		}
-		if ok && (got.body != c.body || strings.Join(got.footers, "|") != strings.Join(c.footers, "|") || got.breaking != c.breaking) {
-			t.Errorf("%q: %+v", c.message, got)
+		body, ok := parseConventional(c.message)
+		if ok != c.ok || ok && body != c.body {
+			t.Errorf("%q: ok %v body %q", c.message, ok, body)
 		}
 	}
 }

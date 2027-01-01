@@ -49,8 +49,8 @@ type GitHub interface {
 	// File reads the file at path on the repo's default branch. A file that is not there is an error that wraps
 	// fs.ErrNotExist.
 	File(repo, path string) ([]byte, error)
-	// OnDefaultBranch says whether the commit is on the repo's default branch.
-	OnDefaultBranch(repo, sha string) (bool, error)
+	// OnBranch says whether the commit is on the branch and, if so, how many of the branch's commits came after it.
+	OnBranch(repo, branch, sha string) (on bool, after int, err error)
 }
 
 // Issue is one GitHub issue.
@@ -85,6 +85,8 @@ type CommitInfo struct {
 	Message string
 	Date    string
 	Files   []File
+	// Parents are the commit's parents, when it was read whole (Commit): a merge has two or more.
+	Parents []string
 }
 
 // File is one file a commit changed, with its diff.
@@ -444,11 +446,17 @@ func (g GH) Commit(repo, sha string) (CommitInfo, error) {
 			Filename string `json:"filename"`
 			Patch    string `json:"patch"`
 		} `json:"files"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
 	}
 	if err := g.call(repo, "GET", "repos/"+repo+"/commits/"+sha, nil, &c); err != nil {
 		return CommitInfo{}, err
 	}
 	info := CommitInfo{Repo: repo, SHA: c.SHA, Message: c.Commit.Message, Date: c.Commit.Committer.Date}
+	for _, p := range c.Parents {
+		info.Parents = append(info.Parents, p.SHA)
+	}
 	for _, f := range c.Files {
 		info.Files = append(info.Files, File{Name: f.Filename, Patch: f.Patch})
 	}
@@ -456,16 +464,24 @@ func (g GH) Commit(repo, sha string) (CommitInfo, error) {
 }
 
 func (g GH) File(repo, path string) ([]byte, error) {
+	res, err := g.Do(repo, "GET", "repos/"+repo+"/contents/"+path, nil)
+	if err != nil {
+		// gh prints GitHub's error body, which carries the HTTP status.
+		var e struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(res, &e) == nil && e.Status == "404" {
+			return nil, fmt.Errorf("%s has no %s: %w", repo, path, fs.ErrNotExist)
+		}
+		return nil, err
+	}
 	var f struct {
 		Type     string `json:"type"`
 		Encoding string `json:"encoding"`
 		Content  string `json:"content"`
 	}
-	if err := g.call(repo, "GET", "repos/"+repo+"/contents/"+path, nil, &f); err != nil {
-		if strings.Contains(err.Error(), "HTTP 404") {
-			return nil, fmt.Errorf("%s has no %s: %w", repo, path, fs.ErrNotExist)
-		}
-		return nil, err
+	if err := json.Unmarshal(res, &f); err != nil {
+		return nil, fmt.Errorf("%s's %s: %w", repo, path, err)
 	}
 	if f.Type != "file" || f.Encoding != "base64" {
 		return nil, fmt.Errorf("%s's %s is a %s with %q content, not a file GitHub can serve whole", repo, path, f.Type, f.Encoding)
@@ -473,23 +489,21 @@ func (g GH) File(repo, path string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
 }
 
-func (g GH) OnDefaultBranch(repo, sha string) (bool, error) {
-	branch, err := g.DefaultBranch(repo)
-	if err != nil {
-		return false, err
-	}
-	// The commit is on the branch when comparing the branch with it finds it behind or the same.
+func (g GH) OnBranch(repo, branch, sha string) (bool, int, error) {
+	// The commit is on the branch when comparing the branch with it finds it behind or the same; behind_by counts the
+	// branch's commits after it.
 	var c struct {
-		Status string `json:"status"`
+		Status   string `json:"status"`
+		BehindBy int    `json:"behind_by"`
 	}
 	if err := g.call(repo, "GET", "repos/"+repo+"/compare/"+branch+"..."+sha+"?per_page=1", nil, &c); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	switch c.Status {
 	case "identical", "behind":
-		return true, nil
+		return true, c.BehindBy, nil
 	case "ahead", "diverged":
-		return false, nil
+		return false, 0, nil
 	}
-	return false, fmt.Errorf("compare %s...%s in %s: unexpected status %q", branch, sha, repo, c.Status)
+	return false, 0, fmt.Errorf("compare %s...%s in %s: unexpected status %q", branch, sha, repo, c.Status)
 }

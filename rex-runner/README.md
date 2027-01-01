@@ -172,11 +172,15 @@ roll back.
   until a commit that says `Refs owner/repo#N` changes a test file, unless `--no-fix-reason "..."` says why there is
   no fix. Chats from before issue tracking have no triage and pass.
 - **Release clock.** In a repo whose default branch has a `cliff.toml`, `report --status done` also judges the
-  chat's landed commits (its fix commits on that branch) as git-cliff would with that file, reverts aside. A commit
-  that changes a shipped file (not a test, doc or CI file) must be a conventional commit unless a later landed commit
-  is one git-cliff keeps, and when any commit changes a shipped file git-cliff must keep at least one. The refusal
-  names each commit's full SHA, subject and reason, and the patterns the file keeps. A `cliff.toml` or branch that
-  cannot be read refuses; a repo without one is not checked.
+  chat's fix commits on that branch, merges aside, as git-cliff 2.14.2 would with that file. A revert that names a
+  landed commit cancels both, as the candidate script does. A commit git-cliff skips (a plain subject, or a type the
+  file does not keep) that changes a shipped file (anything but tests, the top-level `docs/`, root-level `*.md` and
+  `.github/`) is refused, unless its change still ships: in each top-level directory it changed, a later kept commit
+  changes that directory or a shared root (`Makefile`, `cliff.toml`, `.github/workflows`), or a release already
+  delivers it. The refusal names each commit's full SHA, subject, reason and unreleased directories, and the patterns
+  the file keeps. `replace_command` preprocessors are left out (they only make more commits release). A `cliff.toml`,
+  branch or release list that cannot be read refuses with "try again"; a `[git]` setting the check does not follow
+  refuses and names it; a repo without a `cliff.toml` is not checked.
 - **Closing.** Every 10 minutes `serve` retries pending triage and closes each issue once a commit that references
   it is in a release, none on the default branch waits for one, and no run of the chat (`<chat>` or `<chat>_x`) is
   active or blocked, with a `Fixed in <tag>` comment. A fix that ships in steps stays open until its run reports done.

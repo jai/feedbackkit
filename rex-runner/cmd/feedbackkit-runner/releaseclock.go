@@ -5,34 +5,68 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
 
 // releaseClockFile makes a repo a release-clock repo: git-cliff's config at the root of its default branch, which
 // decides the commits that count towards the next release.
 const releaseClockFile = "cliff.toml"
 
-// releaseRevert is a revert's subject, as the release clock's candidate script reads it: it cancels the commit it
-// reverts instead of releasing.
-var releaseRevert = regexp.MustCompile(`^([Rr]evert|Reapply)`)
+// A revert, as the release clock's candidate script (release/next-candidate.sh) reads one: a subject that starts with
+// revert or Reapply, naming the commits it reverts as git revert does ("This reverts commit <sha>."), as "Revert
+// <sha> ...", or in parentheses in its subject.
+var (
+	revertSubject     = regexp.MustCompile(`^([Rr]evert|Reapply)`)
+	revertedInMessage = regexp.MustCompile(`[Rr]everts? (?:commit )?([0-9a-f]{7,40})\b`)
+	revertedInSubject = regexp.MustCompile(`\(([0-9a-f]{7,40})\)`)
+)
 
-// unshippedFile is a file no release ships: documentation and CI. Tests are issues.IsTestFile.
-var unshippedFile = regexp.MustCompile(`(?i)(^|/)docs?/|\.md$|^\.github/`)
+// sharedRoots are in every release component's paths, so a kept commit that changes one releases every component.
+var sharedRoots = []string{"Makefile", "cliff.toml", ".github/workflows/"}
 
-// requireReleasable is the release-clock part of the done gate (jai/prhub#213). In each repo whose default branch has
-// a cliff.toml, over the commits the chat landed there (the gate's fix commits that are on that branch), reverts aside:
+// shippedFile says whether a release can ship the file: anything but a test, the top-level docs/, a root-level
+// Markdown file and .github/. Markdown inside a component, such as a prompt a Worker compiles in, ships.
+func shippedFile(name string) bool {
+	rootMarkdown := !strings.Contains(name, "/") && strings.HasSuffix(strings.ToLower(name), ".md")
+	return !issues.IsTestFile(name) && !strings.HasPrefix(name, "docs/") && !strings.HasPrefix(name, ".github/") && !rootMarkdown
+}
+
+// component is the part of a repo a path is released with, as near as the runner can tell: its top-level directory,
+// or the file itself at the root. Release components are sets of top-level paths.
+func component(path string) string {
+	if i := strings.IndexByte(path, '/'); i >= 0 {
+		return path[:i+1]
+	}
+	return path
+}
+
+func sharedRoot(path string) bool {
+	for _, r := range sharedRoots {
+		if path == r || strings.HasSuffix(r, "/") && strings.HasPrefix(path, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// requireReleasable is the release-clock part of the done gate (jai/prhub#213). It judges, in each repo whose default
+// branch has a cliff.toml, the chat's fix commits on that branch, merges aside, by that cliff.toml as git-cliff would.
+// Reverts cancel as the candidate script cancels them: a revert that names a landed commit takes out both.
 //
-//  1. a commit that changes a shipped file (anything but tests, docs and CI) must be a conventional commit, as
-//     git-cliff reads it after the repo's preprocessors, unless a later landed commit there is one git-cliff keeps:
-//     that one cuts the release the plain commit's change rides in, and a landed commit cannot be reworded;
-//  2. when any of them changes a shipped file, git-cliff must keep at least one of them.
+// A commit that changes a shipped file and that git-cliff skips (a plain subject, or a type the file does not keep) is
+// refused, unless its change still ships: in every top-level directory it changed, a later landed commit that
+// git-cliff keeps changes the same directory or a shared root (Makefile, cliff.toml, .github/workflows); or a release
+// tag already delivers it. So each directory the chat changed gets a kept commit, and a test, docs or CI commit beside
+// one may be skipped.
 //
-// A repo with no cliff.toml is not checked. A cliff.toml or a branch that cannot be read refuses, as the gate does when
-// it cannot read the issue's references.
+// A repo with no cliff.toml is not checked. A cliff.toml, branch or release list that cannot be read refuses and asks
+// to try again, as the gate does when it cannot read the issue's references; a cliff.toml setting the check does not
+// follow refuses and names it.
 func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo) error {
 	byRepo := map[string][]issues.CommitInfo{}
 	seen := map[string]bool{}
@@ -59,88 +93,142 @@ func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo) erro
 		}
 		clock, err := issues.ParseReleaseClock(raw)
 		if err != nil {
-			return fmt.Errorf("read %s's %s to check its release clock: %w; the done gate cannot tell which commits it releases, so fix the file or the runner, then try again", repo, releaseClockFile, err)
+			return fmt.Errorf("%s's %s: %w. The done gate cannot tell which commits its release clock keeps; tell the Orchestrator, which can extend the check", repo, releaseClockFile, err)
 		}
-		var onBranch []issues.CommitInfo
+		branch, err := issueGitHub.DefaultBranch(repo)
+		if err != nil {
+			return fmt.Errorf("read %s's default branch to check its release clock: %w; try again", repo, err)
+		}
+		var onBranch []clockCommit
 		for _, c := range byRepo[repo] {
-			on, err := issueGitHub.OnDefaultBranch(repo, c.SHA)
+			if len(c.Parents) > 1 {
+				continue // a merge: the release clock judges the commits it brings in
+			}
+			on, after, err := issueGitHub.OnBranch(repo, branch, c.SHA)
 			if err != nil {
-				return fmt.Errorf("check whether %s@%s is on %s's default branch: %w; try again", repo, shortSHA(c.SHA), repo, err)
+				return fmt.Errorf("check whether %s@%s is on %s's %s: %w; try again", repo, shortSHA(c.SHA), repo, branch, err)
 			}
 			if on {
-				onBranch = append(onBranch, c)
+				onBranch = append(onBranch, clockCommit{info: c, after: after})
 			}
 		}
-		problems = append(problems, releaseClockProblems(repo, clock, onBranch)...)
+		found, err := releaseClockProblems(repo, clock, onBranch)
+		if err != nil {
+			return fmt.Errorf("read %s's releases to check its release clock: %w; try again", repo, err)
+		}
+		problems = append(problems, found...)
 	}
 	if len(problems) == 0 {
 		return nil
 	}
 	return fmt.Errorf("chat %s is tracked as %s, and the release clock would not ship its fix:\n%s\n"+
-		"Commit subjects in repos with a cliff.toml must be conventional (feat|fix|perf(scope): ...). A landed commit "+
-		"cannot be reworded: land a follow-up that the cliff.toml keeps, in the component the change belongs to, that "+
+		"Commit subjects in repos with a cliff.toml must be conventional, with a type the cliff.toml keeps (listed above). "+
+		"A landed commit cannot be reworded: land a follow-up that the cliff.toml keeps, in each directory named, that "+
 		"says `Refs %s`, then report done again", chatID, issueRef, strings.Join(problems, "\n"), issueRef)
 }
 
 type clockCommit struct {
-	info    issues.CommitInfo
-	verdict issues.Verdict
-	at      time.Time
-	ships   bool // it changes a shipped file
+	info  issues.CommitInfo
+	after int // how many of the default branch's commits came after it
 }
 
-// releaseClockProblems judges one repo's landed commits by its cliff.toml, oldest first.
-func releaseClockProblems(repo string, clock issues.ReleaseClock, landed []issues.CommitInfo) []string {
+// releaseClockProblems judges one repo's landed commits by its cliff.toml.
+func releaseClockProblems(repo string, clock issues.ReleaseClock, landed []clockCommit) ([]string, error) {
+	// Newest first, as the candidate script reads the log.
+	sort.SliceStable(landed, func(i, j int) bool { return landed[i].after < landed[j].after })
+	skipped := cancelReverts(landed)
 	var commits []clockCommit
 	for _, c := range landed {
-		if releaseRevert.MatchString(commitSubject(c.Message)) {
-			continue
+		if !skipped[c.info.SHA] {
+			commits = append(commits, c)
 		}
-		at, _ := time.Parse(time.RFC3339, c.Date)
-		cc := clockCommit{info: c, verdict: clock.Judge(c.SHA, c.Message), at: at}
-		for _, f := range c.Files {
-			cc.ships = cc.ships || !issues.IsTestFile(f.Name) && !unshippedFile.MatchString(f.Name)
-		}
-		commits = append(commits, cc)
 	}
-	sort.SliceStable(commits, func(i, j int) bool { return commits[i].at.Before(commits[j].at) })
-	line := func(c clockCommit) string {
-		return fmt.Sprintf("- %s@%s %q: %s", repo, c.info.SHA, commitSubject(c.info.Message), c.verdict.Reason)
+	verdicts := make([]issues.Verdict, len(commits))
+	for i, c := range commits {
+		verdicts[i] = clock.Judge(c.info.Message)
 	}
 	var bad []string
-	ships, kept := false, false
+	var rels []ghRelease
+	relsRead := false
+	contains, files, histories := map[string]bool{}, map[string][]string{}, map[string][]loggedCommit{}
 	for i, c := range commits {
-		ships = ships || c.ships
-		kept = kept || c.verdict.Kept
-		if c.verdict.Unconventional && c.ships && !releasedLater(commits, i) {
-			bad = append(bad, line(c))
+		if verdicts[i].Kept {
+			continue
 		}
-	}
-	var out []string
-	if len(bad) > 0 {
-		out = append(out, fmt.Sprintf("%s's cliff.toml skips these landed commits, and no later landed commit releases their changes:", repo))
-		out = append(out, bad...)
-	}
-	if ships && !kept {
-		out = append(out, fmt.Sprintf("%s's cliff.toml skipped every commit landed there, so none would release its changes:", repo))
-		for _, c := range commits {
-			out = append(out, line(c))
+		var unreleased []string
+		for _, f := range c.info.Files {
+			if d := component(f.Name); shippedFile(f.Name) && !slices.Contains(unreleased, d) {
+				unreleased = append(unreleased, d)
+			}
 		}
+		// A newer kept commit releases the directories it changes, and a shared root releases them all.
+		for j := range i {
+			if !verdicts[j].Kept {
+				continue
+			}
+			for _, f := range commits[j].info.Files {
+				if sharedRoot(f.Name) {
+					unreleased = nil
+					break
+				}
+				unreleased = slices.DeleteFunc(unreleased, func(d string) bool { return d == component(f.Name) })
+			}
+		}
+		if len(unreleased) == 0 {
+			continue
+		}
+		// A release that already delivers the commit, read as the close sweep reads it.
+		if !relsRead {
+			var err error
+			if rels, err = fetchRepoReleases(repo); err != nil {
+				return nil, err
+			}
+			relsRead = true
+		}
+		title := commitSubject(c.info.Message)
+		at := c.info.Date
+		rel, _, err := firstDeliveredRelease(repo, rels, worker.UnreleasedCommit{SHA: c.info.SHA, Title: title, At: &at}, contains, files, histories)
+		if err != nil {
+			return nil, err
+		}
+		if rel != nil {
+			continue
+		}
+		sort.Strings(unreleased)
+		bad = append(bad, fmt.Sprintf("- %s@%s %q: %s, and no kept commit after it releases %s", repo, c.info.SHA, title, verdicts[i].Reason, strings.Join(unreleased, ", ")))
 	}
-	if len(out) > 0 {
-		out = append(out, fmt.Sprintf("%s's cliff.toml keeps commits that match: %s", repo, strings.Join(clock.Accepted(), "; ")))
+	if len(bad) == 0 {
+		return nil, nil
 	}
-	return out
+	out := append([]string{fmt.Sprintf("%s's cliff.toml skips these landed commits, and no later kept commit or release ships their changes:", repo)}, bad...)
+	return append(out, fmt.Sprintf("%s's cliff.toml keeps commits that match: %s", repo, strings.Join(clock.Accepted(), "; "))), nil
 }
 
-// releasedLater says whether git-cliff keeps a commit landed after commits[i].
-func releasedLater(commits []clockCommit, i int) bool {
-	for _, later := range commits[i+1:] {
-		if later.verdict.Kept && !later.at.Before(commits[i].at) {
-			return true
+// cancelReverts follows the candidate script: newest first, a revert that nothing newer has cancelled cancels each
+// landed commit it names, and both leave the judgement. Reverting a revert brings the first commit back.
+func cancelReverts(newestFirst []clockCommit) map[string]bool {
+	cancelled, skipped := map[string]bool{}, map[string]bool{}
+	for _, r := range newestFirst {
+		subject := commitSubject(r.info.Message)
+		if !revertSubject.MatchString(subject) || cancelled[r.info.SHA] {
+			continue
+		}
+		var refs []string
+		for _, m := range revertedInMessage.FindAllStringSubmatch(r.info.Message, -1) {
+			refs = append(refs, m[1])
+		}
+		for _, m := range revertedInSubject.FindAllStringSubmatch(subject, -1) {
+			refs = append(refs, m[1])
+		}
+		for _, c := range newestFirst {
+			if c.info.SHA == r.info.SHA || !slices.ContainsFunc(refs, func(ref string) bool { return namesCommit(ref, c.info.SHA) }) {
+				continue
+			}
+			cancelled[c.info.SHA] = true
+			skipped[c.info.SHA], skipped[r.info.SHA] = true, true
 		}
 	}
-	return false
+	return skipped
 }
 
 func commitSubject(message string) string {
