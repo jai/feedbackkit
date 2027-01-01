@@ -85,6 +85,8 @@ type CommitInfo struct {
 	Message string
 	Date    string
 	Files   []File
+	// Parents: a compile shim for the red-first run of the review-1 tests (not for main).
+	Parents []string
 }
 
 // File is one file a commit changed, with its diff.

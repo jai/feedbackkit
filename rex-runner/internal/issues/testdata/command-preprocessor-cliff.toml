@@ -1,0 +1,14 @@
+# The [git] settings of a release-clock repo whose preprocessor runs a script (jai/prhub#213). The script only turns a
+# commit git-cliff would skip into a fix, so the done check judges without it.
+[git]
+conventional_commits = true
+filter_unconventional = true
+commit_preprocessors = [{ pattern = "(?s)^.*$", replace_command = "bash ci/release-type.sh" }]
+commit_parsers = [
+  { message = "^feat", group = "Features" },
+  { message = "^fix", group = "Fixes" },
+  { message = "^perf", group = "Performance" },
+  { body = ".*BREAKING", group = "Breaking changes" },
+  { message = "^[a-z]+(\\(.*\\))?!:", group = "Breaking changes" },
+  { message = ".*", skip = true },
+]

@@ -38,10 +38,11 @@ type GitHub struct {
 	// Files are the files on each repo's default branch, "repo:path" -> content; FailFile fails File.
 	Files    map[string]string
 	FailFile error
-	// OffBranch names the commits ("repo@sha") that are not on their repo's default branch: every other commit is.
-	// FailOnBranch fails OnDefaultBranch.
+	// OffBranch names the commits ("repo@sha") that are not on their repo's default branch: every other commit is,
+	// in the order it was added. FailOnBranch fails OnBranch.
 	OffBranch    map[string]bool
 	FailOnBranch error
+	added        []string // "repo@sha", in the order added
 	nextIssue    map[string]int
 }
 
@@ -82,6 +83,7 @@ func (g *GitHub) AddCommit(c issues.CommitInfo, refsIssue string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.Commits[c.Repo+"@"+c.SHA] = c
+	g.added = append(g.added, c.Repo+"@"+c.SHA)
 	if refsIssue != "" {
 		g.Refs[refsIssue] = append(g.Refs[refsIssue], issues.CommitRef{Repo: c.Repo, SHA: c.SHA})
 	}
@@ -92,6 +94,7 @@ func (g *GitHub) AddBranchCommit(c issues.CommitInfo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.Commits[c.Repo+"@"+c.SHA] = c
+	g.added = append(g.added, c.Repo+"@"+c.SHA)
 	g.Branch[c.Repo] = append(g.Branch[c.Repo], c.SHA)
 }
 
@@ -308,13 +311,33 @@ func (g *GitHub) File(repo, path string) ([]byte, error) {
 	return []byte(content), nil
 }
 
+// OnDefaultBranch is a compile shim for the red-first run of the review-1 tests (not for main).
 func (g *GitHub) OnDefaultBranch(repo, sha string) (bool, error) {
+	on, _, err := g.OnBranch(repo, "main", sha)
+	return on, err
+}
+
+func (g *GitHub) OnBranch(repo, branch, sha string) (bool, int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.FailOnBranch != nil {
-		return false, g.FailOnBranch
+		return false, 0, g.FailOnBranch
 	}
-	return !g.OffBranch[repo+"@"+sha], nil
+	key := repo + "@" + sha
+	if g.OffBranch[key] || branch != "main" {
+		return false, 0, nil
+	}
+	i := slices.Index(g.added, key)
+	if i < 0 {
+		return false, 0, nil
+	}
+	after := 0
+	for _, k := range g.added[i+1:] {
+		if strings.HasPrefix(k, repo+"@") && !g.OffBranch[k] {
+			after++
+		}
+	}
+	return true, after, nil
 }
 
 // Judge answers each prompt with the first answer whose key the prompt contains.
