@@ -106,7 +106,7 @@ func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo) erro
 			}
 			on, after, err := issueGitHub.OnBranch(repo, branch, c.SHA)
 			if err != nil {
-				return fmt.Errorf("check whether %s@%s is on %s's %s: %w; try again", repo, shortSHA(c.SHA), repo, branch, err)
+				return fmt.Errorf("check whether %s@%s is on %s's default branch (%s): %w; try again", repo, shortSHA(c.SHA), repo, branch, err)
 			}
 			if on {
 				onBranch = append(onBranch, clockCommit{info: c, after: after})
