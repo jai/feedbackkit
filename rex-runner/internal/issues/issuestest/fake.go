@@ -49,6 +49,9 @@ type GitHub struct {
 	// ActiveRuns names the refs ("repo:ref") whose release run is queued or in progress; FailRuns fails RunActive.
 	ActiveRuns map[string]bool
 	FailRuns   error
+	// RefRuns are more Actions runs per ref ("repo:ref"). FailTouching fails Touching.
+	RefRuns      map[string][]Run
+	FailTouching error
 	// CommitCalls counts Commit reads; TouchingCalls counts Touching calls.
 	CommitCalls   int
 	TouchingCalls int
@@ -71,7 +74,7 @@ type FakeIssue struct {
 
 // NewGitHub makes an empty fake with these repos (true: private).
 func NewGitHub(repos map[string]bool) *GitHub {
-	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, TagSHAs: map[string]map[string]string{}, ActiveRuns: map[string]bool{}, nextIssue: map[string]int{}}
+	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, TagSHAs: map[string]map[string]string{}, ActiveRuns: map[string]bool{}, RefRuns: map[string][]Run{}, nextIssue: map[string]int{}}
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -401,6 +404,9 @@ func (g *GitHub) Touching(repo, branch, path string, within func(sha string) boo
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.TouchingCalls++
+	if g.FailTouching != nil {
+		return nil, g.FailTouching
+	}
 	var out []string
 	for i := len(g.added) - 1; i >= 0; i-- {
 		k := g.added[i]
@@ -425,7 +431,22 @@ func (g *GitHub) RunActive(repo, ref string) (bool, error) {
 	if g.FailRuns != nil {
 		return false, g.FailRuns
 	}
-	return g.ActiveRuns[repo+":"+ref], nil
+	if g.ActiveRuns[repo+":"+ref] {
+		return true, nil
+	}
+	for _, r := range g.RefRuns[repo+":"+ref] {
+		if r.Status != "completed" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Run is one GitHub Actions run of a ref.
+type Run struct {
+	Status, Conclusion string
+	Attempt            int
+	UpdatedAt          time.Time
 }
 
 // Judge answers each prompt with the first answer whose key the prompt contains.

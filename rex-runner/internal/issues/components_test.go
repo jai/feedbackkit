@@ -166,3 +166,16 @@ func TestIssue213ShellCommentsAreNotPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestIssue213ACommentedOutSourceIsNotRead(t *testing.T) {
+	workflow := "jobs:\n  c:\n    steps:\n      - run: |\n          # source scripts/old-paths.sh\n          source scripts/component-paths.sh\n"
+	comps, err := ReleaseComponents([]byte(workflow), func(path string) ([]byte, error) {
+		if path != "scripts/component-paths.sh" {
+			return nil, fs.ErrNotExist
+		}
+		return []byte("case $1 in\nalpha) paths=(--include-path 'alpha/**') ;;\nesac\n"), nil
+	})
+	if err != nil || len(comps) != 1 {
+		t.Fatalf("%+v %v", comps, err)
+	}
+}

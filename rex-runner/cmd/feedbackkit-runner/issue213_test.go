@@ -580,3 +580,83 @@ func TestIssue213TheReplayedLandingIsAccepted(t *testing.T) {
 		}
 	}
 }
+
+func TestIssue213AFirstAttemptFailureStaysTheBaseUntilTheWatchdogWindowPasses(t *testing.T) {
+	// The release clock's watchdog re-runs a candidate whose first attempt failed, within its next 20-minute sweep;
+	// a second failure, or a failure long ago, is dead.
+	for _, c := range []struct {
+		name string
+		run  issuestest.Run
+		base bool
+	}{
+		{"attempt 1 failed 5 minutes ago", issuestest.Run{Status: "completed", Conclusion: "failure", Attempt: 1, UpdatedAt: time.Now().Add(-5 * time.Minute)}, true},
+		{"attempt 1 cancelled 5 minutes ago", issuestest.Run{Status: "completed", Conclusion: "cancelled", Attempt: 1, UpdatedAt: time.Now().Add(-5 * time.Minute)}, true},
+		{"attempt 1 timed out 5 minutes ago", issuestest.Run{Status: "completed", Conclusion: "timed_out", Attempt: 1, UpdatedAt: time.Now().Add(-5 * time.Minute)}, true},
+		{"attempt 1 failed 40 minutes ago", issuestest.Run{Status: "completed", Conclusion: "failure", Attempt: 1, UpdatedAt: time.Now().Add(-40 * time.Minute)}, false},
+		{"attempt 2 failed 5 minutes ago", issuestest.Run{Status: "completed", Conclusion: "failure", Attempt: 2, UpdatedAt: time.Now().Add(-5 * time.Minute)}, false},
+		{"attempt 1 succeeded 5 minutes ago", issuestest.Run{Status: "completed", Conclusion: "success", Attempt: 1, UpdatedAt: time.Now().Add(-5 * time.Minute)}, false},
+		{"attempt 2 in progress", issuestest.Run{Status: "in_progress", Attempt: 2, UpdatedAt: time.Now().Add(-50 * time.Minute)}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := releaseClockBug(t, prhubCliff(t))
+			b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+			b.tag("worker-v0.1.0", b.other('a', "fix(worker): first Save", "worker/src/save.ts"))
+			b.tag("rc-worker-v0.1.1-bbbbbbb", b.other('b', "fix(worker): retry Save", "worker/src/save.ts"))
+			b.gh.RefRuns["owner/repo:rc-worker-v0.1.1-bbbbbbb"] = []issuestest.Run{c.run}
+			plain := b.land('c', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+			if c.base {
+				wantRefused(t, b.done(), plain, "worker since the candidate rc-worker-v0.1.1-bbbbbbb, not released yet")
+			} else {
+				wantAccepted(t, b.done())
+			}
+		})
+	}
+}
+
+func TestIssue213TwoActiveCandidatesTakeTheNewest(t *testing.T) {
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.1.0", b.other('a', "fix(worker): first Save", "worker/src/save.ts"))
+	b.tag("rc-worker-v0.1.1-bbbbbbb", b.other('b', "fix(worker): retry Save", "worker/src/save.ts"))
+	b.land('c', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+	b.tag("rc-worker-v0.1.2-ddddddd", b.other('d', "fix(worker): time Save out", "worker/src/save.ts"))
+	b.gh.ActiveRuns["owner/repo:rc-worker-v0.1.1-bbbbbbb"] = true
+	b.gh.ActiveRuns["owner/repo:rc-worker-v0.1.2-ddddddd"] = true
+	// The plain commit rides the newer candidate.
+	wantAccepted(t, b.done())
+	plain := b.land('e', "Keep it open on retry", "worker/src/form.ts")
+	wantRefused(t, b.done(), plain, "worker since the candidate rc-worker-v0.1.2-ddddddd, not released yet")
+}
+
+func TestIssue213ARepoJudgedByFolderFollowsItsKitCandidate(t *testing.T) {
+	// Repos without component lists tag their candidates after the kit (rc-kit-v..., rc-sdk-v...), with v releases.
+	b := releaseClockBug(t, prhubCliff(t))
+	b.tag("v0.1.0", b.other('a', "fix: first Save", "Sources/Save.swift"))
+	b.tag("rc-kit-v0.1.1-bbbbbbb", b.other('b', "fix: retry Save", "Sources/Save.swift"))
+	plain := b.land('c', "Keep the Save form open", "Sources/Form.swift", "Tests/FormTests.swift")
+	wantAccepted(t, b.done()) // the candidate's run is done
+	b.gh.ActiveRuns["owner/repo:rc-kit-v0.1.1-bbbbbbb"] = true
+	wantRefused(t, b.done(), plain, "top-level Sources since the candidate rc-kit-v0.1.1-bbbbbbb, not released yet")
+
+	// A candidate named after a release prefix of its own maps to that prefix.
+	b = releaseClockBug(t, prhubCliff(t))
+	b.tag("v0.1.0", b.other('a', "fix: first Save", "Sources/Save.swift"))
+	b.tag("ios-v0.1.0", b.other('b', "fix(ios): first screen", "ios/Screen.swift"))
+	b.tag("rc-ios-v0.1.1-ccccccc", b.other('c', "fix(ios): retry screen", "ios/Screen.swift"))
+	b.gh.ActiveRuns["owner/repo:rc-ios-v0.1.1-ccccccc"] = true
+	plain = b.land('d', "Keep the Save form open", "Sources/Form.swift", "Tests/FormTests.swift")
+	b.other('e', "fix: keep the form quiet", "Sources/Quiet.swift")
+	wantAccepted(t, b.done())
+}
+
+func TestIssue213TooManyCommitsOnAPathSaysWhatToDo(t *testing.T) {
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.1.0", b.other('0', "fix(worker): first Save", "worker/src/save.ts"))
+	b.land('1', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+	for i := range 25 {
+		b.other(byte('A'+i), fmt.Sprintf("fix(ios): step %d", i), "app/Step.swift")
+	}
+	b.gh.FailTouching = fmt.Errorf("owner/repo's main has more than 1000 commits that change worker: %w", issues.ErrTouchingTruncated)
+	wantRefused(t, b.done(), "more than 1000 commits that change worker", `--no-fix-reason "<why the fix ships>"`)
+}
