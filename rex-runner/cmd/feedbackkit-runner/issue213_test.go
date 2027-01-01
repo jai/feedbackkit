@@ -98,13 +98,12 @@ func TestIssue213ALandingOfOnlyTestsDocsAndCINeedsNoRelease(t *testing.T) {
 	}
 }
 
-func TestIssue213AReleasingFollowUpOnTheSameFileClearsAPlainCommit(t *testing.T) {
+func TestIssue213ALaterReleasingCommitClearsAPlainOne(t *testing.T) {
 	cfg, _, land := releaseClockBug(t, prhubCliff(t))
 	plain := land('a', "Keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
-	// A releasing commit on another file leaves the plain one's change unreleased.
-	land('b', "feat(ios): show the Save button", "ios/Save.swift")
 	wantRefused(t, requireFix(cfg, "fb_1", ""), plain)
-	land('c', "fix(worker): release the Save form fix", "worker/src/save.ts")
+	// As in jai/prhub#213: a later fix(worker) commit cuts the Worker release that carries the plain commit's change.
+	land('b', "fix(worker): release the Save form fix", "worker/README.md")
 	if err := requireFix(cfg, "fb_1", ""); err != nil {
 		t.Fatal(err)
 	}

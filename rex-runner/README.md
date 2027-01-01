@@ -171,6 +171,12 @@ roll back.
 - **Gates.** `delegate` and `spawn` refuse a chat whose triage is pending. `report --status done` refuses a bug chat
   until a commit that says `Refs owner/repo#N` changes a test file, unless `--no-fix-reason "..."` says why there is
   no fix. Chats from before issue tracking have no triage and pass.
+- **Release clock.** In a repo whose default branch has a `cliff.toml`, `report --status done` also judges the
+  chat's landed commits (its fix commits on that branch) as git-cliff would with that file, reverts aside. A commit
+  that changes a shipped file (not a test, doc or CI file) must be a conventional commit unless a later landed commit
+  is one git-cliff keeps, and when any commit changes a shipped file git-cliff must keep at least one. The refusal
+  names each commit's full SHA, subject and reason, and the patterns the file keeps. A `cliff.toml` or branch that
+  cannot be read refuses; a repo without one is not checked.
 - **Closing.** Every 10 minutes `serve` retries pending triage and closes each issue once a commit that references
   it is in a release, none on the default branch waits for one, and no run of the chat (`<chat>` or `<chat>_x`) is
   active or blocked, with a `Fixed in <tag>` comment. A fix that ships in steps stays open until its run reports done.

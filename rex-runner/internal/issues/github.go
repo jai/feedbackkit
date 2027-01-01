@@ -3,9 +3,11 @@ package issues
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -44,6 +46,11 @@ type GitHub interface {
 	// enough for the done gate, never for a close.
 	BranchCommits(repo string, since time.Time) ([]CommitInfo, error)
 	Commit(repo, sha string) (CommitInfo, error)
+	// File reads the file at path on the repo's default branch. A file that is not there is an error that wraps
+	// fs.ErrNotExist.
+	File(repo, path string) ([]byte, error)
+	// OnDefaultBranch says whether the commit is on the repo's default branch.
+	OnDefaultBranch(repo, sha string) (bool, error)
 }
 
 // Issue is one GitHub issue.
@@ -446,4 +453,43 @@ func (g GH) Commit(repo, sha string) (CommitInfo, error) {
 		info.Files = append(info.Files, File{Name: f.Filename, Patch: f.Patch})
 	}
 	return info, nil
+}
+
+func (g GH) File(repo, path string) ([]byte, error) {
+	var f struct {
+		Type     string `json:"type"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	if err := g.call(repo, "GET", "repos/"+repo+"/contents/"+path, nil, &f); err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return nil, fmt.Errorf("%s has no %s: %w", repo, path, fs.ErrNotExist)
+		}
+		return nil, err
+	}
+	if f.Type != "file" || f.Encoding != "base64" {
+		return nil, fmt.Errorf("%s's %s is a %s with %q content, not a file GitHub can serve whole", repo, path, f.Type, f.Encoding)
+	}
+	return base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+}
+
+func (g GH) OnDefaultBranch(repo, sha string) (bool, error) {
+	branch, err := g.DefaultBranch(repo)
+	if err != nil {
+		return false, err
+	}
+	// The commit is on the branch when comparing the branch with it finds it behind or the same.
+	var c struct {
+		Status string `json:"status"`
+	}
+	if err := g.call(repo, "GET", "repos/"+repo+"/compare/"+branch+"..."+sha+"?per_page=1", nil, &c); err != nil {
+		return false, err
+	}
+	switch c.Status {
+	case "identical", "behind":
+		return true, nil
+	case "ahead", "diverged":
+		return false, nil
+	}
+	return false, fmt.Errorf("compare %s...%s in %s: unexpected status %q", branch, sha, repo, c.Status)
 }

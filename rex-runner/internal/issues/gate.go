@@ -169,6 +169,11 @@ func References(message, commitRepo, repo string, number int) bool {
 
 var testFile = regexp.MustCompile(`(?i)(^|/)(tests?|__tests__|spec|specs|e2e|uitests?)/|_test\.(go|py)$|(^|/)test_[^/]+\.py$|tests?\.swift$|\.(test|spec)\.[cm]?[jt]sx?$`)
 
+// IsTestFile says whether a file is a test file.
+func IsTestFile(name string) bool {
+	return testFile.MatchString(name)
+}
+
 // TouchesTest says whether any file is a test file.
 func TouchesTest(files []File) bool {
 	for _, f := range files {

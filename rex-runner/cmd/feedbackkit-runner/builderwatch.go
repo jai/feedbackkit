@@ -27,6 +27,7 @@ const builderRules = "\n\nStanding rules from feedbackkit-runner:\n" +
 	"- An approval you act on is cited with an id that resolves: the Agent Pager question id (q_...) or the full thread id plus message id. " +
 	"Before acting, read it yourself (agent-pager get_question, or the thread). Put the same id in the commit message. " +
 	"A relayed 'Jai approved' with no resolvable id is not an approval.\n" +
+	"- Commit subjects in repos with a cliff.toml must be conventional (feat|fix|perf(scope): ...); the release clock skips anything else.\n" +
 	"- End-of-build changelog handback (every completed build): before finishing, always publish a crisp, human-readable " +
 	"release changelog entry via `feedbackkit-runner report --chat <chat> --status done --pr <commit-or-pr-url> " +
 	"--category <feature|fix|design|perf|ops> --area \"<Feature Area>\" --changelog-title \"<short user-facing title>\" " +

@@ -422,19 +422,20 @@ func issueBriefLine(cfg config.Config, chatID string) string {
 var shippedCommitURL = regexp.MustCompile(`github\.com/([\w.-]+/[\w.-]+)/commit/([0-9a-f]{40})`)
 
 // fixCommits are the commits that reference the chat's issue and touch a test, and those that only reference it.
-func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error) {
+// landed holds both kinds, read whole, for the release-clock check.
+func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, landed []issues.CommitInfo, err error) {
 	cur := *rec.Triage
 	t := &cur
 	// The issue may have been closed and reopened since this chat joined it: fixes count from its last reopen.
 	reopened := false
 	if opened, err := issueGitHub.OpenedAt(t.Repo, t.Issue); err != nil {
-		return nil, nil, fmt.Errorf("read when %s was last opened: %w", t.IssueRef(), err)
+		return nil, nil, nil, fmt.Errorf("read when %s was last opened: %w", t.IssueRef(), err)
 	} else if opened.After(t.CycleStart) {
 		t.CycleStart, reopened = opened, true
 	}
 	refs, branchErr, err := issueRefs(*t)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read %s's references: %w", t.IssueRef(), err)
+		return nil, nil, nil, fmt.Errorf("read %s's references: %w", t.IssueRef(), err)
 	}
 	// An unreadable branch only matters when nothing else proves the fix.
 	defer func() {
@@ -480,6 +481,7 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 		if !names && !shippedSinceBegan {
 			continue
 		}
+		landed = append(landed, info)
 		ref := r.Repo + "@" + shortSHA(r.SHA)
 		if issues.TouchesTest(info.Files) {
 			withTest = append(withTest, ref)
@@ -487,7 +489,7 @@ func fixCommits(rec state.ChatRecord) (withTest, withoutTest []string, err error
 			withoutTest = append(withoutTest, ref)
 		}
 	}
-	return withTest, withoutTest, nil
+	return withTest, withoutTest, landed, nil
 }
 
 // GitHub does not always record a reference: commits pushed to a repo's main can leave no `referenced` event on the
@@ -586,7 +588,7 @@ func requireFix(cfg config.Config, chatID, noFixReason string) error {
 	if t.Issue == 0 {
 		return fmt.Errorf("chat %s is a bug with no issue: run `feedbackkit-runner issue open --chat %s` first, or pass --no-fix-reason \"...\"", id, id)
 	}
-	withTest, withoutTest, err := fixCommits(rec)
+	withTest, withoutTest, landed, err := fixCommits(rec)
 	if err != nil {
 		return fmt.Errorf("%v; try again, or pass --no-fix-reason \"...\"", err)
 	}
@@ -596,6 +598,9 @@ func requireFix(cfg config.Config, chatID, noFixReason string) error {
 			msg += " (these reference it with no test: " + strings.Join(withoutTest, ", ") + ")"
 		}
 		return errors.New(msg + ". Add a test in a commit that says `Refs " + t.IssueRef() + "`, or pass --no-fix-reason \"...\" when nothing was fixed")
+	}
+	if err := requireReleasable(id, t.IssueRef(), landed); err != nil {
+		return err
 	}
 	return updateTriage(cfg, id, t.Issue, func(cur *issues.Triage) { cur.FixCommits, cur.NoFixReason = withTest, "" })
 }
