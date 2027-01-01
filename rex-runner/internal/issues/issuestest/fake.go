@@ -42,8 +42,12 @@ type GitHub struct {
 	// in the order it was added. FailOnBranch fails OnBranch.
 	OffBranch    map[string]bool
 	FailOnBranch error
-	added        []string // "repo@sha", in the order added
-	nextIssue    map[string]int
+	// TagSHAs are each repo's tags: repo -> tag -> the commit it names. FailTags fails Tags; FailBetween fails Between.
+	TagSHAs     map[string]map[string]string
+	FailTags    error
+	FailBetween error
+	added       []string // "repo@sha", in the order added
+	nextIssue   map[string]int
 }
 
 // FakeIssue is one issue as the fake keeps it.
@@ -61,7 +65,7 @@ type FakeIssue struct {
 
 // NewGitHub makes an empty fake with these repos (true: private).
 func NewGitHub(repos map[string]bool) *GitHub {
-	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, nextIssue: map[string]int{}}
+	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, TagSHAs: map[string]map[string]string{}, nextIssue: map[string]int{}}
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -332,6 +336,55 @@ func (g *GitHub) OnBranch(repo, branch, sha string) (bool, int, error) {
 		}
 	}
 	return true, after, nil
+}
+
+func (g *GitHub) Tags(repo string) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.FailTags != nil {
+		return nil, g.FailTags
+	}
+	var out []string
+	for t := range g.TagSHAs[repo] {
+		out = append(out, t)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// Between takes the default branch to be every commit added and not OffBranch, in the order added.
+func (g *GitHub) Between(repo, base, head string) ([]issues.CommitInfo, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.FailBetween != nil {
+		return nil, g.FailBetween
+	}
+	if head != "main" {
+		return nil, fmt.Errorf("no branch %s", head)
+	}
+	start := 0
+	if base != "" {
+		sha, ok := g.TagSHAs[repo][base]
+		if !ok {
+			return nil, fmt.Errorf("no tag %s", base)
+		}
+		i := slices.Index(g.added, repo+"@"+sha)
+		if i < 0 {
+			return nil, fmt.Errorf("tag %s names no commit", base)
+		}
+		start = i + 1
+	}
+	var out []issues.CommitInfo
+	for i := len(g.added) - 1; i >= start; i-- {
+		k := g.added[i]
+		if !strings.HasPrefix(k, repo+"@") || g.OffBranch[k] {
+			continue
+		}
+		c := g.Commits[k]
+		c.Files = nil
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // Judge answers each prompt with the first answer whose key the prompt contains.

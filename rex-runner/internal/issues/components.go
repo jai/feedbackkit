@@ -1,0 +1,225 @@
+package issues
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"go.yaml.in/yaml/v4"
+)
+
+// CandidateWorkflow cuts a release-clock repo's release candidates: git-cliff, with the repo's cliff.toml, over the
+// paths of each component the repo releases on its own (jai/prhub#213).
+const CandidateWorkflow = ".github/workflows/generate-release-candidate.yml"
+
+// ReleaseComponent is a part of a repo that the release clock versions on its own: git-cliff counts a commit
+// towards its next version when the commit changes a file in its paths, since its newest release tag.
+type ReleaseComponent struct {
+	Name string
+	// TagPrefix starts its release tags: <TagPrefix>X.Y.Z.
+	TagPrefix string
+	// Paths are as the release config lists them: a file, a folder, or a git-cliff --include-path glob.
+	Paths   []string
+	matches []*regexp.Regexp
+}
+
+// Matches says whether the component's paths include the file.
+func (c ReleaseComponent) Matches(file string) bool {
+	for _, m := range c.matches {
+		if m.MatchString(file) {
+			return true
+		}
+	}
+	return false
+}
+
+// NewReleaseComponent is a component with those paths, matched as ReleaseComponents matches them.
+func NewReleaseComponent(name, prefix string, paths []string) (ReleaseComponent, error) {
+	c := ReleaseComponent{Name: name, TagPrefix: prefix, Paths: paths}
+	for _, p := range paths {
+		p = strings.TrimPrefix(p, "./")
+		var expr string
+		if strings.ContainsAny(p, "*?[") {
+			expr = "^" + globExpr(p) + "$"
+		} else {
+			// A name is the file, or the folder and everything in it, as release/next-candidate.sh passes it.
+			p = strings.TrimSuffix(p, "/")
+			expr = "^" + regexp.QuoteMeta(p) + "(/.*)?$"
+		}
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			return c, fmt.Errorf("component %s: path %q: %w", name, p, err)
+		}
+		c.matches = append(c.matches, re)
+	}
+	return c, nil
+}
+
+// globExpr turns a git-cliff --include-path glob into a regular expression. git-cliff matches globs with the glob
+// crate's default options, where * and ** both match across folders.
+func globExpr(glob string) string {
+	var b strings.Builder
+	for i := 0; i < len(glob); i++ {
+		switch ch := glob[i]; ch {
+		case '*':
+			for i+1 < len(glob) && glob[i+1] == '*' {
+				i++
+			}
+			b.WriteString(".*")
+		case '?':
+			b.WriteString(".")
+		default:
+			b.WriteString(regexp.QuoteMeta(string(ch)))
+		}
+	}
+	return b.String()
+}
+
+var (
+	// caseArm is one component of a shell `case` that sets the component's git-cliff paths, as in
+	// `worker) paths=(--include-path 'worker/**' --include-path 'prompts/**') ;;`.
+	caseArm     = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9_.-]+)\)[ \t]*paths=\(([^)]*)\)`)
+	includePath = regexp.MustCompile(`--include-path[ \t\n]+(?:'([^']*)'|"([^"]*)"|([^\s'")]+))`)
+	sourced     = regexp.MustCompile(`(?m)(?:^|[\s;&|])(?:source|\.)[ \t]+([A-Za-z0-9_./-]+\.sh)\b`)
+)
+
+// ReleaseComponents reads a repo's components from its candidate workflow, in either shape the release-clock repos
+// use:
+//   - a job matrix whose include entries each give component, tag (the release tag prefix; <component>-v when
+//     absent) and paths (space-separated names);
+//   - shell case arms that set paths=(--include-path '<glob>' ...) per component, in the workflow or in a script it
+//     sources, with release tags <component>-v.
+//
+// It returns no components when the workflow lists none: the repo's clock then takes paths this check does not read.
+// read reads another file of the repo; a file that is not there wraps fs.ErrNotExist.
+func ReleaseComponents(workflow []byte, read func(path string) ([]byte, error)) ([]ReleaseComponent, error) {
+	var root any
+	if err := yaml.Unmarshal(workflow, &root); err != nil {
+		return nil, fmt.Errorf("%s: %w", CandidateWorkflow, err)
+	}
+	var out []ReleaseComponent
+	for _, entry := range matrixEntries(root) {
+		name, _ := entry["component"].(string)
+		var paths []string
+		switch p := entry["paths"].(type) {
+		case string:
+			paths = strings.Fields(p)
+		case []any:
+			for _, v := range p {
+				if s, ok := v.(string); ok {
+					paths = append(paths, s)
+				}
+			}
+		}
+		if name == "" || len(paths) == 0 {
+			continue
+		}
+		prefix, _ := entry["tag"].(string)
+		if prefix == "" {
+			prefix = name + "-v"
+		}
+		c, err := NewReleaseComponent(name, prefix, paths)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	texts := []string{string(workflow)}
+	for _, m := range sourced.FindAllStringSubmatch(string(workflow), -1) {
+		raw, err := read(m[1])
+		if err != nil {
+			return nil, fmt.Errorf("read %s, which %s sources: %w", m[1], CandidateWorkflow, err)
+		}
+		texts = append(texts, string(raw))
+	}
+	seen := map[string]bool{}
+	for _, text := range texts {
+		for _, arm := range caseArm.FindAllStringSubmatch(text, -1) {
+			var paths []string
+			for _, p := range includePath.FindAllStringSubmatch(arm[2], -1) {
+				paths = append(paths, p[1]+p[2]+p[3])
+			}
+			if len(paths) == 0 || seen[arm[1]] {
+				continue
+			}
+			seen[arm[1]] = true
+			c, err := NewReleaseComponent(arm[1], arm[1]+"-v", paths)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// matrixEntries are the include entries of every job's strategy.matrix.
+func matrixEntries(root any) []map[string]any {
+	doc, _ := root.(map[string]any)
+	jobs, _ := doc["jobs"].(map[string]any)
+	var out []map[string]any
+	for _, job := range jobs {
+		j, _ := job.(map[string]any)
+		strategy, _ := j["strategy"].(map[string]any)
+		matrix, _ := strategy["matrix"].(map[string]any)
+		include, _ := matrix["include"].([]any)
+		for _, e := range include {
+			if m, ok := e.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+var (
+	releaseTag = regexp.MustCompile(`^(.*?)(\d+)\.(\d+)\.(\d+)$`)
+	version    = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
+)
+
+// NewestReleaseTag is the newest of the tags that are <prefix>X.Y.Z, by version, as release/next-candidate.sh picks
+// it (git tag --sort=-v:refname); empty when there is none.
+func NewestReleaseTag(tags []string, prefix string) string {
+	best, bestV := "", [3]int{-1, -1, -1}
+	for _, t := range tags {
+		rest, ok := strings.CutPrefix(t, prefix)
+		m := version.FindStringSubmatch(rest)
+		if !ok || m == nil {
+			continue
+		}
+		v := [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}
+		if v[0] > bestV[0] || v[0] == bestV[0] && (v[1] > bestV[1] || v[1] == bestV[1] && v[2] > bestV[2]) {
+			best, bestV = t, v
+		}
+	}
+	return best
+}
+
+// ReleaseTagPrefixes are the prefixes of the tags that are <prefix>X.Y.Z, with prefix ending in v or empty.
+func ReleaseTagPrefixes(tags []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, t := range tags {
+		m := releaseTag.FindStringSubmatch(t)
+		if m == nil || m[1] != "" && !strings.HasSuffix(m[1], "v") || seen[m[1]] {
+			continue
+		}
+		seen[m[1]] = true
+		out = append(out, m[1])
+	}
+	return out
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, ch := range s {
+		n = n*10 + int(ch-'0')
+		if n > 1<<30 {
+			return 1 << 30
+		}
+	}
+	return n
+}

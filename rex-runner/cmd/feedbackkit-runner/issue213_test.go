@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/issues"
 	"github.com/jai/feedbackkit/rex-runner/internal/issues/issuestest"
+	"github.com/jai/feedbackkit/rex-runner/internal/state"
 )
 
 // jai/prhub#213: the release clock (git-cliff with the repo's cliff.toml) skipped three commits with plain subjects,
@@ -34,33 +36,42 @@ type clockBug struct {
 	gh  *issuestest.GitHub
 	n   int
 	now time.Time
-	// releases is what owner/repo's release list says; a compare of any commit with a tag finds the tag ahead.
-	releases string
-	api      error // fails every GitHub release read
 }
 
 func releaseClockBug(t *testing.T, cliff string) *clockBug {
 	t.Helper()
-	b := &clockBug{cfg: config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}, gh: issuestest.NewGitHub(map[string]bool{"owner/repo": false}), now: time.Now().UTC(), releases: "[]"}
+	b := &clockBug{cfg: config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}, gh: issuestest.NewGitHub(map[string]bool{"owner/repo": false}), now: time.Now().UTC()}
 	withIssueTracking(t, b.cfg, b.gh, &issuestest.Judge{}, b.now)
 	trackedBug(t, b.cfg, b.gh, b.now)
 	if cliff != "" {
 		b.gh.Files["owner/repo:cliff.toml"] = cliff
 	}
-	old := ghAPI
-	t.Cleanup(func() { ghAPI = old })
-	ghAPI = func(repo, path string) ([]byte, error) {
-		switch {
-		case b.api != nil:
-			return nil, b.api
-		case path == "repos/owner/repo/releases?per_page=100":
-			return []byte(b.releases), nil
-		case strings.HasPrefix(path, "repos/owner/repo/compare/"):
-			return []byte(`{"status":"ahead","total_commits":0,"commits":[]}`), nil
-		}
-		return nil, fmt.Errorf("unexpected GitHub read %s", path)
-	}
 	return b
+}
+
+// components gives owner/repo a candidate workflow that lists its components.
+func (b *clockBug) components(workflow string) {
+	b.gh.Files["owner/repo:"+issues.CandidateWorkflow] = workflow
+}
+
+// tag names owner/repo's commit sha with a tag.
+func (b *clockBug) tag(name, sha string) {
+	if b.gh.TagSHAs["owner/repo"] == nil {
+		b.gh.TagSHAs["owner/repo"] = map[string]string{}
+	}
+	b.gh.TagSHAs["owner/repo"][name] = sha
+}
+
+// other lands someone else's commit on owner/repo's default branch, one that does not name the issue.
+func (b *clockBug) other(c byte, message string, files ...string) string {
+	b.n++
+	sha := strings.Repeat(string(c), 40)
+	var changed []issues.File
+	for _, f := range files {
+		changed = append(changed, issues.File{Name: f})
+	}
+	b.gh.AddBranchCommit(issues.CommitInfo{Repo: "owner/repo", SHA: sha, Date: b.now.Add(time.Duration(b.n) * time.Minute).Format(time.RFC3339), Message: message, Files: changed, Parents: []string{"p"}})
+	return sha
 }
 
 // land lands a commit that names the issue on owner/repo's default branch, a minute after the last.
@@ -96,10 +107,14 @@ func wantAccepted(t *testing.T, err error) {
 	}
 }
 
+// Without a candidate workflow that lists components, each top-level folder is judged as one; with no release tags,
+// the clock reads the whole branch.
+
 func TestIssue213APlainSubjectInAReleaseClockRepoIsRefused(t *testing.T) {
 	b := releaseClockBug(t, prhubCliff(t))
 	sha := b.land('a', "Keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
-	wantRefused(t, b.done(), sha, `"Keep the Save form open"`, "not a conventional commit", "releases worker/", "owner/repo's cliff.toml", "^feat", "Features", "^fix", "^perf", ".*BREAKING")
+	wantRefused(t, b.done(), sha, `"Keep the Save form open"`, "not a conventional commit", "top-level worker (no release yet)",
+		"judged by top-level folder", "lists no component paths", "owner/repo's cliff.toml", "^feat", "Features", "^fix", "^perf", ".*BREAKING")
 }
 
 func TestIssue213ASkippedTypeAloneDoesNotRelease(t *testing.T) {
@@ -108,11 +123,11 @@ func TestIssue213ASkippedTypeAloneDoesNotRelease(t *testing.T) {
 	wantRefused(t, b.done(), sha, `"chore(worker): keep the Save form open"`, "commit_parsers[5] (message .*) skips it")
 }
 
-func TestIssue213ASkippedTypeAfterAReleasingCommitIsRefused(t *testing.T) {
+func TestIssue213ASkippedTypeBesideAReleasingCommitIsRefused(t *testing.T) {
 	b := releaseClockBug(t, prhubCliff(t))
 	b.land('a', "fix(worker): keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
-	refactor := b.land('b', "refactor(worker): share the Save helper", "worker/src/helper.ts")
-	wantRefused(t, b.done(), refactor, `"refactor(worker): share the Save helper"`, "skips it")
+	refactor := b.land('b', "refactor(ios): share the Save helper", "ios/Helper.swift")
+	wantRefused(t, b.done(), refactor, `"refactor(ios): share the Save helper"`, "skips it", "top-level ios")
 }
 
 func TestIssue213AReleasingCommitMayLandWithSkippedTestAndCIWork(t *testing.T) {
@@ -138,15 +153,15 @@ func TestIssue213MarkdownInsideAComponentShips(t *testing.T) {
 	b := releaseClockBug(t, prhubCliff(t))
 	prompt := b.land('a', "Tighten the review prompt", "worker/prompts/review.md", "worker/test/prompt.test.ts")
 	docs := b.land('b', "docs(prompts): tighten the hub prompt", "prompts/hub.md")
-	wantRefused(t, b.done(), prompt, docs, "releases worker/", "releases prompts/")
+	wantRefused(t, b.done(), prompt, docs, "top-level worker", "top-level prompts")
 }
 
 func TestIssue213AReleasingCommitClearsOnlyItsOwnComponent(t *testing.T) {
 	b := releaseClockBug(t, prhubCliff(t))
 	plain := b.land('a', "Keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
-	// A releasing commit on another file leaves the plain one's change unreleased.
+	// A releasing commit on another component leaves the plain one's change unreleased.
 	b.land('b', "feat(ios): show the Save button", "ios/Save.swift")
-	wantRefused(t, b.done(), plain, "releases worker/")
+	wantRefused(t, b.done(), plain, "top-level worker")
 	// As in jai/prhub#213: a later fix(worker) commit cuts the Worker release that carries the plain commit's change.
 	b.land('c', "fix(worker): release the Save form fix", "worker/README.md")
 	wantAccepted(t, b.done())
@@ -154,34 +169,42 @@ func TestIssue213AReleasingCommitClearsOnlyItsOwnComponent(t *testing.T) {
 	b = releaseClockBug(t, prhubCliff(t))
 	both := b.land('a', "Keep approvals across PRs", "worker/src/approve.ts", "PRKit/Sources/Approve.swift", "worker/test/approve.test.ts")
 	b.land('b', "fix(worker): release approvals", "worker/src/approve.ts")
-	wantRefused(t, b.done(), both, "releases PRKit/")
-	if err := b.done(); err != nil && strings.Contains(err.Error(), "releases PRKit/, worker/") {
-		t.Errorf("the worker/ change was released: %v", err)
+	wantRefused(t, b.done(), both, "top-level PRKit")
+	if err := b.done(); err != nil && strings.Contains(err.Error(), "top-level worker") {
+		t.Errorf("the worker change was released: %v", err)
 	}
-
-	// A shared root is in every component's paths.
-	b = releaseClockBug(t, prhubCliff(t))
-	b.land('a', "Keep the Save form open", "worker/src/save.ts", "PRKit/Sources/Save.swift", "worker/test/save.test.ts")
-	b.land('b', "fix(build): pin the toolchain", "Makefile")
-	wantAccepted(t, b.done())
 }
 
-func TestIssue213AnEarlierReleasingCommitDoesNotClearALaterPlainOne(t *testing.T) {
+func TestIssue213AKeptCommitAnywhereAfterTheReleaseShipsAPlainOne(t *testing.T) {
+	// The clock cuts at the head of the branch: a fix before a plain commit, with no release between, carries both.
 	b := releaseClockBug(t, prhubCliff(t))
 	b.land('a', "fix(worker): keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
+	b.land('b', "Also keep it open on retry", "worker/src/save.ts")
+	wantAccepted(t, b.done())
+
+	// Not when a release came between: the fix is in it, and nothing kept comes after.
+	b = releaseClockBug(t, prhubCliff(t))
+	fix := b.land('a', "fix(worker): keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
+	b.tag("v1.4.0", fix)
 	plain := b.land('b', "Also keep it open on retry", "worker/src/save.ts")
-	wantRefused(t, b.done(), plain, `"Also keep it open on retry"`)
+	wantRefused(t, b.done(), plain, "top-level worker since v1.4.0")
+	// Someone else's kept commit on the same component after the release ships it.
+	b.other('c', "fix(worker): retry Save", "worker/src/retry.ts")
+	wantAccepted(t, b.done())
 }
 
-func TestIssue213ACommitAReleaseDeliversIsAccepted(t *testing.T) {
+func TestIssue213ACommitAReleaseHasIsAccepted(t *testing.T) {
 	b := releaseClockBug(t, prhubCliff(t))
 	b.land('a', "Keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
-	wantRefused(t, b.done(), "releases worker/")
-	b.releases = `[{"tag_name":"v1.4.0","name":"v1.4.0","html_url":"https://github.com/owner/repo/releases/tag/v1.4.0","published_at":"` + b.now.Add(time.Hour).Format(time.RFC3339) + `"}]`
+	wantRefused(t, b.done(), "top-level worker (no release yet)")
+	b.tag("v1.4.0", b.other('b', "fix(ios): show the Save button", "ios/Save.swift"))
 	wantAccepted(t, b.done())
-	b.api = errors.New("gh api: HTTP 502")
-	b.land('b', "Also keep it open on retry", "worker/src/save.ts")
-	wantRefused(t, b.done(), "releases", "HTTP 502", "try again")
+	b.gh.FailTags = errors.New("gh api: HTTP 502")
+	wantRefused(t, b.done(), "owner/repo's tags", "HTTP 502", "try again")
+	b.gh.FailTags = nil
+	b.gh.FailBetween = errors.New("gh api: HTTP 502")
+	b.land('c', "Also keep it open on retry", "worker/src/save.ts")
+	wantRefused(t, b.done(), "commits since v1.4.0", "HTTP 502", "try again")
 }
 
 func TestIssue213RevertsCancelAsTheCandidateScriptDoes(t *testing.T) {
@@ -192,7 +215,7 @@ func TestIssue213RevertsCancelAsTheCandidateScriptDoes(t *testing.T) {
 	b.land('c', fmt.Sprintf("Reapply \"fix(worker): keep the Save form open\"\n\nThis reverts commit %s.", revert), "worker/src/save.ts", "worker/test/save.test.ts")
 	wantAccepted(t, b.done())
 
-	// A reverted fix releases nothing, so it does not clear a plain commit.
+	// A reverted fix releases nothing, so it does not ship a plain commit.
 	b = releaseClockBug(t, prhubCliff(t))
 	plain := b.land('a', "Keep the Save form open", "worker/src/save.ts", "worker/test/save.test.ts")
 	fix = b.land('b', "fix(worker): release it", "worker/src/save.ts")
@@ -208,10 +231,18 @@ func TestIssue213RevertsCancelAsTheCandidateScriptDoes(t *testing.T) {
 	timeout := b.land('a', "Revert the Save timeout to 30s", "worker/src/save.ts", "worker/test/save.test.ts")
 	wantRefused(t, b.done(), timeout, "not a conventional commit")
 
-	// So is a revert of a commit outside the landing: the release clock skips it.
+	// A revert of another chat's commit after the release cancels both, as the script cancels them.
 	b = releaseClockBug(t, prhubCliff(t))
-	outside := b.land('a', fmt.Sprintf("Revert \"feat(worker): retry Save\"\n\nThis reverts commit %s.", strings.Repeat("e", 40)), "worker/src/save.ts", "worker/test/save.test.ts")
-	wantRefused(t, b.done(), outside)
+	theirs := b.other('a', "Retry Save on a timeout", "worker/src/save.ts")
+	b.land('b', fmt.Sprintf("Revert \"Retry Save on a timeout\"\n\nThis reverts commit %s.", theirs), "worker/src/save.ts", "worker/test/save.test.ts")
+	wantAccepted(t, b.done())
+
+	// A revert of a commit a release already has cancels nothing: the clock skips the revert subject.
+	b = releaseClockBug(t, prhubCliff(t))
+	fix = b.other('a', "fix(worker): retry Save", "worker/src/save.ts")
+	b.tag("v1.4.0", fix)
+	released := b.land('b', fmt.Sprintf("Revert \"fix(worker): retry Save\"\n\nThis reverts commit %s.", fix), "worker/src/save.ts", "worker/test/save.test.ts")
+	wantRefused(t, b.done(), released, "top-level worker since v1.4.0")
 }
 
 func TestIssue213AMergeCommitIsNotJudged(t *testing.T) {
@@ -288,11 +319,148 @@ func TestIssue213UnreadableOrUnsupportedCliffTomlRefuses(t *testing.T) {
 	}
 	b.gh.Files["owner/repo:cliff.toml"] = prhubCliff(t)
 	wantAccepted(t, b.done())
+
+	// A commit that names the issue and that GitHub does not serve is not left out.
+	b.gh.Refs["owner/repo#1"] = append(b.gh.Refs["owner/repo#1"], issues.CommitRef{Repo: "owner/repo", SHA: strings.Repeat("d", 40)})
+	wantRefused(t, b.done(), "owner/repo@dddddddddddd", "no such commit", "try again")
 }
 
 func TestIssue213BuildersAreToldTheCommitSubjectRule(t *testing.T) {
 	want := "- Commit subjects in repos with a cliff.toml must be conventional, with a type that cliff.toml keeps (feat, fix or perf in these repos: type(scope): ...); the release clock skips anything else.\n"
 	if !strings.Contains(builderRules, want) {
 		t.Fatalf("builderRules missing %q", want)
+	}
+}
+
+// Components, as the repo's candidate workflow lists them.
+
+func TestIssue213AReleaseOfOneComponentDoesNotShipAnother(t *testing.T) {
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	plain := b.land('a', "Keep approvals across PRs", "app/Approve.swift", "worker/src/approve.ts", "worker/test/approve.test.ts")
+	fix := b.land('b', "fix(worker): release approvals", "worker/src/approve.ts")
+	b.tag("worker-v0.2.0", fix)
+	wantRefused(t, b.done(), plain, "ios (no release yet) (paths: app PRKit", "components and their paths are read from "+issues.CandidateWorkflow)
+	if err := b.done(); err != nil && strings.Contains(err.Error(), "worker ") {
+		t.Errorf("the worker change was refused: %v", err)
+	}
+	// A root file in every component's paths ships them all.
+	b.land('c', "fix(build): pin the toolchain", "Makefile")
+	wantAccepted(t, b.done())
+}
+
+func TestIssue213AFileInNoComponentIsNotJudged(t *testing.T) {
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.land('a', "Keep the self-host template quiet", "deploy/wrangler.template.jsonc", "worker/test/config.test.ts")
+	b.land('b', "fix(worker): release it", "worker/src/config.ts")
+	wantAccepted(t, b.done())
+	// A test in a component's paths ships with it.
+	b = releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	fixture := b.land('a', "test(worker): pin the contract fixture", "PRKit/Tests/PRContractFixtures/Fixtures/approve.json")
+	wantRefused(t, b.done(), fixture, "worker (no release yet)", "ios (no release yet)", "prkit (no release yet)")
+}
+
+// caseArmWorkflow sources a script of shell case arms, one repo's shape: two components under one top-level folder.
+const caseArmWorkflow = `name: generate-release-candidate
+on: workflow_dispatch
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          source scripts/component-paths.sh
+          for component in alpha beta; do
+            component_paths "$component"
+            npx --yes git-cliff@2.14.2 "${paths[@]}" --tag-pattern "^$component-v" --bumped-version
+          done
+`
+
+const caseArmScript = `component_paths() {
+	case $1 in
+	alpha) paths=(--include-path 'worker/alpha/**' --include-path 'go.mod') ;;
+	beta) paths=(--include-path 'collector/**' --include-path 'worker/beta/**'
+		--include-path 'hosts/*/beta.json') ;;
+	*) return 1 ;;
+	esac
+}
+`
+
+func TestIssue213ComponentsSplitUnderOneFolderAreJudgedApart(t *testing.T) {
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(caseArmWorkflow)
+	b.gh.Files["owner/repo:scripts/component-paths.sh"] = caseArmScript
+	plain := b.land('a', "Keep the alpha clock steady", "worker/alpha/clock.ts", "worker/alpha/clock.test.ts")
+	b.land('b', "fix(beta): report the host load", "worker/beta/load.ts", "hosts/one/beta.json")
+	wantRefused(t, b.done(), plain, "alpha (no release yet) (paths: worker/alpha/** go.mod)")
+	b.land('c', "fix(alpha): release the clock fix", "worker/alpha/README.md")
+	wantAccepted(t, b.done())
+
+	// A sourced script that is not there leaves the components unknown.
+	delete(b.gh.Files, "owner/repo:scripts/component-paths.sh")
+	wantRefused(t, b.done(), "scripts/component-paths.sh", "tell the Orchestrator")
+}
+
+// TestIssue213TheReplayedLandingIsAccepted replays jai/prhub#213's landing as the default branch stood when its done
+// report ran (01:40 UTC on 1 January): ios-v0.61.12 has 25d9e42's app and PRKit change, other chats' fix(prkit)
+// commits after v0.61.11 ship its PRKit change for prkit, 6a60af9's fix(worker) ships every Worker change, and the
+// self-host template is in no component.
+func TestIssue213TheReplayedLandingIsAccepted(t *testing.T) {
+	var landing struct {
+		Base    string            `json:"base"`
+		Tags    map[string]string `json:"tags"`
+		Commits []struct {
+			SHA     string   `json:"sha"`
+			Date    string   `json:"date"`
+			Parents int      `json:"parents"`
+			Refs    bool     `json:"refs_213"`
+			Message string   `json:"message"`
+			Files   []string `json:"files"`
+		} `json:"commits"`
+	}
+	if err := json.Unmarshal([]byte(testCliff(t, "prhub-213-landing.json")), &landing); err != nil {
+		t.Fatal(err)
+	}
+	replay := func(upTo string) error {
+		t.Helper()
+		cfg := config.Config{StateDir: t.TempDir(), RunsDir: t.TempDir()}
+		gh := issuestest.NewGitHub(map[string]bool{"jai/prhub": false})
+		decided := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+		withIssueTracking(t, cfg, gh, &issuestest.Judge{}, time.Date(2027, 1, 1, 1, 40, 0, 0, time.UTC))
+		gh.Add("jai/prhub", 213, "Approval results and diagnostics never shipped", "open", "", "feedback", "bug")
+		tg := issues.Triage{Status: issues.StatusDone, Kind: issues.KindBug, Repo: "jai/prhub", Issue: 213, URL: issues.IssueURL("jai/prhub", 213), Action: issues.ActionOpened, Since: decided, DecidedAt: decided}
+		if err := state.SaveChat(cfg.StateDir, state.ChatRecord{ChatID: "fb_1", App: "demo", Login: "octocat", Repo: "jai/prhub", Triage: &tg}); err != nil {
+			t.Fatal(err)
+		}
+		gh.Files["jai/prhub:cliff.toml"] = prhubCliff(t)
+		gh.Files["jai/prhub:"+issues.CandidateWorkflow] = testCliff(t, "prhub-generate-release-candidate.yml")
+		gh.TagSHAs["jai/prhub"] = landing.Tags
+		gh.AddBranchCommit(issues.CommitInfo{Repo: "jai/prhub", SHA: landing.Base, Date: "2026-12-30T12:57:24Z", Message: "worker-v0.53.5", Parents: []string{"p"}})
+		for _, c := range landing.Commits {
+			info := issues.CommitInfo{Repo: "jai/prhub", SHA: c.SHA, Date: c.Date, Message: c.Message, Parents: make([]string, c.Parents)}
+			for _, f := range c.Files {
+				info.Files = append(info.Files, issues.File{Name: f})
+			}
+			if c.Refs {
+				gh.AddCommit(info, "jai/prhub#213")
+			} else {
+				gh.AddBranchCommit(info)
+			}
+			if strings.HasPrefix(c.SHA, upTo) {
+				break
+			}
+		}
+		return requireFix(cfg, "fb_1", "")
+	}
+	wantAccepted(t, replay("6a60af9"))
+
+	// Before 6a60af9, the Worker changes had no kept commit, and the gate names each, for worker alone.
+	err := replay("f2b6e25")
+	wantRefused(t, err, "25d9e42140a09210f21deb2eade85ea3655f66ab", "a6b1d9a", "ea0e122", "f2b6e25", "worker since worker-v0.53.5")
+	for _, not := range []string{"ios ", "prkit ", "99fee2b", "4a99bdf", "dbb4d66", "top-level"} {
+		if strings.Contains(err.Error(), not) {
+			t.Errorf("refusal names %q:\n%v", not, err)
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,6 +52,11 @@ type GitHub interface {
 	File(repo, path string) ([]byte, error)
 	// OnBranch says whether the commit is on the branch and, if so, how many of the branch's commits came after it.
 	OnBranch(repo, branch, sha string) (on bool, after int, err error)
+	// Tags lists the names of every tag in the repo.
+	Tags(repo string) ([]string, error)
+	// Between lists the commits on head that base does not have, newest first, with their messages and parents but
+	// not their files; with no base, every commit on head. A list too long to read whole is an error.
+	Between(repo, base, head string) ([]CommitInfo, error)
 }
 
 // Issue is one GitHub issue.
@@ -506,4 +512,68 @@ func (g GH) OnBranch(repo, branch, sha string) (bool, int, error) {
 		return false, 0, nil
 	}
 	return false, 0, fmt.Errorf("compare %s...%s in %s: unexpected status %q", branch, sha, repo, c.Status)
+}
+
+func (g GH) Tags(repo string) ([]string, error) {
+	var refs []struct {
+		Ref string `json:"ref"`
+	}
+	if err := g.call(repo, "GET", "repos/"+repo+"/git/matching-refs/tags/", nil, &refs); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, strings.TrimPrefix(r.Ref, "refs/tags/"))
+	}
+	return out, nil
+}
+
+// maxComparePages bounds Between to 3,000 commits.
+const maxComparePages = 30
+
+func (g GH) Between(repo, base, head string) ([]CommitInfo, error) {
+	if base == "" {
+		out, err := g.BranchCommits(repo, time.Time{})
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	var out []CommitInfo
+	for page := 1; page <= maxComparePages; page++ {
+		var c struct {
+			TotalCommits int `json:"total_commits"`
+			Commits      []struct {
+				SHA    string `json:"sha"`
+				Commit struct {
+					Message   string `json:"message"`
+					Committer struct {
+						Date string `json:"date"`
+					} `json:"committer"`
+				} `json:"commit"`
+				Parents []struct {
+					SHA string `json:"sha"`
+				} `json:"parents"`
+			} `json:"commits"`
+		}
+		path := fmt.Sprintf("repos/%s/compare/%s...%s?per_page=100&page=%d", repo, url.PathEscape(base), url.PathEscape(head), page)
+		if err := g.call(repo, "GET", path, nil, &c); err != nil {
+			return nil, err
+		}
+		for _, x := range c.Commits {
+			info := CommitInfo{Repo: repo, SHA: x.SHA, Message: x.Commit.Message, Date: x.Commit.Committer.Date}
+			for _, p := range x.Parents {
+				info.Parents = append(info.Parents, p.SHA)
+			}
+			out = append(out, info)
+		}
+		if len(out) >= c.TotalCommits || len(c.Commits) == 0 {
+			if len(out) < c.TotalCommits {
+				return nil, fmt.Errorf("compare %s...%s in %s: read %d of %d commits", base, head, repo, len(out), c.TotalCommits)
+			}
+			slices.Reverse(out) // compare lists oldest first
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("compare %s...%s in %s: more than %d commits", base, head, repo, maxComparePages*100)
 }

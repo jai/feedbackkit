@@ -1,0 +1,326 @@
+{
+ "about": "jai/prhub#213's landing, as jai/prhub's default branch stood at 01:40 UTC on 2027-01-01 when the done report ran: the commits after worker-v0.53.5 (the oldest of the components' newest release tags), their files, and the tags then. Co-Authored-By trailers are left out.",
+ "base": "38a83adcd7207148c77ccd6f709c7f6cc16cbb3b",
+ "tags": {
+  "worker-v0.53.5": "38a83adcd7207148c77ccd6f709c7f6cc16cbb3b",
+  "v0.61.11": "da9140756a2383f21699d4f436ef592bd4a6ebcf",
+  "ios-v0.61.12": "0f3cf87b141aabdb5c9a1d5fe303b72ee9410d37",
+  "rc-prkit-v0.61.12-0f3cf87": "0f3cf87b141aabdb5c9a1d5fe303b72ee9410d37"
+ },
+ "commits": [
+  {
+   "sha": "e7c116891dad12b21b541958831683b701ae2668",
+   "date": "2026-12-30T14:50:18Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "test: check review spacing and word-selection paste on Mac, iPhone and iPad\n\nRefs jai/prhub#200",
+   "files": [
+    "PRKit/Tests/PRKitRenderingTests/MacReviewEditorTests.swift",
+    "PRKit/Tests/PRKitRenderingTests/ReviewInputTests.swift",
+    "PRKit/Tests/PRKitUITests/PRKitIssue200OverflowUITests.swift",
+    "app/PRHubMacUITests/PRHubMacIssue200OverflowUITests.swift",
+    "app/PRHubTests/Integration/PRHubReviewComposerTests.swift"
+   ]
+  },
+  {
+   "sha": "59a149eb9e727608b1311f81912d5f36187fe75f",
+   "date": "2026-12-30T14:50:26Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "fix: preserve review comment spaces on Mac, iPhone and iPad\n\nRefs jai/prhub#200",
+   "files": [
+    "PRKit/Sources/PRKit/Mac/MacReviewEditor.swift",
+    "PRKit/Sources/PRKit/PRParts.swift",
+    "PRKit/Tests/PRKitRenderingTests/MacReviewEditorTests.swift"
+   ]
+  },
+  {
+   "sha": "e36e25092a57de4c4c30d8b0b2525cd8e7aee95c",
+   "date": "2026-12-31T02:32:15Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "ci(mac): bound stalled UI suites and preserve diagnostics\n\nFail after two distinct startup failures or 25 minutes of wall time. Save diagnostics with separate markers so only launch stalls qualify for a fresh-host retry. Keep the 120-second Mac case allowance and give Simulator cases 600 seconds to cover passing cases over four minutes.\n\nHosted probe 52697975197 started a third test after two launch timeouts. Probe 52700708379 stopped at two and saved evidence. Exercise silent runners, shutdown output, exit status, startup errors and artifact creation with subprocess fixtures.\n\nRefs jai/prhub#205\nRefs jai/prhub#184",
+   "files": [
+    "Makefile",
+    "app/PRHubMacUITests.xctestplan",
+    "app/PRHubMacUITests/MacUITestSupport.swift",
+    "app/PRHubRenderingTests.xctestplan",
+    "app/PRHubUITests.xctestplan",
+    "app/PRKitRenderingTests.xctestplan",
+    "app/PRKitUITests.xctestplan",
+    "scripts/run_mac_ui.py",
+    "scripts/test_test_mac_ui.py"
+   ]
+  },
+  {
+   "sha": "8c78ce47dd5386d6bafe92946423c9f682a108bd",
+   "date": "2026-12-31T06:48:56Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "Revert \"ci(mac): bound stalled UI suites and preserve diagnostics\"\n\nThis reverts commit e36e25092a57de4c4c30d8b0b2525cd8e7aee95c.\n\nThe main PRKit iPad UI job exceeded the 90-minute workflow limit in run 52907353727.\n\nRefs jai/prhub#205\nRefs jai/prhub#184\nApproval: orchestrator-go-205-2026-12-31T05:16:09Z",
+   "files": [
+    "Makefile",
+    "app/PRHubMacUITests.xctestplan",
+    "app/PRHubMacUITests/MacUITestSupport.swift",
+    "app/PRHubRenderingTests.xctestplan",
+    "app/PRHubUITests.xctestplan",
+    "app/PRKitRenderingTests.xctestplan",
+    "app/PRKitUITests.xctestplan",
+    "scripts/run_mac_ui.py",
+    "scripts/test_test_mac_ui.py"
+   ]
+  },
+  {
+   "sha": "d255ccbe84304b3e107faddd604895e52084536d",
+   "date": "2026-12-31T06:51:51Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "Reland \"ci(mac): bound stalled UI suites and preserve diagnostics\"\n\nThe PRKit UI iPad job reached its 90-minute limit after seven 60-second animation waits in testIssue135TheGapDoesNotOpenRequestChangesAndTheComposerNamesItsAction. No test failed and the 600-second case limit never fired in run 52907353727. Restore the exact tree that passed all twelve validation lanes.\n\nThis reverts commit 8c78ce47dd5386d6bafe92946423c9f682a108bd.\n\nRefs jai/prhub#205\nRefs jai/prhub#184\nApproval: orchestrator-go-205-reland-2026-12-31T06:51:28Z",
+   "files": [
+    "Makefile",
+    "app/PRHubMacUITests.xctestplan",
+    "app/PRHubMacUITests/MacUITestSupport.swift",
+    "app/PRHubRenderingTests.xctestplan",
+    "app/PRHubUITests.xctestplan",
+    "app/PRKitRenderingTests.xctestplan",
+    "app/PRKitUITests.xctestplan",
+    "scripts/run_mac_ui.py",
+    "scripts/test_test_mac_ui.py"
+   ]
+  },
+  {
+   "sha": "99fee2bab6d585ee92625755a6b94d44c7bccc25",
+   "date": "2026-12-31T07:17:01Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "Preserve approval results across PRs and make review diagnostics opt-in\n\nRefs jai/prhub#213",
+   "files": [
+    "PRKit/Sources/PRKit/PRKitController.swift",
+    "PRKit/Sources/PRKit/PRKitHost.swift",
+    "PRKit/Sources/PRKit/PRReviewActions.swift",
+    "PRKit/Sources/PRKit/PRReviewToast.swift",
+    "PRKit/Sources/PRKit/PRSession+Diff.swift",
+    "PRKit/Sources/PRKit/PRsModel+Outbox.swift",
+    "PRKit/Sources/PRKit/PRsModel.swift",
+    "PRKit/Sources/PRKitCore/PRViewerClient.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRReviewToastRecoveryTests.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRReviewToastTests.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRScreenModelTests.swift",
+    "PRKit/Tests/PRKitUITests/PRKitNavigationUITests.swift",
+    "app/PRHub/App/PRHubSettingsView.swift",
+    "app/PRHub/Views/UsageSharingSection.swift",
+    "app/PRHubCore/Analytics/UsageAnalytics.swift",
+    "app/PRHubCore/App/PRHubEnvironment.swift",
+    "app/PRHubCore/App/PRHubHost.swift",
+    "app/PRHubMacUITests/PRHubMacHandednessUITests.swift",
+    "app/PRHubTests/Unit/AnalyticsTests.swift",
+    "app/PRHubUITests/PRHubHostedUITests.swift",
+    "docs/api.md",
+    "docs/privacy/hosted.md",
+    "worker/src/boundary.ts",
+    "worker/src/index.ts",
+    "worker/src/limit-enforcement.ts",
+    "worker/test/integration/runtime/hosted-ai.test.ts"
+   ]
+  },
+  {
+   "sha": "4a99bdf8d71d5a0a7a943d35ab6bf4fa209bdcea",
+   "date": "2026-12-31T07:46:13Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "Check review diagnostics consent when a queued approval is sent after relaunch\n\nRefs jai/prhub#213",
+   "files": [
+    "app/PRHubTests/Integration/PRHubOutboxTests.swift"
+   ]
+  },
+  {
+   "sha": "dbb4d66174d2f8c0e90e9e33af892561d1c33897",
+   "date": "2026-12-31T12:18:55Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "Revert approval tracking and diagnostics after the pending review UI test timed out\n\nThis reverts commit 4a99bdf8d71d5a0a7a943d35ab6bf4fa209bdcea.\nThis reverts commit 99fee2bab6d585ee92625755a6b94d44c7bccc25.\n\nRefs jai/prhub#213\norchestrator-go-213-2026-12-31T10:50:28Z",
+   "files": [
+    "PRKit/Sources/PRKit/PRKitController.swift",
+    "PRKit/Sources/PRKit/PRKitHost.swift",
+    "PRKit/Sources/PRKit/PRReviewActions.swift",
+    "PRKit/Sources/PRKit/PRReviewToast.swift",
+    "PRKit/Sources/PRKit/PRSession+Diff.swift",
+    "PRKit/Sources/PRKit/PRsModel+Outbox.swift",
+    "PRKit/Sources/PRKit/PRsModel.swift",
+    "PRKit/Sources/PRKitCore/PRViewerClient.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRReviewToastRecoveryTests.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRReviewToastTests.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRScreenModelTests.swift",
+    "PRKit/Tests/PRKitUITests/PRKitNavigationUITests.swift",
+    "app/PRHub/App/PRHubSettingsView.swift",
+    "app/PRHub/Views/UsageSharingSection.swift",
+    "app/PRHubCore/Analytics/UsageAnalytics.swift",
+    "app/PRHubCore/App/PRHubEnvironment.swift",
+    "app/PRHubCore/App/PRHubHost.swift",
+    "app/PRHubMacUITests/PRHubMacHandednessUITests.swift",
+    "app/PRHubTests/Integration/PRHubOutboxTests.swift",
+    "app/PRHubTests/Unit/AnalyticsTests.swift",
+    "app/PRHubUITests/PRHubHostedUITests.swift",
+    "docs/api.md",
+    "docs/privacy/hosted.md",
+    "worker/src/boundary.ts",
+    "worker/src/index.ts",
+    "worker/src/limit-enforcement.ts",
+    "worker/test/integration/runtime/hosted-ai.test.ts"
+   ]
+  },
+  {
+   "sha": "da9140756a2383f21699d4f436ef592bd4a6ebcf",
+   "date": "2026-12-31T12:21:19Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "fix(prkit): avoid overlapping diff bar and keyboard animations\n\nRefs jai/prhub#208\nRefs jai/prhub#200\n\nApproval: orchestrator-go-stall-2026-12-31T12:20:50Z",
+   "files": [
+    "PRKit/Sources/PRKit/PRDiffPage.swift",
+    "PRKit/Tests/PRKitUITests/PRKitNavigationUITests.swift"
+   ]
+  },
+  {
+   "sha": "25d9e42140a09210f21deb2eade85ea3655f66ab",
+   "date": "2026-12-31T12:22:47Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "Preserve approval results across PRs and make review diagnostics opt-in\n\nRefs jai/prhub#213",
+   "files": [
+    "PRKit/Sources/PRKit/PRKitController.swift",
+    "PRKit/Sources/PRKit/PRKitHost.swift",
+    "PRKit/Sources/PRKit/PRReviewActions.swift",
+    "PRKit/Sources/PRKit/PRReviewToast.swift",
+    "PRKit/Sources/PRKit/PRSession+Diff.swift",
+    "PRKit/Sources/PRKit/PRsModel+Outbox.swift",
+    "PRKit/Sources/PRKit/PRsModel.swift",
+    "PRKit/Sources/PRKitCore/PRViewerClient.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRReviewToastRecoveryTests.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRReviewToastTests.swift",
+    "PRKit/Tests/PRKitTests/Unit/PRScreenModelTests.swift",
+    "PRKit/Tests/PRKitUITests/PRKitNavigationUITests.swift",
+    "app/PRHub/App/PRHubSettingsView.swift",
+    "app/PRHub/Views/UsageSharingSection.swift",
+    "app/PRHubCore/Analytics/UsageAnalytics.swift",
+    "app/PRHubCore/App/PRHubEnvironment.swift",
+    "app/PRHubCore/App/PRHubHost.swift",
+    "app/PRHubMacUITests/PRHubMacHandednessUITests.swift",
+    "app/PRHubTests/Integration/PRHubOutboxTests.swift",
+    "app/PRHubTests/Unit/AnalyticsTests.swift",
+    "app/PRHubUITests/PRHubHostedUITests.swift",
+    "docs/api.md",
+    "docs/privacy/hosted.md",
+    "worker/src/boundary.ts",
+    "worker/src/index.ts",
+    "worker/src/limit-enforcement.ts",
+    "worker/test/integration/runtime/hosted-ai.test.ts"
+   ]
+  },
+  {
+   "sha": "e6cb219e77f3e9a05d8ab671846ded1d57ec6a19",
+   "date": "2026-12-31T15:21:47Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "fix(prkit): extend the scrolled diff beneath the system bars and keep the iPad table steady\n\nRefs jai/prhub#212",
+   "files": [
+    "PRKit/Sources/PRKit/PRDiffPage.swift",
+    "PRKit/Sources/PRKit/PRsSplitView.swift",
+    "PRKit/Sources/PRKit/Phone/DiffTableCells.swift",
+    "PRKit/Tests/PRKitUITests/PRKitDiffBarsUITests.swift"
+   ]
+  },
+  {
+   "sha": "878a28ce76c5cf171e241310fb38aa975cc5dcc8",
+   "date": "2026-12-31T18:32:52Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "test(prkit): verify the visible diff line changes before comparing bar pixels\n\nRefs jai/prhub#212",
+   "files": [
+    "PRKit/Tests/PRKitUITests/PRKitDiffBarsUITests.swift"
+   ]
+  },
+  {
+   "sha": "0f3cf87b141aabdb5c9a1d5fe303b72ee9410d37",
+   "date": "2026-12-31T21:01:54Z",
+   "parents": 1,
+   "refs_213": false,
+   "message": "fix(prkit): keep the diff viewport steady when a line comment opens the keyboard\n\nRefs jai/prhub#212",
+   "files": [
+    "PRKit/Sources/PRKit/PRDiffPage.swift",
+    "PRKit/Sources/PRKit/Phone/DiffTableCells.swift",
+    "PRKit/Tests/PRKitUITests/PRKitDiffBarsUITests.swift"
+   ]
+  },
+  {
+   "sha": "a6b1d9a237499020b143b478f409f431c6add003",
+   "date": "2026-12-31T22:52:16Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "Remove PR identifiers and free-form errors from Worker diagnostics\n\nDrop repository names, PR numbers and free-form error text from Worker\nlog events (key_lines_on_demand, ai_problem and the other diagnostics),\nkeep bounded OAuth and container diagnostics, and clarify in the privacy\ndocs what Cloudflare request records and the opt-in approval logging hold.\n\nRebased onto 0f3cf87 as one commit (previously f7552fd + 724ceb1).\n\nRefs jai/prhub#213",
+   "files": [
+    "PRIVACY.md",
+    "docs/api.md",
+    "docs/privacy/hosted.md",
+    "worker/src/account-core.ts",
+    "worker/src/account.ts",
+    "worker/src/agent-container-object.ts",
+    "worker/src/agent-container.ts",
+    "worker/src/ai-jobs.ts",
+    "worker/src/ai-problem.ts",
+    "worker/src/ai-run.ts",
+    "worker/src/ai.ts",
+    "worker/src/ask-linear.ts",
+    "worker/src/ask-subscription.ts",
+    "worker/src/ask-trace.ts",
+    "worker/src/ask.ts",
+    "worker/src/feedback-proxy.ts",
+    "worker/src/hosted.ts",
+    "worker/src/index.ts",
+    "worker/src/pr-index.ts",
+    "worker/src/pr-labels.ts",
+    "worker/src/pr-reviewers.ts",
+    "worker/src/pr-states.ts",
+    "worker/src/write.ts",
+    "worker/test/integration/runtime/hosted-ai.test.ts",
+    "worker/test/integration/runtime/key-lines-status.test.ts",
+    "worker/test/unit/ask-subscription.test.ts",
+    "worker/test/unit/hosted.test.ts",
+    "worker/test/unit/versioned.test.ts"
+   ]
+  },
+  {
+   "sha": "ea0e122e769bdfb7f2de81db4d7a71891278c402",
+   "date": "2027-01-01T00:22:07Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "test: require Workers Logs to drop query strings from logged URLs\n\nRed first: both Worker configs must set observability.redact_query_string,\nso one-time OAuth and GitHub App manifest codes stay out of Workers Logs.\n\nRefs jai/prhub#213\n",
+   "files": [
+    "worker/test/integration/node/worker-logs-query-213.test.ts"
+   ]
+  },
+  {
+   "sha": "f2b6e25fb6f9aa1ee2f7b631a037c658f14ef832",
+   "date": "2027-01-01T00:24:24Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "Drop query strings from Workers Logs so one-time codes stay out\n\nWorkers Logs records each invocation's request URL with its query string and\nredacts only parameters named like auth, key or token. GitHub's OAuth code and\nsign-in state, the self-host App manifest code and SETUP_STATE arrive in\nparameters that rule misses, and the first request's URL is logged whatever the\nWorker answers. Set observability.redact_query_string, which Cloudflare\ndocuments as removing query strings from request URLs in both logs and traces,\nin the hosted config and the self-host template, and say in both privacy\npolicies that recorded URLs no longer carry search terms, file paths, commit IDs\nor one-time codes.\n\nRefs jai/prhub#213\n",
+   "files": [
+    "PRIVACY.md",
+    "deploy/hosted/wrangler.jsonc",
+    "deploy/wrangler.template.jsonc",
+    "docs/privacy/hosted.md",
+    "worker/test/integration/node/worker-logs-query-213.test.ts"
+   ]
+  },
+  {
+   "sha": "6a60af9de905d38c1ebf70c0397e3671053b41f0",
+   "date": "2027-01-01T01:39:47Z",
+   "parents": 1,
+   "refs_213": true,
+   "message": "fix(worker): release approval diagnostics (#213), log privacy and one-time-code redaction\n\nRefs jai/prhub#213",
+   "files": [
+    "worker/README.md"
+   ]
+  }
+ ]
+}

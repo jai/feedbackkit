@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/issues"
-	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
 
 // releaseClockFile makes a repo a release-clock repo: git-cliff's config at the root of its default branch, which
@@ -26,63 +25,55 @@ var (
 	revertedInSubject = regexp.MustCompile(`\(([0-9a-f]{7,40})\)`)
 )
 
-// sharedRoots are in every release component's paths, so a kept commit that changes one releases every component.
-var sharedRoots = []string{"Makefile", "cliff.toml", ".github/workflows/"}
-
-// shippedFile says whether a release can ship the file: anything but a test, the top-level docs/, a root-level
-// Markdown file and .github/. Markdown inside a component, such as a prompt a Worker compiles in, ships.
+// shippedFile says, when a repo lists no component paths, whether a release can ship the file: anything but a test,
+// the top-level docs/, a root-level Markdown file and .github/.
 func shippedFile(name string) bool {
 	rootMarkdown := !strings.Contains(name, "/") && strings.HasSuffix(strings.ToLower(name), ".md")
 	return !issues.IsTestFile(name) && !strings.HasPrefix(name, "docs/") && !strings.HasPrefix(name, ".github/") && !rootMarkdown
 }
 
-// component is the part of a repo a path is released with, as near as the runner can tell: its top-level directory,
-// or the file itself at the root. Release components are sets of top-level paths.
-func component(path string) string {
-	if i := strings.IndexByte(path, '/'); i >= 0 {
-		return path[:i+1]
-	}
-	return path
+// topLevel is a path's top-level folder, or the file itself at the root.
+func topLevel(path string) string {
+	dir, _, _ := strings.Cut(path, "/")
+	return dir
 }
 
-func sharedRoot(path string) bool {
-	for _, r := range sharedRoots {
-		if path == r || strings.HasSuffix(r, "/") && strings.HasPrefix(path, r) {
-			return true
-		}
-	}
-	return false
-}
-
-// requireReleasable is the release-clock part of the done gate (jai/prhub#213). It judges, in each repo whose default
-// branch has a cliff.toml, the chat's fix commits on that branch, merges aside, by that cliff.toml as git-cliff would.
-// Reverts cancel as the candidate script cancels them: a revert that names a landed commit takes out both.
+// requireReleasable is the release-clock part of the done gate (jai/prhub#213). In each repo whose default branch
+// has a cliff.toml, it asks the release clock's own question of each of the chat's fix commits on that branch, merges
+// aside, for each component the commit changes (one whose paths, as the repo's candidate workflow lists them, include
+// one of its files): is the change released, or will the next candidate carry it? It ships when a release tag of the
+// component (<prefix>X.Y.Z, the newest by version) has the commit, or when a commit that git-cliff keeps by that
+// cliff.toml, anyone's, changes the component's paths after that tag, up to the head of the default branch. Reverts
+// after the tag cancel as the candidate script cancels them. A file in no component is not judged.
 //
-// A commit that changes a shipped file and that git-cliff skips (a plain subject, or a type the file does not keep) is
-// refused, unless its change still ships: in every top-level directory it changed, a later landed commit that
-// git-cliff keeps changes the same directory or a shared root (Makefile, cliff.toml, .github/workflows); or a release
-// tag already delivers it. So each directory the chat changed gets a kept commit, and a test, docs or CI commit beside
-// one may be skipped.
-//
-// A repo with no cliff.toml is not checked. A cliff.toml, branch or release list that cannot be read refuses and asks
-// to try again, as the gate does when it cannot read the issue's references; a cliff.toml setting the check does not
-// follow refuses and names it.
-func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo) error {
+// A repo that lists no component paths is judged by top-level folder, against each of its release tag prefixes, and
+// the refusal says so. A repo with no cliff.toml is not checked. A file, branch, tag or commit that cannot be read
+// refuses and asks to try again, as the gate does when it cannot read the issue's references; a cliff.toml or
+// workflow the check cannot follow refuses and names what it cannot follow.
+func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo, unread []unreadCommit) error {
 	byRepo := map[string][]issues.CommitInfo{}
 	seen := map[string]bool{}
 	var repos []string
+	addRepo := func(repo string) {
+		if _, ok := byRepo[repo]; !ok {
+			byRepo[repo] = nil
+			repos = append(repos, repo)
+		}
+	}
 	for _, c := range landed {
 		if seen[c.Repo+"@"+c.SHA] {
 			continue
 		}
 		seen[c.Repo+"@"+c.SHA] = true
-		if _, ok := byRepo[c.Repo]; !ok {
-			repos = append(repos, c.Repo)
-		}
+		addRepo(c.Repo)
 		byRepo[c.Repo] = append(byRepo[c.Repo], c)
+	}
+	for _, u := range unread {
+		addRepo(u.ref.Repo)
 	}
 	sort.Strings(repos)
 	var problems []string
+	byFolder := false
 	for _, repo := range repos {
 		raw, err := issueGitHub.File(repo, releaseClockFile)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -95,137 +86,278 @@ func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo) erro
 		if err != nil {
 			return fmt.Errorf("%s's %s: %w. The done gate cannot tell which commits its release clock keeps; tell the Orchestrator, which can extend the check", repo, releaseClockFile, err)
 		}
+		for _, u := range unread {
+			if u.ref.Repo == repo {
+				return fmt.Errorf("read %s@%s, which may fix the issue, to check %s's release clock: %w; try again", repo, shortSHA(u.ref.SHA), repo, u.err)
+			}
+		}
 		branch, err := issueGitHub.DefaultBranch(repo)
 		if err != nil {
 			return fmt.Errorf("read %s's default branch to check its release clock: %w; try again", repo, err)
 		}
-		var onBranch []clockCommit
+		var onBranch []issues.CommitInfo
 		for _, c := range byRepo[repo] {
 			if len(c.Parents) > 1 {
 				continue // a merge: the release clock judges the commits it brings in
 			}
-			on, after, err := issueGitHub.OnBranch(repo, branch, c.SHA)
+			on, _, err := issueGitHub.OnBranch(repo, branch, c.SHA)
 			if err != nil {
 				return fmt.Errorf("check whether %s@%s is on %s's default branch (%s): %w; try again", repo, shortSHA(c.SHA), repo, branch, err)
 			}
 			if on {
-				onBranch = append(onBranch, clockCommit{info: c, after: after})
+				onBranch = append(onBranch, c)
 			}
 		}
-		found, err := releaseClockProblems(repo, clock, onBranch)
+		if len(onBranch) == 0 {
+			continue
+		}
+		rc := &repoClock{repo: repo, branch: branch, clock: clock, ranges: map[string]*clockRange{}, files: map[string][]string{}}
+		found, err := rc.problems(onBranch)
 		if err != nil {
-			return fmt.Errorf("read %s's releases to check its release clock: %w; try again", repo, err)
+			return err
+		}
+		if len(found) > 0 && rc.byFolder {
+			byFolder = true
 		}
 		problems = append(problems, found...)
 	}
 	if len(problems) == 0 {
 		return nil
 	}
-	return fmt.Errorf("chat %s is tracked as %s, and the release clock would not ship its fix:\n%s\n"+
+	verdict := "the release clock would not ship its fix"
+	if byFolder {
+		verdict = "judged by top-level folder where a repo lists no component paths, the release clock may not ship its fix"
+	}
+	return fmt.Errorf("chat %s is tracked as %s, and %s:\n%s\n"+
 		"Commit subjects in repos with a cliff.toml must be conventional, with a type the cliff.toml keeps (listed above). "+
-		"A landed commit cannot be reworded: land a follow-up that the cliff.toml keeps, in each directory named, that "+
-		"says `Refs %s`, then report done again", chatID, issueRef, strings.Join(problems, "\n"), issueRef)
+		"A landed commit cannot be reworded: land a follow-up that the cliff.toml keeps, changing a file in each component "+
+		"named, that says `Refs %s`, then report done again", chatID, issueRef, verdict, strings.Join(problems, "\n"), issueRef)
 }
 
-type clockCommit struct {
-	info  issues.CommitInfo
-	after int // how many of the default branch's commits came after it
+// repoClock answers the release clock's question for one repo, reading what it needs once.
+type repoClock struct {
+	repo, branch string
+	clock        issues.ReleaseClock
+	components   []issues.ReleaseComponent // from the candidate workflow; none: judged by top-level folder
+	byFolder     bool
+	prefixes     []string // release tag prefixes, when judged by top-level folder
+	tags         []string
+	ranges       map[string]*clockRange // by release tag; "" for no tag
+	files        map[string][]string    // commit SHA: its files
 }
 
-// releaseClockProblems judges one repo's landed commits by its cliff.toml.
-func releaseClockProblems(repo string, clock issues.ReleaseClock, landed []clockCommit) ([]string, error) {
-	// Newest first, as the candidate script reads the log.
-	sort.SliceStable(landed, func(i, j int) bool { return landed[i].after < landed[j].after })
-	skipped := cancelReverts(landed)
-	var commits []clockCommit
-	for _, c := range landed {
-		if !skipped[c.info.SHA] {
-			commits = append(commits, c)
+// clockRange is what the release clock reads for a component: the default branch's commits after its newest release
+// tag.
+type clockRange struct {
+	tag       string
+	in        map[string]bool
+	cancelled map[string]bool
+	kept      []issues.CommitInfo // not cancelled, not merges, kept by the cliff.toml; newest first
+}
+
+func (rc *repoClock) load() error {
+	raw, err := issueGitHub.File(rc.repo, issues.CandidateWorkflow)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read %s's %s to find its release components: %w; try again", rc.repo, issues.CandidateWorkflow, err)
+	default:
+		var readErr error
+		rc.components, err = issues.ReleaseComponents(raw, func(path string) ([]byte, error) {
+			b, err := issueGitHub.File(rc.repo, path)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				readErr = err
+			}
+			return b, err
+		})
+		if readErr != nil {
+			return fmt.Errorf("%s: %w; try again", rc.repo, err)
+		}
+		if err != nil {
+			return fmt.Errorf("%s's %s: %w. The done gate cannot tell its release components; tell the Orchestrator, which can extend the check", rc.repo, issues.CandidateWorkflow, err)
 		}
 	}
-	verdicts := make([]issues.Verdict, len(commits))
-	for i, c := range commits {
-		verdicts[i] = clock.Judge(c.info.Message)
+	if rc.tags, err = issueGitHub.Tags(rc.repo); err != nil {
+		return fmt.Errorf("read %s's tags to check its release clock: %w; try again", rc.repo, err)
 	}
-	var bad []string
-	var rels []ghRelease
-	relsRead := false
-	contains, files, histories := map[string]bool{}, map[string][]string{}, map[string][]loggedCommit{}
-	for i, c := range commits {
-		if verdicts[i].Kept {
-			continue
+	if len(rc.components) == 0 {
+		rc.byFolder = true
+		rc.prefixes = issues.ReleaseTagPrefixes(rc.tags)
+		if len(rc.prefixes) == 0 {
+			rc.prefixes = []string{""}
 		}
-		var unreleased []string
-		for _, f := range c.info.Files {
-			if d := component(f.Name); shippedFile(f.Name) && !slices.Contains(unreleased, d) {
-				unreleased = append(unreleased, d)
+	}
+	return nil
+}
+
+// componentsOf are the components a commit changes.
+func (rc *repoClock) componentsOf(c issues.CommitInfo) ([]issues.ReleaseComponent, error) {
+	var out []issues.ReleaseComponent
+	if !rc.byFolder {
+		for _, comp := range rc.components {
+			if slices.ContainsFunc(c.Files, func(f issues.File) bool { return comp.Matches(f.Name) }) {
+				out = append(out, comp)
 			}
 		}
-		// A newer kept commit releases the directories it changes, and a shared root releases them all.
-		for j := range i {
-			if !verdicts[j].Kept {
-				continue
-			}
-			for _, f := range commits[j].info.Files {
-				if sharedRoot(f.Name) {
-					unreleased = nil
-					break
-				}
-				unreleased = slices.DeleteFunc(unreleased, func(d string) bool { return d == component(f.Name) })
-			}
+		return out, nil
+	}
+	var dirs []string
+	for _, f := range c.Files {
+		if d := topLevel(f.Name); shippedFile(f.Name) && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
 		}
-		if len(unreleased) == 0 {
-			continue
-		}
-		// A release that already delivers the commit, read as the close sweep reads it.
-		if !relsRead {
-			var err error
-			if rels, err = fetchRepoReleases(repo); err != nil {
+	}
+	sort.Strings(dirs)
+	for _, d := range dirs {
+		for _, p := range rc.prefixes {
+			comp, err := issues.NewReleaseComponent(d, p, []string{d})
+			if err != nil {
 				return nil, err
 			}
-			relsRead = true
+			out = append(out, comp)
 		}
-		title := commitSubject(c.info.Message)
-		at := c.info.Date
-		rel, _, err := firstDeliveredRelease(repo, rels, worker.UnreleasedCommit{SHA: c.info.SHA, Title: title, At: &at}, contains, files, histories)
+	}
+	return out, nil
+}
+
+// rangeOf reads the default branch's commits after the component's newest release tag.
+func (rc *repoClock) rangeOf(comp issues.ReleaseComponent) (*clockRange, error) {
+	tag := ""
+	if comp.TagPrefix != "" {
+		tag = issues.NewestReleaseTag(rc.tags, comp.TagPrefix)
+	}
+	if r, ok := rc.ranges[tag]; ok {
+		return r, nil
+	}
+	commits, err := issueGitHub.Between(rc.repo, tag, rc.branch)
+	if err != nil {
+		since := "since " + tag
+		if tag == "" {
+			since = "(no release tag)"
+		}
+		return nil, fmt.Errorf("read %s's %s commits %s to check its release clock: %w; try again", rc.repo, rc.branch, since, err)
+	}
+	r := &clockRange{tag: tag, in: map[string]bool{}, cancelled: cancelReverts(commits)}
+	for _, c := range commits {
+		r.in[c.SHA] = true
+		if !r.cancelled[c.SHA] && len(c.Parents) <= 1 && rc.clock.Judge(c.Message).Kept {
+			r.kept = append(r.kept, c)
+		}
+	}
+	rc.ranges[tag] = r
+	return r, nil
+}
+
+// ships says whether the commit's change to the component is in its newest release or in its next candidate, and
+// since when the clock reads the component.
+func (rc *repoClock) ships(c issues.CommitInfo, comp issues.ReleaseComponent) (bool, string, error) {
+	r, err := rc.rangeOf(comp)
+	if err != nil {
+		return false, "", err
+	}
+	since := "since " + r.tag
+	if r.tag == "" {
+		since = "(no release yet)"
+	}
+	if !r.in[c.SHA] || r.cancelled[c.SHA] {
+		return true, since, nil // in the release, or cancelled by a revert
+	}
+	for _, k := range r.kept {
+		files, ok := rc.files[k.SHA]
+		if !ok {
+			info, err := issueGitHub.Commit(rc.repo, k.SHA)
+			if err != nil {
+				return false, "", fmt.Errorf("read %s@%s to check %s's release clock: %w; try again", rc.repo, shortSHA(k.SHA), rc.repo, err)
+			}
+			for _, f := range info.Files {
+				files = append(files, f.Name)
+			}
+			rc.files[k.SHA] = files
+		}
+		if slices.ContainsFunc(files, comp.Matches) {
+			return true, since, nil
+		}
+	}
+	return false, since, nil
+}
+
+// problems judges one repo's landed commits on its default branch.
+func (rc *repoClock) problems(landed []issues.CommitInfo) ([]string, error) {
+	if err := rc.load(); err != nil {
+		return nil, err
+	}
+	for _, c := range landed {
+		var files []string
+		for _, f := range c.Files {
+			files = append(files, f.Name)
+		}
+		rc.files[c.SHA] = files
+	}
+	var bad []string
+	for _, c := range landed {
+		comps, err := rc.componentsOf(c)
 		if err != nil {
 			return nil, err
 		}
-		if rel != nil {
+		var unshipped []string
+		for _, comp := range comps {
+			ok, since, err := rc.ships(c, comp)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case ok:
+			case rc.byFolder:
+				unshipped = append(unshipped, fmt.Sprintf("top-level %s %s", comp.Name, since))
+			default:
+				unshipped = append(unshipped, fmt.Sprintf("%s %s (paths: %s)", comp.Name, since, strings.Join(comp.Paths, " ")))
+			}
+		}
+		if len(unshipped) == 0 {
 			continue
 		}
-		sort.Strings(unreleased)
-		bad = append(bad, fmt.Sprintf("- %s@%s %q: %s, and no kept commit after it releases %s", repo, c.info.SHA, title, verdicts[i].Reason, strings.Join(unreleased, ", ")))
+		bad = append(bad, fmt.Sprintf("- %s@%s %q: %s; no release has it, and no kept commit after the release changes: %s",
+			rc.repo, c.SHA, commitSubject(c.Message), rc.clock.Judge(c.Message).Reason, strings.Join(unshipped, "; ")))
 	}
 	if len(bad) == 0 {
 		return nil, nil
 	}
-	out := append([]string{fmt.Sprintf("%s's cliff.toml skips these landed commits, and no later kept commit or release ships their changes:", repo)}, bad...)
-	return append(out, fmt.Sprintf("%s's cliff.toml keeps commits that match: %s", repo, strings.Join(clock.Accepted(), "; "))), nil
+	out := append([]string{fmt.Sprintf("%s's cliff.toml skips these landed commits, and the release clock would not ship their changes:", rc.repo)}, bad...)
+	if rc.byFolder {
+		prefixes := strings.Join(rc.prefixes, ", ")
+		if prefixes == "" {
+			prefixes = "none"
+		}
+		out = append(out, fmt.Sprintf("%s lists no component paths in %s, so each top-level folder was judged as a component, against every release tag prefix (%s); its release clock may ship more than that.", rc.repo, issues.CandidateWorkflow, prefixes))
+	} else {
+		out = append(out, fmt.Sprintf("%s's components and their paths are read from %s.", rc.repo, issues.CandidateWorkflow))
+	}
+	return append(out, fmt.Sprintf("%s's cliff.toml keeps commits that match: %s", rc.repo, strings.Join(rc.clock.Accepted(), "; "))), nil
 }
 
-// cancelReverts follows the candidate script: newest first, a revert that nothing newer has cancelled cancels each
-// landed commit it names, and both leave the judgement. Reverting a revert brings the first commit back.
-func cancelReverts(newestFirst []clockCommit) map[string]bool {
+// cancelReverts follows the candidate script over the commits after a release tag, newest first: a revert that nothing
+// newer has cancelled cancels each commit of the range it names, and both leave the judgement. Reverting a revert
+// brings the first commit back.
+func cancelReverts(newestFirst []issues.CommitInfo) map[string]bool {
 	cancelled, skipped := map[string]bool{}, map[string]bool{}
 	for _, r := range newestFirst {
-		subject := commitSubject(r.info.Message)
-		if !revertSubject.MatchString(subject) || cancelled[r.info.SHA] {
+		subject := commitSubject(r.Message)
+		if !revertSubject.MatchString(subject) || cancelled[r.SHA] {
 			continue
 		}
 		var refs []string
-		for _, m := range revertedInMessage.FindAllStringSubmatch(r.info.Message, -1) {
+		for _, m := range revertedInMessage.FindAllStringSubmatch(r.Message, -1) {
 			refs = append(refs, m[1])
 		}
 		for _, m := range revertedInSubject.FindAllStringSubmatch(subject, -1) {
 			refs = append(refs, m[1])
 		}
 		for _, c := range newestFirst {
-			if c.info.SHA == r.info.SHA || !slices.ContainsFunc(refs, func(ref string) bool { return namesCommit(ref, c.info.SHA) }) {
+			if c.SHA == r.SHA || !slices.ContainsFunc(refs, func(ref string) bool { return namesCommit(ref, c.SHA) }) {
 				continue
 			}
-			cancelled[c.info.SHA] = true
-			skipped[c.info.SHA], skipped[r.info.SHA] = true, true
+			cancelled[c.SHA] = true
+			skipped[c.SHA], skipped[r.SHA] = true, true
 		}
 	}
 	return skipped

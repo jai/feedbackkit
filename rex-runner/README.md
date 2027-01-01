@@ -171,16 +171,19 @@ roll back.
 - **Gates.** `delegate` and `spawn` refuse a chat whose triage is pending. `report --status done` refuses a bug chat
   until a commit that says `Refs owner/repo#N` changes a test file, unless `--no-fix-reason "..."` says why there is
   no fix. Chats from before issue tracking have no triage and pass.
-- **Release clock.** In a repo whose default branch has a `cliff.toml`, `report --status done` also judges the
-  chat's fix commits on that branch, merges aside, as git-cliff 2.14.2 would with that file. A revert that names a
-  landed commit cancels both, as the candidate script does. A commit git-cliff skips (a plain subject, or a type the
-  file does not keep) that changes a shipped file (anything but tests, the top-level `docs/`, root-level `*.md` and
-  `.github/`) is refused, unless its change still ships: in each top-level directory it changed, a later kept commit
-  changes that directory or a shared root (`Makefile`, `cliff.toml`, `.github/workflows`), or a release already
-  delivers it. The refusal names each commit's full SHA, subject, reason and unreleased directories, and the patterns
-  the file keeps. `replace_command` preprocessors are left out (they only make more commits release). A `cliff.toml`,
-  branch or release list that cannot be read refuses with "try again"; a `[git]` setting the check does not follow
-  refuses and names it; a repo without a `cliff.toml` is not checked.
+- **Release clock.** In a repo whose default branch has a `cliff.toml`, `report --status done` also asks the
+  release clock's own question of the chat's fix commits on that branch, merges aside, for each component a commit
+  changes. The components and their paths come from `.github/workflows/generate-release-candidate.yml`: a job matrix
+  of `component`, `tag` and `paths`, or shell case arms of `--include-path` globs (in the workflow or a script it
+  sources, with `<component>-v` tags). A change to a component ships when the component's newest release tag
+  (`<tag>X.Y.Z`, by version) has the commit, or when a commit that git-cliff 2.14.2 keeps with that `cliff.toml`,
+  anyone's, changes the component's paths after that tag. Reverts after the tag cancel as the candidate script
+  cancels them. A file in no component is not judged. A repo whose workflow lists no paths is judged by top-level
+  folder, against each release tag prefix, and the refusal says so. The refusal names each commit's full SHA,
+  subject, reason and unshipped components, and the patterns the file keeps. `replace_command` preprocessors are
+  left out (they only make more commits release). A file, branch, tag or commit that cannot be read refuses with
+  "try again"; a setting the check does not follow refuses and names it; a repo without a `cliff.toml` is not
+  checked.
 - **Closing.** Every 10 minutes `serve` retries pending triage and closes each issue once a commit that references
   it is in a release, none on the default branch waits for one, and no run of the chat (`<chat>` or `<chat>_x`) is
   active or blocked, with a `Fixed in <tag>` comment. A fix that ships in steps stays open until its run reports done.
