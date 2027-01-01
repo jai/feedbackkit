@@ -201,6 +201,7 @@ func TestIssue213ARunMayReleaseWhileTheWatchdogCanRetryIt(t *testing.T) {
 		{Status: "completed", Conclusion: "failure", Attempt: 2, UpdatedAt: now}:                         false,
 		{Status: "completed", Conclusion: "success", Attempt: 1, UpdatedAt: now}:                         false,
 		{Status: "completed", Conclusion: "skipped", Attempt: 1, UpdatedAt: now}:                         false,
+		{Status: "completed", Conclusion: "startup_failure", Attempt: 1, UpdatedAt: now}:                 true,
 	} {
 		if got := run.MayRelease(now); got != want {
 			t.Errorf("%+v: %v, want %v", run, got, want)

@@ -231,12 +231,15 @@ func readMacBudget(api API, repo string, pool MacPool, guard bool) (macBudget, e
 
 func listMacCandidates(api API, repo string) ([]activeRun, error) {
 	var candidates []activeRun
-	// Read queued first. A run that moves to in_progress between pages still
+	// Read the earliest states first, in the order a run moves through them
+	// (requested, then queued). A run that moves on between lists still
 	// consumes one slot, and the guard checks its current state again.
-	for _, status := range []runStatus{queued, waiting, requested, pending, inProgress} {
+	for _, status := range []runStatus{requested, queued, waiting, pending, inProgress} {
+		read := 0
 		for page := 1; ; page++ {
 			var list struct {
-				Runs []activeRun `json:"workflow_runs"`
+				Total int         `json:"total_count"`
+				Runs  []activeRun `json:"workflow_runs"`
 			}
 			path := fmt.Sprintf("repos/%s/actions/runs?status=%s&per_page=100&page=%d", repo, status, page)
 			if err := getJSON(api, path, &list); err != nil {
@@ -249,7 +252,12 @@ func listMacCandidates(api API, repo string) ([]activeRun, error) {
 			}
 			// A short page is the end. GitHub's total_count for a status-filtered list lags while runs change
 			// state, so it cannot say the list is complete.
+			read += len(list.Runs)
 			if len(list.Runs) < 100 {
+				// Leave a trace of the lag without acting on it.
+				if list.Total > read {
+					log.Printf("Mac budget: %s: %s runs: total_count %d, %d listed; reading the list as complete", repo, status, list.Total, read)
+				}
 				break
 			}
 			if page >= 10 {

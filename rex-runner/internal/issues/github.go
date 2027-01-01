@@ -79,13 +79,13 @@ type WorkflowRun struct {
 const RetryWindow = 30 * time.Minute
 
 // MayRelease says whether a candidate's release run can still release it: it is queued or in progress, or its first
-// attempt failed, was cancelled or timed out within RetryWindow, so the watchdog re-runs it.
+// attempt failed, failed to start, was cancelled or timed out within RetryWindow, so the watchdog re-runs it.
 func (r WorkflowRun) MayRelease(now time.Time) bool {
 	if r.Status != "completed" {
 		return true
 	}
 	switch r.Conclusion {
-	case "failure", "cancelled", "timed_out":
+	case "failure", "cancelled", "timed_out", "startup_failure":
 		return r.Attempt == 1 && now.Sub(r.UpdatedAt) < RetryWindow
 	}
 	return false
