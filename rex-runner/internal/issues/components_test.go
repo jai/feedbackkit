@@ -116,3 +116,41 @@ func TestIssue213ReleaseTagsAreReadAsTheCandidateScriptReadsThem(t *testing.T) {
 		t.Errorf("prefixes %v", got)
 	}
 }
+
+func TestIssue213AComponentTheReaderMayMissIsAnError(t *testing.T) {
+	if _, err := ReleaseComponents([]byte("jobs:\n  c:\n    strategy:\n      matrix:\n        include:\n          - component: ios\n            tag: ios-v\n            paths: app\n          - component: worker\n            paths: ${{ inputs.paths }}\n"), nil); err != nil {
+		t.Errorf("a templated path is still a path: %v", err)
+	}
+	if _, err := ReleaseComponents([]byte("jobs:\n  c:\n    strategy:\n      matrix:\n        include:\n          - component: ios\n            paths: app\n          - component: worker\n"), nil); err == nil || !strings.Contains(err.Error(), "worker gives no paths") {
+		t.Errorf("a component without paths: %v", err)
+	}
+	arms := "jobs:\n  c:\n    steps:\n      - run: |\n          case $c in\n          ios) paths=(--include-path 'ios/**') ;;\n          mac|tv) paths=(--include-path 'mac/**') ;;\n          esac\n"
+	if _, err := ReleaseComponents([]byte(arms), nil); err == nil || !strings.Contains(err.Error(), "list 2 --include-path, and this check reads 1") {
+		t.Errorf("an arm in another shape: %v", err)
+	}
+}
+
+func TestIssue213PendingCandidatesAreNewerThanTheRelease(t *testing.T) {
+	tags := []string{"v0.61.11", "rc-prkit-v0.61.11-da91407", "rc-prkit-v0.61.12-0f3cf87", "rc-prkit-v0.61.12-1234abc", "rc-ios-v0.61.13-0f3cf87", "ios-v0.61.12", "rc-ios-v0.61.12-0f3cf87", "rc-worker-v0.53.6-6a60af9", "worker-v0.53.6"}
+	for _, c := range []struct {
+		name, release, prefix string
+		want                  []string
+	}{
+		{"prkit", "v0.61.11", "v", []string{"rc-prkit-v0.61.12-0f3cf87", "rc-prkit-v0.61.12-1234abc"}},
+		{"ios", "ios-v0.61.12", "ios-v", []string{"rc-ios-v0.61.13-0f3cf87"}},
+		{"worker", "worker-v0.53.6", "worker-v", nil},
+		{"tv", "", "tv-v", nil},
+	} {
+		if got := PendingCandidates(tags, c.name, c.release, c.prefix); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if got := PendingCandidates([]string{"rc-tv-v0.1.0-abc1234"}, "tv", "", "tv-v"); !slices.Equal(got, []string{"rc-tv-v0.1.0-abc1234"}) {
+		t.Errorf("a first candidate: %v", got)
+	}
+	for path, want := range map[string]string{"worker/alpha/**": "worker/alpha", "hosts/*/beta.json": "hosts", "go.mod": "go.mod", "PRKit/": "PRKit", "*.md": ""} {
+		if got, _ := Literal(path); got != want {
+			t.Errorf("%s: %q, want %q", path, got, want)
+		}
+	}
+}

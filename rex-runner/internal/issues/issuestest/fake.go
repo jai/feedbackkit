@@ -46,8 +46,11 @@ type GitHub struct {
 	TagSHAs     map[string]map[string]string
 	FailTags    error
 	FailBetween error
-	added       []string // "repo@sha", in the order added
-	nextIssue   map[string]int
+	// CommitCalls counts Commit reads; TouchingCalls counts Touching calls.
+	CommitCalls   int
+	TouchingCalls int
+	added         []string // "repo@sha", in the order added
+	nextIssue     map[string]int
 }
 
 // FakeIssue is one issue as the fake keeps it.
@@ -295,6 +298,7 @@ func (g *GitHub) Referencing(repo string, n int) ([]issues.CommitRef, error) {
 func (g *GitHub) Commit(repo, sha string) (issues.CommitInfo, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.CommitCalls++
 	c, ok := g.Commits[repo+"@"+sha]
 	if !ok {
 		return issues.CommitInfo{}, errors.New("no such commit")
@@ -320,6 +324,9 @@ func (g *GitHub) OnBranch(repo, branch, sha string) (bool, int, error) {
 	defer g.mu.Unlock()
 	if g.FailOnBranch != nil {
 		return false, 0, g.FailOnBranch
+	}
+	if tagged, ok := g.TagSHAs[repo][sha]; ok {
+		sha = tagged
 	}
 	key := repo + "@" + sha
 	if g.OffBranch[key] || branch != "main" {
@@ -383,6 +390,28 @@ func (g *GitHub) Between(repo, base, head string) ([]issues.CommitInfo, error) {
 		c := g.Commits[k]
 		c.Files = nil
 		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (g *GitHub) Touching(repo, branch, path string, within func(sha string) bool) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.TouchingCalls++
+	var out []string
+	for i := len(g.added) - 1; i >= 0; i-- {
+		k := g.added[i]
+		if !strings.HasPrefix(k, repo+"@") || g.OffBranch[k] {
+			continue
+		}
+		c := g.Commits[k]
+		if !slices.ContainsFunc(c.Files, func(f issues.File) bool { return f.Name == path || strings.HasPrefix(f.Name, path+"/") }) {
+			continue
+		}
+		if !within(c.SHA) {
+			break
+		}
+		out = append(out, c.SHA)
 	}
 	return out, nil
 }

@@ -322,7 +322,7 @@ func TestIssue213UnreadableOrUnsupportedCliffTomlRefuses(t *testing.T) {
 
 	// A commit that names the issue and that GitHub does not serve is not left out.
 	b.gh.Refs["owner/repo#1"] = append(b.gh.Refs["owner/repo#1"], issues.CommitRef{Repo: "owner/repo", SHA: strings.Repeat("d", 40)})
-	wantRefused(t, b.done(), "owner/repo@dddddddddddd", "no such commit", "try again")
+	wantRefused(t, b.done(), "owner/repo@dddddddddddd", "no such commit", "try again", `--no-fix-reason "<why the fix ships>"`)
 }
 
 func TestIssue213BuildersAreToldTheCommitSubjectRule(t *testing.T) {
@@ -355,11 +355,79 @@ func TestIssue213AFileInNoComponentIsNotJudged(t *testing.T) {
 	b.land('a', "Keep the self-host template quiet", "deploy/wrangler.template.jsonc", "worker/test/config.test.ts")
 	b.land('b', "fix(worker): release it", "worker/src/config.ts")
 	wantAccepted(t, b.done())
-	// A test in a component's paths ships with it.
+	// A test in a component's paths ships with it, and needs no release of its own.
 	b = releaseClockBug(t, prhubCliff(t))
 	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
-	fixture := b.land('a', "test(worker): pin the contract fixture", "PRKit/Tests/PRContractFixtures/Fixtures/approve.json")
-	wantRefused(t, b.done(), fixture, "worker (no release yet)", "ios (no release yet)", "prkit (no release yet)")
+	b.land('a', "test(worker): pin the contract fixture", "PRKit/Tests/PRContractFixtures/Fixtures/approve.json", "worker/test/contract.test.ts")
+	wantAccepted(t, b.done())
+}
+
+func TestIssue213TestCIAndDocsInComponentPathsNeedNoRelease(t *testing.T) {
+	// In prhub, .github/workflows and Makefile are in every component's paths, and tests sit inside component folders.
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.land('a', "test(worker): cover Save", "worker/test/save.test.ts")
+	b.land('b', "fix(worker): keep the Save form open", "worker/src/save.ts")
+	b.land('c', "ci: run the Save test", ".github/workflows/worker.yml")
+	b.land('d', "docs(worker): say how Save retries", "worker/README.md", "docs/save.md")
+	wantAccepted(t, b.done())
+	// A test-only landing after a release needs none either.
+	b = releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.2.0", b.other('a', "fix(worker): retry Save", "worker/src/save.ts"))
+	b.land('b', "test(worker): cover the Save retry", "worker/test/save.test.ts")
+	wantAccepted(t, b.done())
+}
+
+func TestIssue213ACommitAfterACandidateBeingReleasedIsRefused(t *testing.T) {
+	// A kept commit is cut as a candidate; a plain commit lands while that candidate is released. The release tags
+	// the candidate's commit, so nothing kept carries the plain one.
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.1.0", b.other('a', "fix(worker): first Save", "worker/src/save.ts"))
+	fix := b.other('b', "fix(worker): retry Save", "worker/src/save.ts")
+	b.tag("rc-worker-v0.1.1-bbbbbbb", fix)
+	plain := b.land('c', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+	wantRefused(t, b.done(), plain, "worker since the candidate rc-worker-v0.1.1-bbbbbbb, not released yet")
+	// A kept commit after the candidate carries it into the next one.
+	b.other('d', "fix(worker): keep the retry quiet", "worker/src/retry.ts")
+	wantAccepted(t, b.done())
+
+	// A plain commit the candidate already has rides it.
+	b = releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.1.0", b.other('a', "fix(worker): first Save", "worker/src/save.ts"))
+	b.land('b', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+	fix = b.other('c', "fix(worker): retry Save", "worker/src/save.ts")
+	b.tag("rc-worker-v0.1.1-ccccccc", fix)
+	wantAccepted(t, b.done())
+	// A candidate that is not newer than the release is done with.
+	b.tag("worker-v0.1.1", fix)
+	b.tag("rc-worker-v0.1.1-ccccccc", fix)
+	plain = b.land('d', "Keep it open on retry", "worker/src/form.ts")
+	wantRefused(t, b.done(), plain, "worker since worker-v0.1.1 ")
+}
+
+func TestIssue213AStaleComponentIsReadByPath(t *testing.T) {
+	// Many kept commits since the component's release, none of them on its paths: GitHub lists the commits on each
+	// path, rather than the check reading every kept commit's files.
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.1.0", b.other('0', "fix(worker): first Save", "worker/src/save.ts"))
+	plain := b.land('1', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+	for i := range 30 {
+		b.other(byte('A'+i), fmt.Sprintf("fix(ios): step %d", i), "app/Step.swift")
+	}
+	calls := b.gh.CommitCalls
+	wantRefused(t, b.done(), plain, "worker since worker-v0.1.0")
+	if n := b.gh.CommitCalls - calls; n > 5 {
+		t.Errorf("%d commit reads", n)
+	}
+	if b.gh.TouchingCalls == 0 {
+		t.Error("the component's paths were not listed")
+	}
+	b.other('a', "fix(worker): keep the form quiet", "deploy/hosted/wrangler.jsonc")
+	wantAccepted(t, b.done())
 }
 
 // caseArmWorkflow sources a script of shell case arms, one repo's shape: two components under one top-level folder.
@@ -403,8 +471,8 @@ func TestIssue213ComponentsSplitUnderOneFolderAreJudgedApart(t *testing.T) {
 }
 
 // TestIssue213TheReplayedLandingIsAccepted replays jai/prhub#213's landing as the default branch stood when its done
-// report ran (01:40 UTC on 1 January): ios-v0.61.12 has 25d9e42's app and PRKit change, other chats' fix(prkit)
-// commits after v0.61.11 ship its PRKit change for prkit, 6a60af9's fix(worker) ships every Worker change, and the
+// report ran (01:40 UTC on 1 January): ios-v0.61.12 has 25d9e42's app and PRKit change, the prkit candidate
+// rc-prkit-v0.61.12-0f3cf87, then being released, has its PRKit change, 6a60af9's fix(worker) ships every Worker change, and the
 // self-host template is in no component.
 func TestIssue213TheReplayedLandingIsAccepted(t *testing.T) {
 	var landing struct {
@@ -457,8 +525,9 @@ func TestIssue213TheReplayedLandingIsAccepted(t *testing.T) {
 
 	// Before 6a60af9, the Worker changes had no kept commit, and the gate names each, for worker alone.
 	err := replay("f2b6e25")
-	wantRefused(t, err, "25d9e42140a09210f21deb2eade85ea3655f66ab", "a6b1d9a", "ea0e122", "f2b6e25", "worker since worker-v0.53.5")
-	for _, not := range []string{"ios ", "prkit ", "99fee2b", "4a99bdf", "dbb4d66", "top-level"} {
+	wantRefused(t, err, "25d9e42140a09210f21deb2eade85ea3655f66ab", "a6b1d9a", "f2b6e25", "worker since worker-v0.53.5")
+	// ea0e122 changes only a Worker test.
+	for _, not := range []string{"ios ", "prkit ", "99fee2b", "4a99bdf", "dbb4d66", "ea0e122", "top-level", "not released yet"} {
 		if strings.Contains(err.Error(), not) {
 			t.Errorf("refusal names %q:\n%v", not, err)
 		}

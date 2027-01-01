@@ -177,9 +177,13 @@ roll back.
   of `component`, `tag` and `paths`, or shell case arms of `--include-path` globs (in the workflow or a script it
   sources, with `<component>-v` tags). A change to a component ships when the component's newest release tag
   (`<tag>X.Y.Z`, by version) has the commit, or when a commit that git-cliff 2.14.2 keeps with that `cliff.toml`,
-  anyone's, changes the component's paths after that tag. Reverts after the tag cancel as the candidate script
-  cancels them. A file in no component is not judged. A repo whose workflow lists no paths is judged by top-level
-  folder, against each release tag prefix, and the refusal says so. The refusal names each commit's full SHA,
+  anyone's, changes the component's paths after that tag. While a candidate (`rc-<component>-vX.Y.Z-<hash>`, newer
+  than the release) is being released, the candidate takes the tag's place. Tests, `.github/`, `docs/` and root
+  Markdown files inside component paths ship with a release but need none of their own. Reverts after the tag cancel as the candidate script
+  cancels them. A file in no component is not judged. A repo whose workflow lists no paths (feedbackkit's
+  `kit-release.sh`, and repos whose clock runs git-cliff on the whole repo) is judged by top-level folder, against
+  each release tag prefix, and the refusal says so. A workflow that may list a component the check cannot read
+  refuses. The refusal names each commit's full SHA,
   subject, reason and unshipped components, and the patterns the file keeps. `replace_command` preprocessors are
   left out (they only make more commits release). A file, branch, tag or commit that cannot be read refuses with
   "try again"; a setting the check does not follow refuses and names it; a repo without a `cliff.toml` is not

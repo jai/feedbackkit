@@ -1,11 +1,15 @@
 {
- "about": "jai/prhub#213's landing, as jai/prhub's default branch stood at 01:40 UTC on 2027-01-01 when the done report ran: the commits after worker-v0.53.5 (the oldest of the components' newest release tags), their files, and the tags then. Co-Authored-By trailers are left out.",
+ "about": "jai/prhub#213's landing, as jai/prhub's default branch stood at 01:40 UTC on 2027-01-01 when the done report ran: the commits after worker-v0.53.5 (the oldest of the components' newest release tags), their files, and the tags then (release tags, and the candidate tags cut by then: rc-worker-v0.53.6-6a60af9 came at 03:00). Co-Authored-By trailers are left out.",
  "base": "38a83adcd7207148c77ccd6f709c7f6cc16cbb3b",
  "tags": {
   "worker-v0.53.5": "38a83adcd7207148c77ccd6f709c7f6cc16cbb3b",
   "v0.61.11": "da9140756a2383f21699d4f436ef592bd4a6ebcf",
   "ios-v0.61.12": "0f3cf87b141aabdb5c9a1d5fe303b72ee9410d37",
-  "rc-prkit-v0.61.12-0f3cf87": "0f3cf87b141aabdb5c9a1d5fe303b72ee9410d37"
+  "rc-prkit-v0.61.12-0f3cf87": "0f3cf87b141aabdb5c9a1d5fe303b72ee9410d37",
+  "rc-ios-v0.61.11-da91407": "da9140756a2383f21699d4f436ef592bd4a6ebcf",
+  "rc-ios-v0.61.12-0f3cf87": "0f3cf87b141aabdb5c9a1d5fe303b72ee9410d37",
+  "rc-prkit-v0.61.11-da91407": "da9140756a2383f21699d4f436ef592bd4a6ebcf",
+  "rc-worker-v0.53.5-38a83ad": "38a83adcd7207148c77ccd6f709c7f6cc16cbb3b"
  },
  "commits": [
   {

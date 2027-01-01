@@ -57,6 +57,9 @@ type GitHub interface {
 	// Between lists the commits on head that base does not have, newest first, with their messages and parents but
 	// not their files; with no base, every commit on head. A list too long to read whole is an error.
 	Between(repo, base, head string) ([]CommitInfo, error)
+	// Touching lists the SHAs of the branch's commits that change the file or folder at path, newest first, up to the
+	// first that within rejects. A list too long to read whole is an error.
+	Touching(repo, branch, path string, within func(sha string) bool) ([]string, error)
 }
 
 // Issue is one GitHub issue.
@@ -425,12 +428,19 @@ func (g GH) BranchCommits(repo string, since time.Time) ([]CommitInfo, error) {
 					Date string `json:"date"`
 				} `json:"committer"`
 			} `json:"commit"`
+			Parents []struct {
+				SHA string `json:"sha"`
+			} `json:"parents"`
 		}
 		if err := g.call(repo, "GET", "repos/"+repo+"/commits?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
 		}
 		for _, c := range list {
-			out = append(out, CommitInfo{Repo: repo, SHA: c.SHA, Message: c.Commit.Message, Date: c.Commit.Committer.Date})
+			info := CommitInfo{Repo: repo, SHA: c.SHA, Message: c.Commit.Message, Date: c.Commit.Committer.Date}
+			for _, p := range c.Parents {
+				info.Parents = append(info.Parents, p.SHA)
+			}
+			out = append(out, info)
 		}
 		if len(list) < 100 {
 			return out, nil
@@ -576,4 +586,34 @@ func (g GH) Between(repo, base, head string) ([]CommitInfo, error) {
 		}
 	}
 	return nil, fmt.Errorf("compare %s...%s in %s: more than %d commits", base, head, repo, maxComparePages*100)
+}
+
+// maxTouchingPages bounds Touching to 1,000 commits.
+const maxTouchingPages = 10
+
+func (g GH) Touching(repo, branch, path string, within func(sha string) bool) ([]string, error) {
+	var out []string
+	for page := 1; page <= maxTouchingPages; page++ {
+		q := url.Values{}
+		q.Set("sha", branch)
+		q.Set("path", path)
+		q.Set("per_page", "100")
+		q.Set("page", strconv.Itoa(page))
+		var list []struct {
+			SHA string `json:"sha"`
+		}
+		if err := g.call(repo, "GET", "repos/"+repo+"/commits?"+q.Encode(), nil, &list); err != nil {
+			return nil, err
+		}
+		for _, c := range list {
+			if !within(c.SHA) {
+				return out, nil
+			}
+			out = append(out, c.SHA)
+		}
+		if len(list) < 100 {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("%s's %s has more than %d commits that change %s", repo, branch, maxTouchingPages*100, path)
 }

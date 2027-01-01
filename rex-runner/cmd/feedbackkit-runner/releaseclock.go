@@ -88,7 +88,7 @@ func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo, unre
 		}
 		for _, u := range unread {
 			if u.ref.Repo == repo {
-				return fmt.Errorf("read %s@%s, which may fix the issue, to check %s's release clock: %w; try again", repo, shortSHA(u.ref.SHA), repo, u.err)
+				return fmt.Errorf("read %s@%s, which may fix the issue, to check %s's release clock: %w; try again. If GitHub keeps failing it, and the fix ships anyway, report done with --no-fix-reason \"<why the fix ships>\"", repo, shortSHA(u.ref.SHA), repo, u.err)
 			}
 		}
 		branch, err := issueGitHub.DefaultBranch(repo)
@@ -149,7 +149,8 @@ type repoClock struct {
 // clockRange is what the release clock reads for a component: the default branch's commits after its newest release
 // tag.
 type clockRange struct {
-	tag       string
+	tag       string // the newest release tag, or a newer candidate tag; "" for none
+	candidate bool
 	in        map[string]bool
 	cancelled map[string]bool
 	kept      []issues.CommitInfo // not cancelled, not merges, kept by the cliff.toml; newest first
@@ -194,8 +195,9 @@ func (rc *repoClock) load() error {
 func (rc *repoClock) componentsOf(c issues.CommitInfo) ([]issues.ReleaseComponent, error) {
 	var out []issues.ReleaseComponent
 	if !rc.byFolder {
+		// A test, CI or docs file in a component's paths ships with it, but does not need a release of its own.
 		for _, comp := range rc.components {
-			if slices.ContainsFunc(c.Files, func(f issues.File) bool { return comp.Matches(f.Name) }) {
+			if slices.ContainsFunc(c.Files, func(f issues.File) bool { return shippedFile(f.Name) && comp.Matches(f.Name) }) {
 				out = append(out, comp)
 			}
 		}
@@ -220,16 +222,38 @@ func (rc *repoClock) componentsOf(c issues.CommitInfo) ([]issues.ReleaseComponen
 	return out, nil
 }
 
-// rangeOf reads the default branch's commits after the component's newest release tag.
+// rangeOf reads the default branch's commits after the component's newest release tag, or after a newer candidate
+// tag: while a candidate is cut and not released, the release will tag the candidate's commit, so a commit after it
+// ships only with a kept commit after it.
 func (rc *repoClock) rangeOf(comp issues.ReleaseComponent) (*clockRange, error) {
-	tag := ""
+	tag, candidate := "", false
 	if comp.TagPrefix != "" {
 		tag = issues.NewestReleaseTag(rc.tags, comp.TagPrefix)
+	}
+	if pending := issues.PendingCandidates(rc.tags, comp.Name, tag, comp.TagPrefix); len(pending) > 0 {
+		// Candidates of one version can be cut on several commits: the newest on the branch is the one the release
+		// runs, or will run, on.
+		best, bestAfter := "", -1
+		for _, p := range pending {
+			on, after, err := issueGitHub.OnBranch(rc.repo, rc.branch, p)
+			if err != nil {
+				return nil, fmt.Errorf("check whether %s's candidate %s is on %s: %w; try again", rc.repo, p, rc.branch, err)
+			}
+			if on && (bestAfter < 0 || after < bestAfter) {
+				best, bestAfter = p, after
+			}
+		}
+		if best != "" {
+			tag, candidate = best, true
+		}
 	}
 	if r, ok := rc.ranges[tag]; ok {
 		return r, nil
 	}
 	commits, err := issueGitHub.Between(rc.repo, tag, rc.branch)
+	if errors.Is(err, issues.ErrBranchTruncated) {
+		return nil, fmt.Errorf("%s's %s has no release tag for %s and more commits than the check can read, so it cannot tell whether the release clock ships the fix: when the fix ships anyway, report done with --no-fix-reason \"<why the fix ships>\"", rc.repo, rc.branch, comp.Name)
+	}
 	if err != nil {
 		since := "since " + tag
 		if tag == "" {
@@ -237,7 +261,7 @@ func (rc *repoClock) rangeOf(comp issues.ReleaseComponent) (*clockRange, error) 
 		}
 		return nil, fmt.Errorf("read %s's %s commits %s to check its release clock: %w; try again", rc.repo, rc.branch, since, err)
 	}
-	r := &clockRange{tag: tag, in: map[string]bool{}, cancelled: cancelReverts(commits)}
+	r := &clockRange{tag: tag, candidate: candidate, in: map[string]bool{}, cancelled: cancelReverts(commits)}
 	for _, c := range commits {
 		r.in[c.SHA] = true
 		if !r.cancelled[c.SHA] && len(c.Parents) <= 1 && rc.clock.Judge(c.Message).Kept {
@@ -248,37 +272,85 @@ func (rc *repoClock) rangeOf(comp issues.ReleaseComponent) (*clockRange, error) 
 	return r, nil
 }
 
-// ships says whether the commit's change to the component is in its newest release or in its next candidate, and
-// since when the clock reads the component.
+// maxKeptReads bounds the kept commits whose files are read one by one; past it, GitHub lists the commits that
+// change each of the component's paths.
+const maxKeptReads = 20
+
+// ships says whether the commit's change to the component is in its newest release or candidate, or in its next
+// candidate, and since when the clock reads the component.
 func (rc *repoClock) ships(c issues.CommitInfo, comp issues.ReleaseComponent) (bool, string, error) {
 	r, err := rc.rangeOf(comp)
 	if err != nil {
 		return false, "", err
 	}
 	since := "since " + r.tag
-	if r.tag == "" {
+	switch {
+	case r.tag == "":
 		since = "(no release yet)"
+	case r.candidate:
+		since = "since the candidate " + r.tag + ", not released yet"
 	}
 	if !r.in[c.SHA] || r.cancelled[c.SHA] {
-		return true, since, nil // in the release, or cancelled by a revert
+		return true, since, nil // in the release or candidate, or cancelled by a revert
 	}
-	for _, k := range r.kept {
-		files, ok := rc.files[k.SHA]
-		if !ok {
-			info, err := issueGitHub.Commit(rc.repo, k.SHA)
-			if err != nil {
-				return false, "", fmt.Errorf("read %s@%s to check %s's release clock: %w; try again", rc.repo, shortSHA(k.SHA), rc.repo, err)
-			}
-			for _, f := range info.Files {
-				files = append(files, f.Name)
-			}
-			rc.files[k.SHA] = files
+	kept := r.kept
+	if len(kept) > maxKeptReads {
+		if kept, err = rc.keptTouching(r, comp); err != nil {
+			return false, "", err
+		}
+	}
+	for _, k := range kept {
+		files, err := rc.filesOf(k.SHA)
+		if err != nil {
+			return false, "", err
 		}
 		if slices.ContainsFunc(files, comp.Matches) {
 			return true, since, nil
 		}
 	}
 	return false, since, nil
+}
+
+// keptTouching narrows a long range's kept commits to those that change a file or folder under one of the
+// component's paths, as GitHub lists them.
+func (rc *repoClock) keptTouching(r *clockRange, comp issues.ReleaseComponent) ([]issues.CommitInfo, error) {
+	touching := map[string]bool{}
+	for _, p := range comp.Paths {
+		lit, _ := issues.Literal(p)
+		if lit == "" {
+			return nil, fmt.Errorf("%s's component %s has the path %q, which names no folder, and %d kept commits after %s are too many to read one by one: when the fix ships anyway, report done with --no-fix-reason \"<why the fix ships>\"", rc.repo, comp.Name, p, len(r.kept), r.tag)
+		}
+		shas, err := issueGitHub.Touching(rc.repo, rc.branch, lit, func(sha string) bool { return r.in[sha] })
+		if err != nil {
+			return nil, fmt.Errorf("list %s's commits that change %s to check its release clock: %w; try again", rc.repo, lit, err)
+		}
+		for _, sha := range shas {
+			touching[sha] = true
+		}
+	}
+	var out []issues.CommitInfo
+	for _, k := range r.kept {
+		if touching[k.SHA] {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+func (rc *repoClock) filesOf(sha string) ([]string, error) {
+	if files, ok := rc.files[sha]; ok {
+		return files, nil
+	}
+	info, err := issueGitHub.Commit(rc.repo, sha)
+	if err != nil {
+		return nil, fmt.Errorf("read %s@%s to check %s's release clock: %w; try again", rc.repo, shortSHA(sha), rc.repo, err)
+	}
+	var files []string
+	for _, f := range info.Files {
+		files = append(files, f.Name)
+	}
+	rc.files[sha] = files
+	return files, nil
 }
 
 // problems judges one repo's landed commits on its default branch.

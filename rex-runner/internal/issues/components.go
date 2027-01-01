@@ -3,6 +3,7 @@ package issues
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -111,8 +112,11 @@ func ReleaseComponents(workflow []byte, read func(path string) ([]byte, error)) 
 				}
 			}
 		}
-		if name == "" || len(paths) == 0 {
+		if name == "" {
 			continue
+		}
+		if len(paths) == 0 {
+			return nil, fmt.Errorf("%s: matrix component %s gives no paths this check can read", CandidateWorkflow, name)
 		}
 		prefix, _ := entry["tag"].(string)
 		if prefix == "" {
@@ -136,12 +140,15 @@ func ReleaseComponents(workflow []byte, read func(path string) ([]byte, error)) 
 		texts = append(texts, string(raw))
 	}
 	seen := map[string]bool{}
+	listed, captured := 0, 0
 	for _, text := range texts {
+		listed += len(includePath.FindAllStringIndex(text, -1))
 		for _, arm := range caseArm.FindAllStringSubmatch(text, -1) {
 			var paths []string
 			for _, p := range includePath.FindAllStringSubmatch(arm[2], -1) {
 				paths = append(paths, p[1]+p[2]+p[3])
 			}
+			captured += len(paths)
 			if len(paths) == 0 || seen[arm[1]] {
 				continue
 			}
@@ -152,6 +159,10 @@ func ReleaseComponents(workflow []byte, read func(path string) ([]byte, error)) 
 			}
 			out = append(out, c)
 		}
+	}
+	// An arm in a shape this reader misses (a|b), or one split across lines) would leave its files in no component.
+	if len(out) > 0 && listed > captured {
+		return nil, fmt.Errorf("%s and the scripts it sources list %d --include-path, and this check reads %d of them as component paths", CandidateWorkflow, listed, captured)
 	}
 	return out, nil
 }
@@ -191,11 +202,52 @@ func NewestReleaseTag(tags []string, prefix string) string {
 			continue
 		}
 		v := [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}
-		if v[0] > bestV[0] || v[0] == bestV[0] && (v[1] > bestV[1] || v[1] == bestV[1] && v[2] > bestV[2]) {
+		if newer(v, bestV) {
 			best, bestV = t, v
 		}
 	}
 	return best
+}
+
+// PendingCandidates are the candidate tags, rc-<component>-vX.Y.Z-<hash>, of the highest version above the newest
+// release's (release, with prefix): a candidate cut and not released yet. Several candidates can share a version.
+func PendingCandidates(tags []string, component, release, prefix string) []string {
+	floor := [3]int{-1, -1, -1}
+	if m := version.FindStringSubmatch(strings.TrimPrefix(release, prefix)); release != "" && m != nil {
+		floor = [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}
+	}
+	rc := regexp.MustCompile(`^rc-` + regexp.QuoteMeta(component) + `-v(\d+)\.(\d+)\.(\d+)-[0-9a-f]+$`)
+	var out []string
+	best := floor
+	for _, t := range tags {
+		m := rc.FindStringSubmatch(t)
+		if m == nil {
+			continue
+		}
+		switch v := [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}; {
+		case newer(v, best):
+			best, out = v, []string{t}
+		case v == best && len(out) > 0:
+			out = append(out, t)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func newer(a, b [3]int) bool {
+	return a[0] > b[0] || a[0] == b[0] && (a[1] > b[1] || a[1] == b[1] && a[2] > b[2])
+}
+
+// Literal is the part of a component path before any glob: a file or folder that holds every file the path matches,
+// for asking GitHub which commits change it. Empty when the path starts with a glob.
+func Literal(path string) (literal string, exact bool) {
+	path = strings.TrimPrefix(path, "./")
+	i := strings.IndexAny(path, "*?[")
+	if i < 0 {
+		return strings.TrimSuffix(path, "/"), true
+	}
+	return strings.TrimSuffix(path[:strings.LastIndex(path[:i], "/")+1], "/"), false
 }
 
 // ReleaseTagPrefixes are the prefixes of the tags that are <prefix>X.Y.Z, with prefix ending in v or empty.
