@@ -132,7 +132,7 @@ func ReleaseComponents(workflow []byte, read func(path string) ([]byte, error)) 
 		return out, nil
 	}
 	texts := []string{stripShellComments(string(workflow))}
-	for _, m := range sourced.FindAllStringSubmatch(string(workflow), -1) {
+	for _, m := range sourced.FindAllStringSubmatch(texts[0], -1) {
 		raw, err := read(m[1])
 		if err != nil {
 			return nil, fmt.Errorf("read %s, which %s sources: %w", m[1], CandidateWorkflow, err)
@@ -212,19 +212,34 @@ func NewestReleaseTag(tags []string, prefix string) string {
 // Candidates are the candidate tags, rc-<component>-vX.Y.Z-<hash>, of any version above the newest release's
 // (release, with prefix), newest version first. Whether one is still being released is for GitHub to say.
 func Candidates(tags []string, component, release, prefix string) []string {
+	return candidatesWhere(tags, release, prefix, func(name string) bool { return name == component })
+}
+
+// FolderCandidates are Candidates for a repo judged by top-level folder, whose candidates are named after the repo's
+// kit (rc-kit-v..., rc-sdk-v...), not a folder: a candidate rc-<name>-v... goes with the release prefix <name>-v when
+// the repo has that prefix, and with v otherwise.
+func FolderCandidates(tags, prefixes []string, release, prefix string) []string {
+	return candidatesWhere(tags, release, prefix, func(name string) bool {
+		own := name + "-v"
+		return own == prefix || prefix == "v" && !slices.Contains(prefixes, own)
+	})
+}
+
+var candidateTag = regexp.MustCompile(`^rc-(.+)-v(\d+)\.(\d+)\.(\d+)-[0-9a-f]+$`)
+
+func candidatesWhere(tags []string, release, prefix string, named func(string) bool) []string {
 	floor := [3]int{-1, -1, -1}
 	if m := version.FindStringSubmatch(strings.TrimPrefix(release, prefix)); release != "" && m != nil {
 		floor = [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}
 	}
-	rc := regexp.MustCompile(`^rc-` + regexp.QuoteMeta(component) + `-v(\d+)\.(\d+)\.(\d+)-[0-9a-f]+$`)
 	type cand struct {
 		tag string
 		v   [3]int
 	}
 	var found []cand
 	for _, t := range tags {
-		if m := rc.FindStringSubmatch(t); m != nil {
-			if v := [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}; newer(v, floor) {
+		if m := candidateTag.FindStringSubmatch(t); m != nil && named(m[1]) {
+			if v := [3]int{atoi(m[2]), atoi(m[3]), atoi(m[4])}; newer(v, floor) {
 				found = append(found, cand{t, v})
 			}
 		}

@@ -256,10 +256,14 @@ func (rc *repoClock) rangeOf(comp issues.ReleaseComponent) (*clockRange, error) 
 }
 
 // baseOf is where the clock reads the component from: the newest release tag, or a candidate above it whose release
-// run is queued or in progress, the newest on the branch when there are several. A candidate whose run is done and
-// that no release tagged is dead: the clock cuts the same version again from the release.
+// run may still release it (queued, in progress, or a first attempt that failed within the watchdog's retry window),
+// the newest on the branch when there are several. Any other candidate no release tagged is dead: the clock cuts the
+// same version again from the release.
 func (rc *repoClock) baseOf(comp issues.ReleaseComponent) (string, bool, error) {
 	key := comp.Name + "|" + comp.TagPrefix
+	if rc.byFolder {
+		key = "|" + comp.TagPrefix // the candidates go with the release prefix, not the folder
+	}
 	if b, ok := rc.bases[key]; ok {
 		return b.tag, b.candidate, nil
 	}
@@ -268,12 +272,16 @@ func (rc *repoClock) baseOf(comp issues.ReleaseComponent) (string, bool, error) 
 		tag = issues.NewestReleaseTag(rc.tags, comp.TagPrefix)
 	}
 	best, bestAfter := "", -1
-	for _, c := range issues.Candidates(rc.tags, comp.Name, tag, comp.TagPrefix) {
-		active, err := issueGitHub.RunActive(rc.repo, c)
+	candidates := issues.Candidates(rc.tags, comp.Name, tag, comp.TagPrefix)
+	if rc.byFolder {
+		candidates = issues.FolderCandidates(rc.tags, rc.prefixes, tag, comp.TagPrefix)
+	}
+	for _, c := range candidates {
+		runs, err := issueGitHub.Runs(rc.repo, c)
 		if err != nil {
 			return "", false, fmt.Errorf("check whether %s's candidate %s is being released: %w; try again", rc.repo, c, err)
 		}
-		if !active {
+		if !slices.ContainsFunc(runs, func(r issues.WorkflowRun) bool { return r.MayRelease(issueNow()) }) {
 			continue
 		}
 		on, after, err := issueGitHub.OnBranch(rc.repo, rc.branch, c)

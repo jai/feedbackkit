@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The release-clock done check (jai/prhub#213) reads each repo's components as its candidate workflow lists them.
@@ -177,5 +178,32 @@ func TestIssue213ACommentedOutSourceIsNotRead(t *testing.T) {
 	})
 	if err != nil || len(comps) != 1 {
 		t.Fatalf("%+v %v", comps, err)
+	}
+}
+
+func TestIssue213KitCandidatesGoWithTheVReleases(t *testing.T) {
+	tags := []string{"v0.1.0", "ios-v0.1.0", "rc-kit-v0.1.1-abc1234", "rc-sdk-v0.2.0-abc1234", "rc-ios-v0.1.1-abc1234", "rc-kit-v0.0.9-abc1234"}
+	prefixes := ReleaseTagPrefixes(tags)
+	if got := FolderCandidates(tags, prefixes, "v0.1.0", "v"); !slices.Equal(got, []string{"rc-sdk-v0.2.0-abc1234", "rc-kit-v0.1.1-abc1234"}) {
+		t.Errorf("v: %v", got)
+	}
+	if got := FolderCandidates(tags, prefixes, "ios-v0.1.0", "ios-v"); !slices.Equal(got, []string{"rc-ios-v0.1.1-abc1234"}) {
+		t.Errorf("ios-v: %v", got)
+	}
+}
+
+func TestIssue213ARunMayReleaseWhileTheWatchdogCanRetryIt(t *testing.T) {
+	now := time.Date(2027, 1, 1, 1, 45, 0, 0, time.UTC)
+	for run, want := range map[WorkflowRun]bool{
+		{Status: "queued", Attempt: 1, UpdatedAt: now.Add(-time.Hour)}:                                   true,
+		{Status: "completed", Conclusion: "cancelled", Attempt: 1, UpdatedAt: now.Add(-5 * time.Minute)}: true,
+		{Status: "completed", Conclusion: "cancelled", Attempt: 1, UpdatedAt: now.Add(-RetryWindow)}:     false,
+		{Status: "completed", Conclusion: "failure", Attempt: 2, UpdatedAt: now}:                         false,
+		{Status: "completed", Conclusion: "success", Attempt: 1, UpdatedAt: now}:                         false,
+		{Status: "completed", Conclusion: "skipped", Attempt: 1, UpdatedAt: now}:                         false,
+	} {
+		if got := run.MayRelease(now); got != want {
+			t.Errorf("%+v: %v, want %v", run, got, want)
+		}
 	}
 }

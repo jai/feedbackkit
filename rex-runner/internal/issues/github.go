@@ -62,8 +62,33 @@ type GitHub interface {
 	// range can be missed: that only ever makes the release-clock check refuse. A list too long to read whole is an
 	// error that wraps ErrTouchingTruncated.
 	Touching(repo, branch, path string, within func(sha string) bool) ([]string, error)
-	// RunActive says whether a GitHub Actions run for the branch or tag is queued or in progress.
-	RunActive(repo, ref string) (bool, error)
+	// Runs lists the latest GitHub Actions runs for the branch or tag.
+	Runs(repo, ref string) ([]WorkflowRun, error)
+}
+
+// WorkflowRun is one GitHub Actions run: its status (queued, in_progress, completed, ...), its conclusion once
+// completed, its attempt and when it last changed.
+type WorkflowRun struct {
+	Status, Conclusion string
+	Attempt            int
+	UpdatedAt          time.Time
+}
+
+// RetryWindow is how long after a first attempt fails the release clock's watchdog (every 20 minutes) still re-runs
+// it.
+const RetryWindow = 30 * time.Minute
+
+// MayRelease says whether a candidate's release run can still release it: it is queued or in progress, or its first
+// attempt failed, was cancelled or timed out within RetryWindow, so the watchdog re-runs it.
+func (r WorkflowRun) MayRelease(now time.Time) bool {
+	if r.Status != "completed" {
+		return true
+	}
+	switch r.Conclusion {
+	case "failure", "cancelled", "timed_out":
+		return r.Attempt == 1 && now.Sub(r.UpdatedAt) < RetryWindow
+	}
+	return false
 }
 
 // ErrTouchingTruncated says Touching found more commits than it reads.
@@ -625,19 +650,21 @@ func (g GH) Touching(repo, branch, path string, within func(sha string) bool) ([
 	return nil, fmt.Errorf("%s's %s has more than %d commits that change %s: %w", repo, branch, maxTouchingPages*100, path, ErrTouchingTruncated)
 }
 
-func (g GH) RunActive(repo, ref string) (bool, error) {
+func (g GH) Runs(repo, ref string) ([]WorkflowRun, error) {
 	var runs struct {
 		WorkflowRuns []struct {
-			Status string `json:"status"`
+			Status     string    `json:"status"`
+			Conclusion string    `json:"conclusion"`
+			Attempt    int       `json:"run_attempt"`
+			UpdatedAt  time.Time `json:"updated_at"`
 		} `json:"workflow_runs"`
 	}
 	if err := g.call(repo, "GET", "repos/"+repo+"/actions/runs?branch="+url.QueryEscape(ref)+"&per_page=5", nil, &runs); err != nil {
-		return false, err
+		return nil, err
 	}
+	out := make([]WorkflowRun, 0, len(runs.WorkflowRuns))
 	for _, r := range runs.WorkflowRuns {
-		if r.Status != "completed" {
-			return true, nil
-		}
+		out = append(out, WorkflowRun{Status: r.Status, Conclusion: r.Conclusion, Attempt: r.Attempt, UpdatedAt: r.UpdatedAt})
 	}
-	return false, nil
+	return out, nil
 }

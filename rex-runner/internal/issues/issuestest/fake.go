@@ -46,7 +46,7 @@ type GitHub struct {
 	TagSHAs     map[string]map[string]string
 	FailTags    error
 	FailBetween error
-	// ActiveRuns names the refs ("repo:ref") whose release run is queued or in progress; FailRuns fails RunActive.
+	// ActiveRuns names the refs ("repo:ref") whose release run is in progress; FailRuns fails Runs.
 	ActiveRuns map[string]bool
 	FailRuns   error
 	// RefRuns are more Actions runs per ref ("repo:ref"). FailTouching fails Touching.
@@ -425,29 +425,21 @@ func (g *GitHub) Touching(repo, branch, path string, within func(sha string) boo
 	return out, nil
 }
 
-func (g *GitHub) RunActive(repo, ref string) (bool, error) {
+func (g *GitHub) Runs(repo, ref string) ([]issues.WorkflowRun, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.FailRuns != nil {
-		return false, g.FailRuns
+		return nil, g.FailRuns
 	}
+	var out []issues.WorkflowRun
 	if g.ActiveRuns[repo+":"+ref] {
-		return true, nil
+		out = append(out, issues.WorkflowRun{Status: "in_progress", Attempt: 1, UpdatedAt: time.Now()})
 	}
-	for _, r := range g.RefRuns[repo+":"+ref] {
-		if r.Status != "completed" {
-			return true, nil
-		}
-	}
-	return false, nil
+	return append(out, g.RefRuns[repo+":"+ref]...), nil
 }
 
 // Run is one GitHub Actions run of a ref.
-type Run struct {
-	Status, Conclusion string
-	Attempt            int
-	UpdatedAt          time.Time
-}
+type Run = issues.WorkflowRun
 
 // Judge answers each prompt with the first answer whose key the prompt contains.
 type Judge struct {
