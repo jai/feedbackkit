@@ -131,13 +131,13 @@ func ReleaseComponents(workflow []byte, read func(path string) ([]byte, error)) 
 	if len(out) > 0 {
 		return out, nil
 	}
-	texts := []string{string(workflow)}
+	texts := []string{stripShellComments(string(workflow))}
 	for _, m := range sourced.FindAllStringSubmatch(string(workflow), -1) {
 		raw, err := read(m[1])
 		if err != nil {
 			return nil, fmt.Errorf("read %s, which %s sources: %w", m[1], CandidateWorkflow, err)
 		}
-		texts = append(texts, string(raw))
+		texts = append(texts, stripShellComments(string(raw)))
 	}
 	seen := map[string]bool{}
 	listed, captured := 0, 0
@@ -209,30 +209,63 @@ func NewestReleaseTag(tags []string, prefix string) string {
 	return best
 }
 
-// PendingCandidates are the candidate tags, rc-<component>-vX.Y.Z-<hash>, of the highest version above the newest
-// release's (release, with prefix): a candidate cut and not released yet. Several candidates can share a version.
-func PendingCandidates(tags []string, component, release, prefix string) []string {
+// Candidates are the candidate tags, rc-<component>-vX.Y.Z-<hash>, of any version above the newest release's
+// (release, with prefix), newest version first. Whether one is still being released is for GitHub to say.
+func Candidates(tags []string, component, release, prefix string) []string {
 	floor := [3]int{-1, -1, -1}
 	if m := version.FindStringSubmatch(strings.TrimPrefix(release, prefix)); release != "" && m != nil {
 		floor = [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}
 	}
 	rc := regexp.MustCompile(`^rc-` + regexp.QuoteMeta(component) + `-v(\d+)\.(\d+)\.(\d+)-[0-9a-f]+$`)
-	var out []string
-	best := floor
+	type cand struct {
+		tag string
+		v   [3]int
+	}
+	var found []cand
 	for _, t := range tags {
-		m := rc.FindStringSubmatch(t)
-		if m == nil {
-			continue
-		}
-		switch v := [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}; {
-		case newer(v, best):
-			best, out = v, []string{t}
-		case v == best && len(out) > 0:
-			out = append(out, t)
+		if m := rc.FindStringSubmatch(t); m != nil {
+			if v := [3]int{atoi(m[1]), atoi(m[2]), atoi(m[3])}; newer(v, floor) {
+				found = append(found, cand{t, v})
+			}
 		}
 	}
-	slices.Sort(out)
+	slices.SortFunc(found, func(a, b cand) int {
+		switch {
+		case newer(a.v, b.v):
+			return -1
+		case newer(b.v, a.v):
+			return 1
+		}
+		return strings.Compare(a.tag, b.tag)
+	})
+	out := make([]string, 0, len(found))
+	for _, c := range found {
+		out = append(out, c.tag)
+	}
 	return out
+}
+
+// stripShellComments drops shell comments: lines that start with #, and a # after a blank outside quotes to the end
+// of its line. A comment can name --include-path without listing a path.
+func stripShellComments(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		var quote byte
+		for j := 0; j < len(line); j++ {
+			switch ch := line[j]; {
+			case quote != 0:
+				if ch == quote {
+					quote = 0
+				}
+			case ch == '\'' || ch == '"':
+				quote = ch
+			case ch == '#' && (j == 0 || line[j-1] == ' ' || line[j-1] == '\t'):
+				lines[i] = line[:j]
+				j = len(line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func newer(a, b [3]int) bool {

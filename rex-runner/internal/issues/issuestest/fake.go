@@ -46,6 +46,9 @@ type GitHub struct {
 	TagSHAs     map[string]map[string]string
 	FailTags    error
 	FailBetween error
+	// ActiveRuns names the refs ("repo:ref") whose release run is queued or in progress; FailRuns fails RunActive.
+	ActiveRuns map[string]bool
+	FailRuns   error
 	// CommitCalls counts Commit reads; TouchingCalls counts Touching calls.
 	CommitCalls   int
 	TouchingCalls int
@@ -68,7 +71,7 @@ type FakeIssue struct {
 
 // NewGitHub makes an empty fake with these repos (true: private).
 func NewGitHub(repos map[string]bool) *GitHub {
-	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, TagSHAs: map[string]map[string]string{}, nextIssue: map[string]int{}}
+	return &GitHub{Repos: repos, Issues: map[string]*FakeIssue{}, Commits: map[string]issues.CommitInfo{}, Refs: map[string][]issues.CommitRef{}, Branch: map[string][]string{}, Files: map[string]string{}, OffBranch: map[string]bool{}, TagSHAs: map[string]map[string]string{}, ActiveRuns: map[string]bool{}, nextIssue: map[string]int{}}
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -414,6 +417,15 @@ func (g *GitHub) Touching(repo, branch, path string, within func(sha string) boo
 		out = append(out, c.SHA)
 	}
 	return out, nil
+}
+
+func (g *GitHub) RunActive(repo, ref string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.FailRuns != nil {
+		return false, g.FailRuns
+	}
+	return g.ActiveRuns[repo+":"+ref], nil
 }
 
 // Judge answers each prompt with the first answer whose key the prompt contains.

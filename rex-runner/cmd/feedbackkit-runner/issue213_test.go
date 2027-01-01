@@ -387,6 +387,7 @@ func TestIssue213ACommitAfterACandidateBeingReleasedIsRefused(t *testing.T) {
 	b.tag("worker-v0.1.0", b.other('a', "fix(worker): first Save", "worker/src/save.ts"))
 	fix := b.other('b', "fix(worker): retry Save", "worker/src/save.ts")
 	b.tag("rc-worker-v0.1.1-bbbbbbb", fix)
+	b.gh.ActiveRuns["owner/repo:rc-worker-v0.1.1-bbbbbbb"] = true
 	plain := b.land('c', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
 	wantRefused(t, b.done(), plain, "worker since the candidate rc-worker-v0.1.1-bbbbbbb, not released yet")
 	// A kept commit after the candidate carries it into the next one.
@@ -400,12 +401,39 @@ func TestIssue213ACommitAfterACandidateBeingReleasedIsRefused(t *testing.T) {
 	b.land('b', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
 	fix = b.other('c', "fix(worker): retry Save", "worker/src/save.ts")
 	b.tag("rc-worker-v0.1.1-ccccccc", fix)
+	b.gh.ActiveRuns["owner/repo:rc-worker-v0.1.1-ccccccc"] = true
 	wantAccepted(t, b.done())
 	// A candidate that is not newer than the release is done with.
 	b.tag("worker-v0.1.1", fix)
 	b.tag("rc-worker-v0.1.1-ccccccc", fix)
 	plain = b.land('d', "Keep it open on retry", "worker/src/form.ts")
 	wantRefused(t, b.done(), plain, "worker since worker-v0.1.1 ")
+}
+
+func TestIssue213ADeadCandidateIsNotTheBase(t *testing.T) {
+	// A candidate whose release run failed or was cancelled never ships: the clock cuts the same version again from
+	// the release, so a kept commit after the release still carries a plain commit after the dead candidate.
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.1.0", b.other('a', "fix(worker): first Save", "worker/src/save.ts"))
+	b.tag("rc-worker-v0.1.1-bbbbbbb", b.other('b', "fix(worker): retry Save", "worker/src/save.ts"))
+	b.land('c', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+	wantAccepted(t, b.done())
+
+	// A dead candidate of a higher version beside a live one of a lower version: the live one is the base.
+	b = releaseClockBug(t, prhubCliff(t))
+	b.components(testCliff(t, "prhub-generate-release-candidate.yml"))
+	b.tag("worker-v0.1.0", b.other('a', "fix(worker): first Save", "worker/src/save.ts"))
+	b.tag("rc-worker-v0.2.0-bbbbbbb", b.other('b', "feat(worker): retry Save", "worker/src/save.ts"))
+	b.other('c', fmt.Sprintf("Revert \"feat(worker): retry Save\"\n\nThis reverts commit %s.", strings.Repeat("b", 40)), "worker/src/save.ts")
+	live := b.other('d', "fix(worker): time Save out", "worker/src/save.ts")
+	b.tag("rc-worker-v0.1.1-ddddddd", live)
+	b.gh.ActiveRuns["owner/repo:rc-worker-v0.1.1-ddddddd"] = true
+	plain := b.land('e', "Keep the Save form open", "worker/src/form.ts", "worker/test/form.test.ts")
+	wantRefused(t, b.done(), plain, "worker since the candidate rc-worker-v0.1.1-ddddddd, not released yet")
+
+	b.gh.FailRuns = errors.New("gh api: HTTP 502")
+	wantRefused(t, b.done(), "is being released", "HTTP 502", "try again")
 }
 
 func TestIssue213AStaleComponentIsReadByPath(t *testing.T) {
@@ -430,6 +458,17 @@ func TestIssue213AStaleComponentIsReadByPath(t *testing.T) {
 	wantAccepted(t, b.done())
 }
 
+func TestIssue213AStaleComponentWithAGlobOnlyPathSaysWhatToDo(t *testing.T) {
+	b := releaseClockBug(t, prhubCliff(t))
+	b.components("jobs:\n  c:\n    steps:\n      - run: |\n          case $component in\n          notes) paths=(--include-path '*.notes') ;;\n          esac\n")
+	plain := b.land('0', "Reword the notes", "a.notes", "a.test.ts")
+	for i := range 25 {
+		b.other(byte('A'+i), fmt.Sprintf("fix(ios): step %d", i), "app/Step.swift")
+	}
+	wantRefused(t, b.done(), `the path "*.notes", which names no folder`, `--no-fix-reason "<why the fix ships>"`)
+	_ = plain
+}
+
 // caseArmWorkflow sources a script of shell case arms, one repo's shape: two components under one top-level folder.
 const caseArmWorkflow = `name: generate-release-candidate
 on: workflow_dispatch
@@ -445,7 +484,11 @@ jobs:
           done
 `
 
-const caseArmScript = `component_paths() {
+// caseArmScript starts with the real script's header, whose comment names --include-path.
+const caseArmScript = `#!/usr/bin/env bash
+# The paths each component ships from, as git-cliff --include-path arguments (generate-release-candidate.yml, release.yml).
+# A commit counts toward a component's next version only when it touches one of these.
+component_paths() {
 	case $1 in
 	alpha) paths=(--include-path 'worker/alpha/**' --include-path 'go.mod') ;;
 	beta) paths=(--include-path 'collector/**' --include-path 'worker/beta/**'
@@ -476,9 +519,10 @@ func TestIssue213ComponentsSplitUnderOneFolderAreJudgedApart(t *testing.T) {
 // self-host template is in no component.
 func TestIssue213TheReplayedLandingIsAccepted(t *testing.T) {
 	var landing struct {
-		Base    string            `json:"base"`
-		Tags    map[string]string `json:"tags"`
-		Commits []struct {
+		Base       string            `json:"base"`
+		Tags       map[string]string `json:"tags"`
+		ActiveRuns []string          `json:"active_runs"`
+		Commits    []struct {
 			SHA     string   `json:"sha"`
 			Date    string   `json:"date"`
 			Parents int      `json:"parents"`
@@ -504,6 +548,9 @@ func TestIssue213TheReplayedLandingIsAccepted(t *testing.T) {
 		gh.Files["jai/prhub:cliff.toml"] = prhubCliff(t)
 		gh.Files["jai/prhub:"+issues.CandidateWorkflow] = testCliff(t, "prhub-generate-release-candidate.yml")
 		gh.TagSHAs["jai/prhub"] = landing.Tags
+		for _, tag := range landing.ActiveRuns {
+			gh.ActiveRuns["jai/prhub:"+tag] = true
+		}
 		gh.AddBranchCommit(issues.CommitInfo{Repo: "jai/prhub", SHA: landing.Base, Date: "2026-12-30T12:57:24Z", Message: "worker-v0.53.5", Parents: []string{"p"}})
 		for _, c := range landing.Commits {
 			info := issues.CommitInfo{Repo: "jai/prhub", SHA: c.SHA, Date: c.Date, Message: c.Message, Parents: make([]string, c.Parents)}

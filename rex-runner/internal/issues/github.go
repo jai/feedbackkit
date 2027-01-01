@@ -58,9 +58,16 @@ type GitHub interface {
 	// not their files; with no base, every commit on head. A list too long to read whole is an error.
 	Between(repo, base, head string) ([]CommitInfo, error)
 	// Touching lists the SHAs of the branch's commits that change the file or folder at path, newest first, up to the
-	// first that within rejects. A list too long to read whole is an error.
+	// first that within rejects. GitHub lists them in date order, so a merged-in commit older than one outside the
+	// range can be missed: that only ever makes the release-clock check refuse. A list too long to read whole is an
+	// error that wraps ErrTouchingTruncated.
 	Touching(repo, branch, path string, within func(sha string) bool) ([]string, error)
+	// RunActive says whether a GitHub Actions run for the branch or tag is queued or in progress.
+	RunActive(repo, ref string) (bool, error)
 }
+
+// ErrTouchingTruncated says Touching found more commits than it reads.
+var ErrTouchingTruncated = errors.New("more commits change it than the check reads")
 
 // Issue is one GitHub issue.
 type Issue struct {
@@ -615,5 +622,22 @@ func (g GH) Touching(repo, branch, path string, within func(sha string) bool) ([
 			return out, nil
 		}
 	}
-	return nil, fmt.Errorf("%s's %s has more than %d commits that change %s", repo, branch, maxTouchingPages*100, path)
+	return nil, fmt.Errorf("%s's %s has more than %d commits that change %s: %w", repo, branch, maxTouchingPages*100, path, ErrTouchingTruncated)
+}
+
+func (g GH) RunActive(repo, ref string) (bool, error) {
+	var runs struct {
+		WorkflowRuns []struct {
+			Status string `json:"status"`
+		} `json:"workflow_runs"`
+	}
+	if err := g.call(repo, "GET", "repos/"+repo+"/actions/runs?branch="+url.QueryEscape(ref)+"&per_page=5", nil, &runs); err != nil {
+		return false, err
+	}
+	for _, r := range runs.WorkflowRuns {
+		if r.Status != "completed" {
+			return true, nil
+		}
+	}
+	return false, nil
 }

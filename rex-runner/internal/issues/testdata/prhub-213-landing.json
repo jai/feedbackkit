@@ -1,5 +1,5 @@
 {
- "about": "jai/prhub#213's landing, as jai/prhub's default branch stood at 01:40 UTC on 2027-01-01 when the done report ran: the commits after worker-v0.53.5 (the oldest of the components' newest release tags), their files, and the tags then (release tags, and the candidate tags cut by then: rc-worker-v0.53.6-6a60af9 came at 03:00). Co-Authored-By trailers are left out.",
+ "about": "jai/prhub#213's landing, as jai/prhub's default branch stood at 01:40 UTC on 2027-01-01 when the done report ran: the commits after worker-v0.53.5 (the oldest of the components' newest release tags), their files, and the tags then (release tags, and the candidate tags cut by then: rc-worker-v0.53.6-6a60af9 came at 03:00). Co-Authored-By trailers are left out. active_runs: the candidates whose release run was queued or in progress then (rc-prkit-v0.61.12-0f3cf87 ran until it was cancelled at 03:21).",
  "base": "38a83adcd7207148c77ccd6f709c7f6cc16cbb3b",
  "tags": {
   "worker-v0.53.5": "38a83adcd7207148c77ccd6f709c7f6cc16cbb3b",
@@ -326,5 +326,8 @@
     "worker/README.md"
    ]
   }
+ ],
+ "active_runs": [
+  "rc-prkit-v0.61.12-0f3cf87"
  ]
 }

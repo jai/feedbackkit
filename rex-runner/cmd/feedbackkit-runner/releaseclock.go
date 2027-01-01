@@ -111,7 +111,7 @@ func requireReleasable(chatID, issueRef string, landed []issues.CommitInfo, unre
 		if len(onBranch) == 0 {
 			continue
 		}
-		rc := &repoClock{repo: repo, branch: branch, clock: clock, ranges: map[string]*clockRange{}, files: map[string][]string{}}
+		rc := &repoClock{repo: repo, branch: branch, clock: clock, ranges: map[string]*clockRange{}, bases: map[string]clockBase{}, files: map[string][]string{}}
 		found, err := rc.problems(onBranch)
 		if err != nil {
 			return err
@@ -142,7 +142,8 @@ type repoClock struct {
 	byFolder     bool
 	prefixes     []string // release tag prefixes, when judged by top-level folder
 	tags         []string
-	ranges       map[string]*clockRange // by release tag; "" for no tag
+	ranges       map[string]*clockRange // by release or candidate tag; "" for no tag
+	bases        map[string]clockBase   // by component
 	files        map[string][]string    // commit SHA: its files
 }
 
@@ -222,30 +223,12 @@ func (rc *repoClock) componentsOf(c issues.CommitInfo) ([]issues.ReleaseComponen
 	return out, nil
 }
 
-// rangeOf reads the default branch's commits after the component's newest release tag, or after a newer candidate
-// tag: while a candidate is cut and not released, the release will tag the candidate's commit, so a commit after it
-// ships only with a kept commit after it.
+// rangeOf reads the default branch's commits after the component's base: while a candidate is being released, the
+// release will tag the candidate's commit, so a commit after it ships only with a kept commit after it.
 func (rc *repoClock) rangeOf(comp issues.ReleaseComponent) (*clockRange, error) {
-	tag, candidate := "", false
-	if comp.TagPrefix != "" {
-		tag = issues.NewestReleaseTag(rc.tags, comp.TagPrefix)
-	}
-	if pending := issues.PendingCandidates(rc.tags, comp.Name, tag, comp.TagPrefix); len(pending) > 0 {
-		// Candidates of one version can be cut on several commits: the newest on the branch is the one the release
-		// runs, or will run, on.
-		best, bestAfter := "", -1
-		for _, p := range pending {
-			on, after, err := issueGitHub.OnBranch(rc.repo, rc.branch, p)
-			if err != nil {
-				return nil, fmt.Errorf("check whether %s's candidate %s is on %s: %w; try again", rc.repo, p, rc.branch, err)
-			}
-			if on && (bestAfter < 0 || after < bestAfter) {
-				best, bestAfter = p, after
-			}
-		}
-		if best != "" {
-			tag, candidate = best, true
-		}
+	tag, candidate, err := rc.baseOf(comp)
+	if err != nil {
+		return nil, err
 	}
 	if r, ok := rc.ranges[tag]; ok {
 		return r, nil
@@ -270,6 +253,48 @@ func (rc *repoClock) rangeOf(comp issues.ReleaseComponent) (*clockRange, error) 
 	}
 	rc.ranges[tag] = r
 	return r, nil
+}
+
+// baseOf is where the clock reads the component from: the newest release tag, or a candidate above it whose release
+// run is queued or in progress, the newest on the branch when there are several. A candidate whose run is done and
+// that no release tagged is dead: the clock cuts the same version again from the release.
+func (rc *repoClock) baseOf(comp issues.ReleaseComponent) (string, bool, error) {
+	key := comp.Name + "|" + comp.TagPrefix
+	if b, ok := rc.bases[key]; ok {
+		return b.tag, b.candidate, nil
+	}
+	tag := ""
+	if comp.TagPrefix != "" {
+		tag = issues.NewestReleaseTag(rc.tags, comp.TagPrefix)
+	}
+	best, bestAfter := "", -1
+	for _, c := range issues.Candidates(rc.tags, comp.Name, tag, comp.TagPrefix) {
+		active, err := issueGitHub.RunActive(rc.repo, c)
+		if err != nil {
+			return "", false, fmt.Errorf("check whether %s's candidate %s is being released: %w; try again", rc.repo, c, err)
+		}
+		if !active {
+			continue
+		}
+		on, after, err := issueGitHub.OnBranch(rc.repo, rc.branch, c)
+		if err != nil {
+			return "", false, fmt.Errorf("check whether %s's candidate %s is on %s: %w; try again", rc.repo, c, rc.branch, err)
+		}
+		if on && (bestAfter < 0 || after < bestAfter) {
+			best, bestAfter = c, after
+		}
+	}
+	b := clockBase{tag: tag}
+	if best != "" {
+		b = clockBase{tag: best, candidate: true}
+	}
+	rc.bases[key] = b
+	return b.tag, b.candidate, nil
+}
+
+type clockBase struct {
+	tag       string
+	candidate bool
 }
 
 // maxKeptReads bounds the kept commits whose files are read one by one; past it, GitHub lists the commits that
@@ -321,6 +346,9 @@ func (rc *repoClock) keptTouching(r *clockRange, comp issues.ReleaseComponent) (
 			return nil, fmt.Errorf("%s's component %s has the path %q, which names no folder, and %d kept commits after %s are too many to read one by one: when the fix ships anyway, report done with --no-fix-reason \"<why the fix ships>\"", rc.repo, comp.Name, p, len(r.kept), r.tag)
 		}
 		shas, err := issueGitHub.Touching(rc.repo, rc.branch, lit, func(sha string) bool { return r.in[sha] })
+		if errors.Is(err, issues.ErrTouchingTruncated) {
+			return nil, fmt.Errorf("%w, so the check cannot tell whether %s's release clock ships the fix: when it ships anyway, report done with --no-fix-reason \"<why the fix ships>\"", err, rc.repo)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("list %s's commits that change %s to check its release clock: %w; try again", rc.repo, lit, err)
 		}

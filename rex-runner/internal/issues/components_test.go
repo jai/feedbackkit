@@ -58,7 +58,7 @@ func TestIssue213PrhubsMatrixGivesItsComponents(t *testing.T) {
 
 func TestIssue213CaseArmsGiveComponents(t *testing.T) {
 	workflow := "jobs:\n  candidate:\n    steps:\n      - run: |\n          source scripts/component-paths.sh\n          component_paths \"$component\"\n"
-	script := "component_paths() {\n\tcase $1 in\n\talpha) paths=(--include-path 'worker/alpha/**' --include-path \"go.mod\") ;;\n\tbeta) paths=(--include-path 'collector/**'\n\t\t--include-path 'hosts/*/beta.json') ;;\n\t*) return 1 ;;\n\tesac\n}\n"
+	script := "#!/usr/bin/env bash\n# The paths each component ships from, as git-cliff --include-path arguments (generate-release-candidate.yml, release.yml).\ncomponent_paths() {\n\tcase $1 in\n\talpha) paths=(--include-path 'worker/alpha/**' --include-path \"go.mod\") ;;\n\tbeta) paths=(--include-path 'collector/**'\n\t\t--include-path 'hosts/*/beta.json') ;;\n\t*) return 1 ;;\n\tesac\n}\n"
 	comps, err := ReleaseComponents([]byte(workflow), func(path string) ([]byte, error) {
 		if path != "scripts/component-paths.sh" {
 			t.Fatalf("read %s", path)
@@ -130,27 +130,39 @@ func TestIssue213AComponentTheReaderMayMissIsAnError(t *testing.T) {
 	}
 }
 
-func TestIssue213PendingCandidatesAreNewerThanTheRelease(t *testing.T) {
-	tags := []string{"v0.61.11", "rc-prkit-v0.61.11-da91407", "rc-prkit-v0.61.12-0f3cf87", "rc-prkit-v0.61.12-1234abc", "rc-ios-v0.61.13-0f3cf87", "ios-v0.61.12", "rc-ios-v0.61.12-0f3cf87", "rc-worker-v0.53.6-6a60af9", "worker-v0.53.6"}
+func TestIssue213CandidatesAreEveryVersionAboveTheRelease(t *testing.T) {
+	tags := []string{"v0.61.11", "rc-prkit-v0.61.11-da91407", "rc-prkit-v0.61.12-0f3cf87", "rc-prkit-v0.62.0-1234abc", "rc-prkit-v0.61.12-1234abc", "rc-ios-v0.61.13-0f3cf87", "ios-v0.61.12", "rc-ios-v0.61.12-0f3cf87", "rc-worker-v0.53.6-6a60af9", "worker-v0.53.6"}
 	for _, c := range []struct {
 		name, release, prefix string
 		want                  []string
 	}{
-		{"prkit", "v0.61.11", "v", []string{"rc-prkit-v0.61.12-0f3cf87", "rc-prkit-v0.61.12-1234abc"}},
+		{"prkit", "v0.61.11", "v", []string{"rc-prkit-v0.62.0-1234abc", "rc-prkit-v0.61.12-0f3cf87", "rc-prkit-v0.61.12-1234abc"}},
 		{"ios", "ios-v0.61.12", "ios-v", []string{"rc-ios-v0.61.13-0f3cf87"}},
-		{"worker", "worker-v0.53.6", "worker-v", nil},
-		{"tv", "", "tv-v", nil},
+		{"worker", "worker-v0.53.6", "worker-v", []string{}},
+		{"tv", "", "tv-v", []string{}},
 	} {
-		if got := PendingCandidates(tags, c.name, c.release, c.prefix); !slices.Equal(got, c.want) {
+		if got := Candidates(tags, c.name, c.release, c.prefix); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
-	if got := PendingCandidates([]string{"rc-tv-v0.1.0-abc1234"}, "tv", "", "tv-v"); !slices.Equal(got, []string{"rc-tv-v0.1.0-abc1234"}) {
+	if got := Candidates([]string{"rc-tv-v0.1.0-abc1234"}, "tv", "", "tv-v"); !slices.Equal(got, []string{"rc-tv-v0.1.0-abc1234"}) {
 		t.Errorf("a first candidate: %v", got)
 	}
 	for path, want := range map[string]string{"worker/alpha/**": "worker/alpha", "hosts/*/beta.json": "hosts", "go.mod": "go.mod", "PRKit/": "PRKit", "*.md": ""} {
 		if got, _ := Literal(path); got != want {
 			t.Errorf("%s: %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestIssue213ShellCommentsAreNotPaths(t *testing.T) {
+	for in, want := range map[string]string{
+		"# as git-cliff --include-path arguments":               "",
+		"  x) paths=(--include-path 'a/**') # --include-path b": "  x) paths=(--include-path 'a/**') ",
+		"echo '#not' \"# nor this\" ${#paths[@]} # but this":    "echo '#not' \"# nor this\" ${#paths[@]} ",
+	} {
+		if got := stripShellComments(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
 }

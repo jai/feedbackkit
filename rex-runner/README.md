@@ -178,7 +178,8 @@ roll back.
   sources, with `<component>-v` tags). A change to a component ships when the component's newest release tag
   (`<tag>X.Y.Z`, by version) has the commit, or when a commit that git-cliff 2.14.2 keeps with that `cliff.toml`,
   anyone's, changes the component's paths after that tag. While a candidate (`rc-<component>-vX.Y.Z-<hash>`, newer
-  than the release) is being released, the candidate takes the tag's place. Tests, `.github/`, `docs/` and root
+  than the release) is being released (its Actions run is queued or in progress), the candidate takes the tag's
+  place; a dead candidate does not. Tests, `.github/`, `docs/` and root
   Markdown files inside component paths ship with a release but need none of their own. Reverts after the tag cancel as the candidate script
   cancels them. A file in no component is not judged. A repo whose workflow lists no paths (feedbackkit's
   `kit-release.sh`, and repos whose clock runs git-cliff on the whole repo) is judged by top-level folder, against
