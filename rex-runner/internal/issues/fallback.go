@@ -20,7 +20,7 @@ type FallbackJudge []NamedJudge
 // minFallbackTime is the least time a later judge is left when an earlier one may take the rest (a variable for tests).
 var minFallbackTime = 30 * time.Second
 
-func (f FallbackJudge) Ask(ctx context.Context, prompt string) (string, error) {
+func (f FallbackJudge) Ask(ctx context.Context, prompt string, images ...string) (string, error) {
 	if len(f) == 0 {
 		return "", errors.New("no issue judge configured")
 	}
@@ -40,7 +40,7 @@ func (f FallbackJudge) Ask(ctx context.Context, prompt string) (string, error) {
 			}
 			attempt, cancel = context.WithTimeout(ctx, limit)
 		}
-		out, err := nj.Judge.Ask(attempt, prompt)
+		out, err := nj.Judge.Ask(attempt, prompt, images...)
 		cancel()
 		if err == nil {
 			return out, nil

@@ -53,7 +53,7 @@ exit 1
 
 func TestNewChatTriagesWhenCodexIsAtItsUsageLimit(t *testing.T) {
 	tr := configuredTracker(t, `case "$CLAUDE_CONFIG_DIR" in */judge-account) ;; *) exit 4;; esac
-grep -q '`+judgeTestMarker+`' && echo '{"kind":"request","confidence":0.9,"reason":"asks for a change","fields":{}}'
+grep -q '`+judgeTestMarker+`' && printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"kind\":\"request\",\"confidence\":0.9,\"reason\":\"asks for a change\",\"fields\":{}}"}'
 `)
 	r := issues.Report{Chat: "fb_1", Text: "Please add a dark theme " + judgeTestMarker, At: time.Now()}
 	out := tr.Triage(context.Background(), r, "owner/repo", nil, issues.Options{})

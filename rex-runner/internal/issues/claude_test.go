@@ -28,14 +28,14 @@ test "$CLAUDE_CONFIG_DIR" = judge-account
 got=""
 for a in "$@"; do got="$got|$a"; done
 test "${got#|}" = '`+want+`' || exit 3
-grep -q 'new color' && echo '{"kind":"request","confidence":0.9,"reason":"asks for a change","fields":{}}'
+grep -q 'new color' && printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"kind\":\"request\",\"confidence\":0.9,\"reason\":\"asks for a change\",\"fields\":{}}"}'
 `)
 	judge := ClaudeJudge{Bin: bin, Model: "claude-sonnet-5-5", ConfigDir: "judge-account"}
 	c, err := Classify(context.Background(), judge, Report{Text: "new color"})
 	if err != nil || c.Kind != KindRequest || c.Confidence != .9 {
 		t.Fatal(c, err)
 	}
-	for _, flag := range []string{"-p", "--tools", "--strict-mcp-config", "--setting-sources", "--no-session-persistence"} {
+	for _, flag := range []string{"-p", "--tools", "--strict-mcp-config", "--setting-sources", "--no-session-persistence", "--input-format", "--output-format", "--verbose"} {
 		if !strings.Contains(want, "|"+flag+"|") && !strings.HasPrefix(want, flag+"|") {
 			t.Fatalf("missing %s in %s", flag, want)
 		}
@@ -65,7 +65,7 @@ exit 1
 
 func TestJudgeKeepsAnAnswerWhenAChildHoldsThePipe(t *testing.T) {
 	bin := fakeBin(t, "claude", `cat >/dev/null
-echo '{"kind":"request","confidence":0.9,"reason":"r","fields":{}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"kind\":\"request\",\"confidence\":0.9,\"reason\":\"r\",\"fields\":{}}"}'
 sleep 5 &
 `)
 	out, err := ClaudeJudge{Bin: bin}.Ask(context.Background(), "x")

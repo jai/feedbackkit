@@ -96,6 +96,10 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 			return done()
 		}
 	}
+	if r.About == "" && repo != "" && tr.GH != nil {
+		// What the app is, so its words are read in its sense; a failed read leaves the judge the app's name alone.
+		r.About, _ = tr.GH.About(repo)
+	}
 	c, err := Classify(ctx, tr.Judge, r)
 	if err != nil {
 		return fail(err)

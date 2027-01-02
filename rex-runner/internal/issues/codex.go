@@ -26,7 +26,18 @@ type CodexJudge struct {
 	Bin, Model string
 }
 
-func (c CodexJudge) Ask(ctx context.Context, prompt string) (string, error) {
+// CodexArgs are the flags of one judge run, after the binary: each image is attached with its own --image, ahead of
+// the flags that end the list, and the prompt comes on stdin.
+func CodexArgs(model, answer string, images []string) []string {
+	args := []string{"exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+		"--skip-git-repo-check", "--sandbox", "read-only", "--disable", "apps", "--disable", "hooks", "--disable", "shell_tool"}
+	for _, image := range images {
+		args = append(args, "--image", image)
+	}
+	return append(args, "-c", "project_doc_max_bytes=0", "-c", "model_reasoning_effort=\"low\"", "--model", model, "--output-last-message", answer, "-")
+}
+
+func (c CodexJudge) Ask(ctx context.Context, prompt string, images ...string) (string, error) {
 	bin := c.Bin
 	if bin == "" {
 		bin = "codex"
@@ -37,9 +48,7 @@ func (c CodexJudge) Ask(ctx context.Context, prompt string) (string, error) {
 	}
 	defer os.RemoveAll(dir)
 	answer := filepath.Join(dir, "answer")
-	cmd := exec.CommandContext(ctx, bin, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-		"--skip-git-repo-check", "--sandbox", "read-only", "--disable", "apps", "--disable", "hooks", "--disable", "shell_tool",
-		"-c", "project_doc_max_bytes=0", "-c", "model_reasoning_effort=\"low\"", "--model", c.Model, "--output-last-message", answer, "-")
+	cmd := exec.CommandContext(ctx, bin, CodexArgs(c.Model, answer, JudgeImages(images))...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
 	for _, v := range os.Environ() {

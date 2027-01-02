@@ -153,8 +153,12 @@ roll back.
   with apps, hooks and the shell disabled. Claude runs `claude -p` with no tools, MCP servers, settings files, hooks,
   slash commands or saved session (`issues.claude_model`, default `claude-sonnet-5-5`; `issues.claude_command`), on
   the account in `issues.config_dir`, else the builder account's config dir; API keys in the runner's environment
-  are dropped. Only the final message reaches the existing classification and matching parsers. Requests get no
-  issue. A failed or invalid answer leaves triage pending, and its status names each judge's reason
+  are dropped. Only the final message reaches the existing classification and matching parsers. The classify prompt
+  names the chat's app and its repo's GitHub description, so the message's words are read in that app's sense, and
+  the first message's screenshots go with it as images (Codex `--image`; Claude as image blocks of one stream-json
+  message): up to four JPEG, PNG, GIF or WebP files of at most 3.75 MB each. The live judge eval
+  (`internal/issues/judgeeval_test.go`, off unless `FEEDBACKKIT_JUDGE_EVAL` names the judges) checks the prompt
+  against reports it got wrong and controls it must keep passing. Requests get no issue. A failed or invalid answer leaves triage pending, and its status names each judge's reason
   (`usage limit until <time>`, `not signed in`, `not installed`, `timed out`, or the exit status), never the CLI's
   output: Codex echoes the prompt, which is private feedback, to stderr.
 - **One issue per bug.** The model compares a bug with the repo's issues labeled `feedback` or `bug`, open and

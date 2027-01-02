@@ -18,7 +18,7 @@ exit 1
 
 func TestTriageFallsBackToClaudeWhenCodexIsAtItsLimit(t *testing.T) {
 	codex := fakeBin(t, "codex", fakeCodexAtLimit)
-	claude := fakeBin(t, "claude", `grep -q '`+privateMarker+`' && echo '{"kind":"request","confidence":0.9,"reason":"asks for a change","fields":{}}'`)
+	claude := fakeBin(t, "claude", `grep -q '`+privateMarker+`' && printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"kind\":\"request\",\"confidence\":0.9,\"reason\":\"asks for a change\",\"fields\":{}}"}'`)
 	r := Report{Chat: "fb_1", Text: "Please add a dark theme " + privateMarker, At: time.Now()}
 
 	// Codex alone: the status names the limit, not "exit status 1", and never the prompt.
@@ -54,14 +54,14 @@ exit 1
 
 type slowJudge struct{}
 
-func (slowJudge) Ask(ctx context.Context, _ string) (string, error) {
+func (slowJudge) Ask(ctx context.Context, _ string, _ ...string) (string, error) {
 	<-ctx.Done()
 	return "", ClassifyFailure("codex", ctx.Err(), ctx.Err(), "", "")
 }
 
 type okJudge struct{ deadline *time.Duration }
 
-func (j okJudge) Ask(ctx context.Context, _ string) (string, error) {
+func (j okJudge) Ask(ctx context.Context, _ string, _ ...string) (string, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		*j.deadline = time.Until(dl)
 	}

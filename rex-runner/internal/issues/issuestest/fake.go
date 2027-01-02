@@ -52,6 +52,9 @@ type GitHub struct {
 	// RefRuns are more Actions runs per ref ("repo:ref"). FailTouching fails Touching.
 	RefRuns      map[string][]Run
 	FailTouching error
+	// Abouts are the repos' descriptions; FailAbout fails About.
+	Abouts    map[string]string
+	FailAbout error
 	// CommitCalls counts Commit reads; TouchingCalls counts Touching calls.
 	CommitCalls   int
 	TouchingCalls int
@@ -147,6 +150,13 @@ func (g *GitHub) Private(repo string) (bool, error) {
 		return false, errors.New("no such repo")
 	}
 	return p, nil
+}
+
+func (g *GitHub) About(repo string) (string, error) {
+	if g.FailAbout != nil {
+		return "", g.FailAbout
+	}
+	return g.Abouts[repo], nil
 }
 
 func (g *GitHub) DefaultBranch(repo string) (string, error) { return "main", nil }
@@ -446,6 +456,8 @@ type Judge struct {
 	mu      sync.Mutex
 	Answers []Answer
 	Prompts []string
+	// Images are the images given with each prompt, in the same order.
+	Images [][]string
 }
 
 // Answer is one canned answer: when the prompt contains When, say Say (or fail with Err).
@@ -455,10 +467,11 @@ type Answer struct {
 	Err  error
 }
 
-func (j *Judge) Ask(_ context.Context, prompt string) (string, error) {
+func (j *Judge) Ask(_ context.Context, prompt string, images ...string) (string, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.Prompts = append(j.Prompts, prompt)
+	j.Images = append(j.Images, images)
 	for _, a := range j.Answers {
 		if strings.Contains(prompt, a.When) {
 			return a.Say, a.Err

@@ -6,8 +6,11 @@ package media
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jai/feedbackkit/rex-runner/internal/worker"
@@ -96,6 +99,40 @@ func Save(folder, message string, images []worker.ClaimImage, videos []worker.Cl
 		}
 	}
 	return saved
+}
+
+// Images are the screenshots Save kept for a message in folder, in the order the app sent them. None when the
+// folder or the message has none.
+func Images(folder, message string) []string {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return nil
+	}
+	prefix := safe(message) + "-"
+	type shot struct {
+		n    int
+		path string
+	}
+	var shots []shot
+	for _, e := range entries {
+		name := e.Name()
+		rest, ok := strings.CutPrefix(name, prefix)
+		if !ok || e.IsDir() {
+			continue
+		}
+		num, ext, ok := strings.Cut(rest, ".")
+		n, err := strconv.Atoi(num)
+		if !ok || err != nil || n < 1 || !slices.Contains(slices.Collect(maps.Values(imageExtensions)), ext) {
+			continue
+		}
+		shots = append(shots, shot{n, filepath.Join(folder, name)})
+	}
+	slices.SortFunc(shots, func(a, b shot) int { return a.n - b.n })
+	out := make([]string, len(shots))
+	for i, s := range shots {
+		out[i] = s.path
+	}
+	return out
 }
 
 // SaveText writes a message's whole text into folder, beside its attachments, and answers the file's path.

@@ -18,6 +18,7 @@ import (
 	"github.com/jai/feedbackkit/rex-runner/internal/config"
 	"github.com/jai/feedbackkit/rex-runner/internal/inbox"
 	"github.com/jai/feedbackkit/rex-runner/internal/issues"
+	"github.com/jai/feedbackkit/rex-runner/internal/media"
 	"github.com/jai/feedbackkit/rex-runner/internal/state"
 	"github.com/jai/feedbackkit/rex-runner/internal/worker"
 )
@@ -95,7 +96,7 @@ func reportOf(rec state.ChatRecord) issues.Report {
 
 // rawReportOf is the chat's report from its record alone, before any time given by hand.
 func rawReportOf(rec state.ChatRecord) issues.Report {
-	r := issues.Report{Chat: rec.ChatID, Title: rec.Title, At: issueNow()}
+	r := issues.Report{Chat: rec.ChatID, Title: rec.Title, App: rec.App, At: issueNow()}
 	if len(rec.UserMessages) > 0 {
 		r.Text = rec.UserMessages[0].Text
 		if at, err := time.Parse(time.RFC3339, rec.UserMessages[0].At); err == nil {
@@ -150,6 +151,10 @@ func triageChat(ctx context.Context, cfg config.Config, chatID, build, text stri
 			opt.FirstSeen = rec.Triage.ReportAt // given by hand on an earlier try
 		}
 		r.At = firstSeenAt(rec, r.At, opt.FirstSeen)
+		if len(rec.UserMessages) > 0 {
+			// The first message's screenshots, which the judge looks at with its words.
+			r.Images = media.Images(media.Folder(cfg.RunsDir, chatID), rec.UserMessages[0].ID)
+		}
 		if strings.TrimSpace(r.Text) == "" {
 			r.Text = r.Title // a screenshot or video sent with no words: its title is all there is
 		}

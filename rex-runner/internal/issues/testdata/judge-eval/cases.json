@@ -1,0 +1,49 @@
+[
+  {
+    "name": "prhub220-approve-in-a-review-app-is-not-a-sign-in",
+    "why": "jai/prhub#220, paraphrased: the judge read Approve (and a phone model named like a sign-in product) as a two-factor prompt.",
+    "app": "prhub",
+    "about": "Review your GitHub pull requests on iPhone, from your own Cloudflare Worker. Your coding agent deploys it.",
+    "message": "Not sure what happened here. I pressed \"Approve\" on the iPhone Duo and then the screen jumped up like this.",
+    "images": ["review-box-over-blank-screen.jpg"],
+    "want": {
+      "kind": "bug",
+      "title": "(?i)approv|review",
+      "area": "(?i)review|diff|note|comment|pull request|\\bPR\\b",
+      "never": "(?i)two.?factor|2fa|\\bmfa\\b|sign.?in|log.?in|authenticat|verification|passcode"
+    }
+  },
+  {
+    "name": "screenshot-names-the-screen-when-words-do-not",
+    "why": "A report with almost no words: only the screenshot says which screen is broken.",
+    "app": "daytrip",
+    "about": "Plan trips day by day: itinerary, bookings and photos.",
+    "message": "this again?",
+    "images": ["trip-day-photos-error.jpg"],
+    "want": {"kind": "bug", "title": "(?i)photo", "area": "(?i)photo|day|itinerar"}
+  },
+  {
+    "name": "control-a-request-stays-a-request",
+    "why": "No regression: a plain feature request gets no issue.",
+    "app": "notekeeper",
+    "about": "Keep notes and checklists on iPhone and Mac.",
+    "message": "Could you add a way to pin a note to the top of the list?",
+    "want": {"kind": "request"}
+  },
+  {
+    "name": "control-a-words-only-bug-keeps-its-title",
+    "why": "No regression: a clear bug with no screenshot is titled from its words.",
+    "app": "notekeeper",
+    "about": "Keep notes and checklists on iPhone and Mac.",
+    "message": "Since yesterday's update the Share button on a note does nothing when I tap it.",
+    "want": {"kind": "bug", "title": "(?i)share", "area": "(?i)share|note"}
+  },
+  {
+    "name": "control-approve-in-a-sign-in-app-is-a-sign-in",
+    "why": "No over-correction: in an app for approving sign-ins, Approve is a sign-in.",
+    "app": "keyring",
+    "about": "Approve sign-in requests from your other devices with one tap.",
+    "message": "I tapped Approve on the sign-in request on my phone and my laptop still says waiting.",
+    "want": {"kind": "bug", "title": "(?i)sign.?in|log.?in|approv", "area": "(?i)sign.?in|log.?in|approv|request"}
+  }
+]

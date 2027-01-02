@@ -105,3 +105,21 @@ func TestDurationTextReadsAsTheAppShowsIt(t *testing.T) {
 		}
 	}
 }
+
+// jai/prhub#220: the issue judge is shown a message's screenshots, found where Save kept them.
+func TestPrhub220ImagesListsAMessagesScreenshotsInOrder(t *testing.T) {
+	folder := t.TempDir()
+	for _, name := range []string{"m_1-10.png", "m_1-2.jpg", "m_1-1.jpg", "m_1-video-1.mp4", "m_1-message.txt", "m_12-1.jpg", "m_1-x.jpg", "m_1-3.heic", "frames.swift"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := Images(folder, "m_1")
+	want := []string{filepath.Join(folder, "m_1-1.jpg"), filepath.Join(folder, "m_1-2.jpg"), filepath.Join(folder, "m_1-10.png")}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if Images(filepath.Join(folder, "absent"), "m_1") != nil || len(Images(folder, "m_9")) != 0 {
+		t.Fatal("no folder or no screenshots: none")
+	}
+}
