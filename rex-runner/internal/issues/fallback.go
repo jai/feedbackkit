@@ -25,9 +25,11 @@ func (f FallbackJudge) Ask(ctx context.Context, prompt string, images ...string)
 		return "", errors.New("no issue judge configured")
 	}
 	var why []string
+	var errs []error
 	for i, nj := range f {
 		if err := ctx.Err(); err != nil {
 			why = append(why, nj.Name+": "+safeSummary(err))
+			errs = append(errs, err)
 			continue
 		}
 		attempt, cancel := ctx, context.CancelFunc(func() {})
@@ -46,8 +48,35 @@ func (f FallbackJudge) Ask(ctx context.Context, prompt string, images ...string)
 			return out, nil
 		}
 		why = append(why, nj.Name+": "+safeSummary(err))
+		errs = append(errs, err)
 	}
-	return "", errors.New(strings.Join(why, "; "))
+	return "", &FallbackError{Summary: strings.Join(why, "; "), Errs: errs}
+}
+
+// FallbackError is every judge's failure, in order. Its text names each judge's safe reason.
+type FallbackError struct {
+	Summary string
+	Errs    []error
+}
+
+func (e *FallbackError) Error() string   { return e.Summary }
+func (e *FallbackError) Unwrap() []error { return e.Errs }
+
+// RejectedByJudge says a judge answered the call with a failure of its own (an error result, an empty answer, a
+// failed exit): not a usage limit, a missing sign-in or CLI, a timeout or a canceled call. For a fallback, any judge
+// that did.
+func RejectedByJudge(err error) bool {
+	var fe *FallbackError
+	if errors.As(err, &fe) {
+		for _, e := range fe.Errs {
+			if RejectedByJudge(e) {
+				return true
+			}
+		}
+		return false
+	}
+	var je *JudgeError
+	return errors.As(err, &je) && je.Reason == FailOther
 }
 
 // safeSummary is a judge error's reason. Only a JudgeError is known to be free of run output; any other error is

@@ -7,8 +7,8 @@ import (
 )
 
 // Gate rejects text that must not reach a public issue: emails, phone numbers, @-names, URLs other than GitHub's,
-// host and domain names, IP addresses, home-folder paths, amounts of money, health words, and the names and patterns
-// the runner's private config adds (config.json `issues.deny_names`, `issues.deny_patterns`).
+// host and domain names, IP addresses, home-folder paths, owner/repo names, amounts of money, health words, and the
+// names and patterns the runner's private config adds (config.json `issues.deny_names`, `issues.deny_patterns`).
 type Gate struct {
 	rules []rule
 }
@@ -16,18 +16,55 @@ type Gate struct {
 type rule struct {
 	why string
 	re  *regexp.Regexp
+	// match, when set, decides instead of re.
+	match func(string) bool
 }
 
+func (r rule) matches(s string) bool {
+	if r.match != nil {
+		return r.match(s)
+	}
+	return r.re.MatchString(s)
+}
+
+// slashWords are two words joined by a slash, such as "feature/cache-fix" or "acme/web-app".
+var slashWords = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*[A-Za-z0-9]`)
+
+// wordPairs are the everyday lowercase pairs a title may join with a slash.
+var wordPairs = map[string]bool{"and/or": true, "on/off": true, "yes/no": true, "in/out": true, "up/down": true,
+	"read/write": true, "open/close": true, "open/closed": true, "light/dark": true, "show/hide": true, "start/stop": true,
+	"true/false": true, "input/output": true, "left/right": true, "before/after": true, "tap/click": true,
+	"copy/paste": true, "drag/drop": true, "portrait/landscape": true, "iphone/ipad": true, "ios/macos": true, "n/a": true, "i/o": true, "w/o": true}
+
+// repoName says whether s names a repo or branch as owner/repo: two slash-joined words, each with a letter, where a
+// side has a digit, a hyphen, an underscore or a dot (as names do), or both are lowercase and not an everyday pair.
+// "Approve/Cancel", "iPhone/iPad" and "24/7" pass; "acme/web-app", "feature/login" and "octo/widgets" do not.
+func repoName(s string) bool {
+	for _, m := range slashWords.FindAllString(s, -1) {
+		owner, name, _ := strings.Cut(m, "/")
+		if strings.Contains(name, "/") || !strings.ContainsFunc(owner, isLetter) || !strings.ContainsFunc(name, isLetter) {
+			continue
+		}
+		if strings.ContainsAny(m, "0123456789-_.") || (m == strings.ToLower(m) && !wordPairs[m]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLetter(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') }
+
 var baseRules = []rule{
-	{"an email", regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)},
-	{"a phone number", regexp.MustCompile(`\+\d[\d\s().-]{7,}\d|\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b|\b0\d{8,9}\b`)},
-	{"an @-name", regexp.MustCompile(`(^|[^\w.])@[A-Za-z0-9][A-Za-z0-9-]{0,38}\b`)},
-	{"a URL", regexp.MustCompile(`(?i)\b(?:https?|ssh|ftp)://\S+|\bwww\.\S+`)},
-	{"a host or domain name", regexp.MustCompile(`(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|app|co|ai|me|th|uk|local|internal|lan|home|cloud|xyz|sh|tech|site)\b`)},
-	{"an IP address", regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)},
-	{"a home-folder path", regexp.MustCompile(`(?i)(?:/Users/|/home/|~/|C:\\Users\\)`)},
-	{"an amount of money", regexp.MustCompile(`(?i)[$€£¥฿]\s?\d|\b\d[\d,.]*\s?(?:usd|eur|gbp|thb|sgd|baht|dollars?|euros?|pounds?)\b|\b(?:salary|payroll|invoice|bank account|credit card|loan)\b`)},
-	{"health details", regexp.MustCompile(`(?i)\b(?:medication|medicine|prescription|diagnos\w*|doctor|hospital|clinic|therapy|insulin|glucose|blood pressure|heart rate|hrv|calories|weight loss|symptoms? of|illness|injury|pregnan\w*)\b`)},
+	{"an email", regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`), nil},
+	{"a phone number", regexp.MustCompile(`\+\d[\d\s().-]{7,}\d|\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b|\b0\d{8,9}\b`), nil},
+	{"an @-name", regexp.MustCompile(`(^|[^\w.])@[A-Za-z0-9][A-Za-z0-9-]{0,38}\b`), nil},
+	{"a URL", regexp.MustCompile(`(?i)\b(?:https?|ssh|ftp)://\S+|\bwww\.\S+`), nil},
+	{"a host or domain name", regexp.MustCompile(`(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|app|co|ai|me|th|uk|local|internal|lan|home|cloud|xyz|sh|tech|site)\b`), nil},
+	{"an IP address", regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`), nil},
+	{"a home-folder path", regexp.MustCompile(`(?i)(?:/Users/|/home/|~/|C:\\Users\\)`), nil},
+	{"an owner/repo name", nil, repoName},
+	{"an amount of money", regexp.MustCompile(`(?i)[$€£¥฿]\s?\d|\b\d[\d,.]*\s?(?:usd|eur|gbp|thb|sgd|baht|dollars?|euros?|pounds?)\b|\b(?:salary|payroll|invoice|bank account|credit card|loan)\b`), nil},
+	{"health details", regexp.MustCompile(`(?i)\b(?:medication|medicine|prescription|diagnos\w*|doctor|hospital|clinic|therapy|insulin|glucose|blood pressure|heart rate|hrv|calories|weight loss|symptoms? of|illness|injury|pregnan\w*)\b`), nil},
 }
 
 // NewGate builds the gate with the private config's extra regex patterns and names.
@@ -41,13 +78,13 @@ func NewGate(patterns, names []string) (Gate, error) {
 		if err != nil {
 			return Gate{}, fmt.Errorf("issues.deny_patterns %q: %w", p, err)
 		}
-		g.rules = append(g.rules, rule{"a private pattern", re})
+		g.rules = append(g.rules, rule{why: "a private pattern", re: re})
 	}
 	for _, n := range names {
 		if n = strings.TrimSpace(n); n == "" {
 			continue
 		}
-		g.rules = append(g.rules, rule{"a private name", regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_])` + regexp.QuoteMeta(n) + `(?:$|[^\p{L}\p{N}_])`)})
+		g.rules = append(g.rules, rule{why: "a private name", re: regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_])` + regexp.QuoteMeta(n) + `(?:$|[^\p{L}\p{N}_])`)})
 	}
 	return g, nil
 }
@@ -56,7 +93,7 @@ func NewGate(patterns, names []string) (Gate, error) {
 func (g Gate) Check(s string) []string {
 	var why []string
 	for _, r := range g.rules {
-		if r.re.MatchString(s) {
+		if r.matches(s) {
 			why = append(why, r.why)
 		}
 	}

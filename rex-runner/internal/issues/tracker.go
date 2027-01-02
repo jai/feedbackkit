@@ -41,6 +41,25 @@ type Outcome struct {
 	Plan     []string
 }
 
+// readRepo reads the repo, giving up when ctx ends first (the call itself stops at GHCallTimeout).
+func readRepo(ctx context.Context, gh GitHub, repo string) (RepoInfo, error) {
+	type answer struct {
+		info RepoInfo
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		info, err := gh.Repo(repo)
+		done <- answer{info, err}
+	}()
+	select {
+	case a := <-done:
+		return a.info, a.err
+	case <-ctx.Done():
+		return RepoInfo{}, ctx.Err()
+	}
+}
+
 func (tr Tracker) now() time.Time {
 	if tr.Now != nil {
 		return tr.Now()
@@ -96,9 +115,15 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 			return done()
 		}
 	}
-	if r.About == "" && repo != "" && tr.GH != nil {
-		// What the app is, so its words are read in its sense; a failed read leaves the judge the app's name alone.
-		r.About, _ = tr.GH.About(repo)
+	// One read of the repo, within the triage's time: what its app is, so the message's words are read in that app's
+	// sense, and whether it is private. A failed read leaves the judge the app's name alone and counts as public.
+	var info RepoInfo
+	var infoErr error = errors.New("the chat names no repo")
+	if repo != "" && tr.GH != nil {
+		info, infoErr = readRepo(ctx, tr.GH, repo)
+	}
+	if r.About == "" {
+		r.About = info.Description
 	}
 	c, err := Classify(ctx, tr.Judge, r)
 	if err != nil {
@@ -122,10 +147,7 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	private, err := tr.GH.Private(repo)
-	if err != nil {
-		private = false // unknown counts as public
-	}
+	private := infoErr == nil && info.Private // unknown counts as public
 	cands, err := tr.GH.Candidates(repo, now.Add(-CandidateWindow))
 	if err != nil {
 		return fail(fmt.Errorf("list issues: %w", err))

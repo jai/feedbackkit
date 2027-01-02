@@ -22,8 +22,8 @@ import (
 type GitHub interface {
 	// Private says whether repo is private. Triage treats an error as public.
 	Private(repo string) (bool, error)
-	// About is the repo's description: what its app is, for the judge.
-	About(repo string) (string, error)
+	// Repo reads the repo once: whether it is private, and its description (what its app is, for the judge).
+	Repo(repo string) (RepoInfo, error)
 	DefaultBranch(repo string) (string, error)
 	// Candidates are the repo's issues labeled feedback or bug, open and closed, updated since then, newest first.
 	Candidates(repo string, since time.Time) ([]Candidate, error)
@@ -203,12 +203,16 @@ func (g GH) Private(repo string) (bool, error) {
 	return r.Private, err
 }
 
-func (g GH) About(repo string) (string, error) {
-	var r struct {
-		Description string `json:"description"`
-	}
+// RepoInfo is what one read of a repo says.
+type RepoInfo struct {
+	Private     bool   `json:"private"`
+	Description string `json:"description"`
+}
+
+func (g GH) Repo(repo string) (RepoInfo, error) {
+	var r RepoInfo
 	err := g.call(repo, "GET", "repos/"+repo, nil, &r)
-	return r.Description, err
+	return r, err
 }
 
 func (g GH) DefaultBranch(repo string) (string, error) {

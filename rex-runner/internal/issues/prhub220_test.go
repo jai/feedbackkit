@@ -15,6 +15,14 @@ import (
 // jai/prhub#220: the judge read "Approve" in a pull-request review app as a two-factor sign-in prompt, because it saw
 // neither the screenshot nor which app the feedback came from. All apps and texts here are made up.
 
+// Picture bytes as the judges sniff them: the first bytes of each type.
+const (
+	jpegBytes = "\xff\xd8\xff\xe0\x00\x10JFIF\x00"
+	pngBytes  = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+	gifBytes  = "GIF89a\x01\x00\x01\x00"
+	webpBytes = "RIFF\x24\x00\x00\x00WEBPVP8 "
+)
+
 func writeFile(t *testing.T, path, body string) string {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -25,7 +33,7 @@ func writeFile(t *testing.T, path, body string) string {
 
 func TestPrhub220TriageGivesTheJudgeTheAppWhatItIsAndItsScreenshots(t *testing.T) {
 	dir := t.TempDir()
-	shot := writeFile(t, filepath.Join(dir, "m_1-1.jpg"), "a still")
+	shot := writeFile(t, filepath.Join(dir, "m_1-1.jpg"), jpegBytes)
 	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
 	gh.Abouts = map[string]string{"owner/app": "Review your pull requests on a phone."}
 	tr, j := tracker(t, gh, issuestest.Bug("Approve under the diff hides the diff", "The review box fills the screen.", "Diff review box"), issuestest.MatchAnswer(0, 0))
@@ -51,7 +59,7 @@ func TestPrhub220TriageGivesTheJudgeTheAppWhatItIsAndItsScreenshots(t *testing.T
 
 func TestPrhub220AnUnreadableAppDescriptionLeavesTheAppName(t *testing.T) {
 	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
-	gh.FailAbout = os.ErrPermission
+	gh.FailAbout = os.ErrPermission // the one repo read fails: no description, and the repo counts as public
 	tr, j := tracker(t, gh, issuestest.Request())
 	r := report("Could the list be sorted by date?")
 	r.App = "reviewer"
@@ -67,17 +75,19 @@ func TestPrhub220AnUnreadableAppDescriptionLeavesTheAppName(t *testing.T) {
 func TestPrhub220JudgesSeeOnlyPicturesTheyRead(t *testing.T) {
 	dir := t.TempDir()
 	var shots []string
-	for _, name := range []string{"a-1.png", "a-2.JPG", "a-3.webp", "a-4.gif", "a-5.jpeg"} {
-		shots = append(shots, writeFile(t, filepath.Join(dir, name), "px"))
+	for name, body := range map[string]string{"a-1.png": pngBytes, "a-2.JPG": jpegBytes, "a-3.webp": webpBytes, "a-4.gif": gifBytes, "a-5.jpeg": pngBytes} {
+		shots = append(shots, writeFile(t, filepath.Join(dir, name), body))
 	}
+	slices.Sort(shots)
 	empty := writeFile(t, filepath.Join(dir, "empty.png"), "")
 	video := writeFile(t, filepath.Join(dir, "a-video-1.mp4"), "mp4")
-	comma := writeFile(t, filepath.Join(dir, "a,b.png"), "px")
+	comma := writeFile(t, filepath.Join(dir, "a,b.png"), pngBytes)
+	notAPicture := writeFile(t, filepath.Join(dir, "a-0.png"), "<html>not a picture</html>")
 	big := filepath.Join(dir, "big.png")
 	if err := os.WriteFile(big, make([]byte, 3_750_001), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	in := append([]string{filepath.Join(dir, "gone.png"), empty, video, comma, big}, shots...)
+	in := append([]string{filepath.Join(dir, "gone.png"), empty, video, comma, big, notAPicture}, shots...)
 	got := issues.JudgeImages(in)
 	if !slices.Equal(got, shots[:issues.MaxJudgeImages]) {
 		t.Fatalf("got %v", got)
@@ -98,5 +108,71 @@ func TestPrhub220CodexAttachesEachScreenshotAheadOfThePrompt(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(issues.CodexArgs("m", "a", nil), " "), "--image") {
 		t.Fatal("no screenshots, no --image")
+	}
+}
+
+func TestPrhub220TriageReadsTheRepoOnceForItsDescriptionAndPrivacy(t *testing.T) {
+	gh := issuestest.NewGitHub(map[string]bool{"owner/app": true})
+	gh.Abouts = map[string]string{"owner/app": "Review your pull requests on a phone."}
+	tr, _ := tracker(t, gh, issuestest.Bug("Approve under the diff hides the diff", "The review box fills the screen.", "Diff review box"), issuestest.MatchAnswer(0, 0))
+	out := tr.Triage(context.Background(), report("I tapped Approve and the screen jumped"), "owner/app", nil, issues.Options{})
+	if out.Triage.Issue == 0 || gh.RepoCalls != 1 {
+		t.Fatalf("issue %d after %d repo reads, want one read: %+v", out.Triage.Issue, gh.RepoCalls, out.Triage)
+	}
+	if body := gh.Issue("owner/app", out.Triage.Issue).Body; !strings.Contains(body, "as sent") {
+		t.Fatalf("the one read said private, so the report goes in as sent:\n%s", body)
+	}
+}
+
+func TestPrhub220AJudgeThatRefusesTheScreenshotsStillGetsTheWords(t *testing.T) {
+	dir := t.TempDir()
+	shot := writeFile(t, filepath.Join(dir, "m_1-1.jpg"), jpegBytes)
+	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+	tr, j := tracker(t, gh, issuestest.Bug("Approve under the diff hides the diff", "The review box fills the screen.", "Diff review box"), issuestest.MatchAnswer(0, 0))
+	// Codex at its limit, and Claude refusing the picture: the words alone go to the judges once more.
+	j.FailWithImages = &issues.FallbackError{Summary: "codex: usage limit; claude: empty answer", Errs: []error{
+		&issues.JudgeError{Judge: "codex", Reason: issues.FailUsageLimit}, &issues.JudgeError{Judge: "claude", Reason: issues.FailOther, Detail: "empty answer"}}}
+	r := report("I tapped Approve and the screen jumped up like this")
+	r.Images = []string{shot}
+	out := tr.Triage(context.Background(), r, "owner/app", nil, issues.Options{})
+	if out.Triage.Status != issues.StatusDone || out.Triage.Issue == 0 {
+		t.Fatalf("%+v", out.Triage)
+	}
+	if len(j.Images) < 2 || len(j.Images[0]) != 1 || len(j.Images[1]) != 0 || !strings.Contains(j.Prompts[1], `"screenshots":0`) {
+		t.Fatalf("want one try with the screenshot, then one with none: %v", j.Images)
+	}
+}
+
+func TestPrhub220NoWordsOnlyRetryWhenEveryJudgeWasUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	shot := writeFile(t, filepath.Join(dir, "m_1-1.jpg"), jpegBytes)
+	for _, reason := range []string{issues.FailUsageLimit, issues.FailAuth, issues.FailTimeout, issues.FailNotInstalled} {
+		gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+		tr, j := tracker(t, gh, issuestest.Request())
+		j.FailWithImages = &issues.JudgeError{Judge: "claude", Reason: reason}
+		r := report("tapped Approve")
+		r.Images = []string{shot}
+		out := tr.Triage(context.Background(), r, "owner/app", nil, issues.Options{})
+		if out.Triage.Status != issues.StatusPending || len(j.Prompts) != 1 {
+			t.Fatalf("%s: retried without the screenshot (%d prompts): %+v", reason, len(j.Prompts), out.Triage)
+		}
+	}
+}
+
+// A screenshot can show repo and branch names; the public-repo gate holds an owner/repo name back.
+func TestPrhub220TheGateHoldsBackOwnerRepoNames(t *testing.T) {
+	g, err := issues.NewGate(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"Diff of acme/web-app hides comments", "On quillworks/ledger-sync the box fills the screen", "Branch feature/avatar-cache", "octo/widgets review box", "EWA-Example/api diff"} {
+		if why := g.Check(s); !slices.Contains(why, "an owner/repo name") {
+			t.Errorf("passed %q: %v", s, why)
+		}
+	}
+	for _, s := range []string{"Approve/Cancel buttons float mid-screen", "Review box hides the diff on iPhone/iPad", "Sync runs 24/7", "Works on light/dark mode and/or landscape", "N/A", "Approve, Request changes or Comment"} {
+		if why := g.Check(s); len(why) != 0 {
+			t.Errorf("held back %q: %v", s, why)
+		}
 	}
 }

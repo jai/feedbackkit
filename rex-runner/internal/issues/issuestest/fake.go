@@ -52,9 +52,10 @@ type GitHub struct {
 	// RefRuns are more Actions runs per ref ("repo:ref"). FailTouching fails Touching.
 	RefRuns      map[string][]Run
 	FailTouching error
-	// Abouts are the repos' descriptions; FailAbout fails About.
+	// Abouts are the repos' descriptions; FailAbout fails Repo; RepoCalls counts its calls.
 	Abouts    map[string]string
 	FailAbout error
+	RepoCalls int
 	// CommitCalls counts Commit reads; TouchingCalls counts Touching calls.
 	CommitCalls   int
 	TouchingCalls int
@@ -152,11 +153,18 @@ func (g *GitHub) Private(repo string) (bool, error) {
 	return p, nil
 }
 
-func (g *GitHub) About(repo string) (string, error) {
+func (g *GitHub) Repo(repo string) (issues.RepoInfo, error) {
+	g.mu.Lock()
+	g.RepoCalls++
+	g.mu.Unlock()
 	if g.FailAbout != nil {
-		return "", g.FailAbout
+		return issues.RepoInfo{}, g.FailAbout
 	}
-	return g.Abouts[repo], nil
+	p, ok := g.Repos[repo]
+	if !ok {
+		return issues.RepoInfo{}, errors.New("no such repo")
+	}
+	return issues.RepoInfo{Private: p, Description: g.Abouts[repo]}, nil
 }
 
 func (g *GitHub) DefaultBranch(repo string) (string, error) { return "main", nil }
@@ -458,6 +466,8 @@ type Judge struct {
 	Prompts []string
 	// Images are the images given with each prompt, in the same order.
 	Images [][]string
+	// FailWithImages, when set, is the answer to any prompt given with images (a judge that refuses them).
+	FailWithImages error
 }
 
 // Answer is one canned answer: when the prompt contains When, say Say (or fail with Err).
@@ -472,6 +482,9 @@ func (j *Judge) Ask(_ context.Context, prompt string, images ...string) (string,
 	defer j.mu.Unlock()
 	j.Prompts = append(j.Prompts, prompt)
 	j.Images = append(j.Images, images)
+	if j.FailWithImages != nil && len(images) > 0 {
+		return "", j.FailWithImages
+	}
 	for _, a := range j.Answers {
 		if strings.Contains(prompt, a.When) {
 			return a.Say, a.Err

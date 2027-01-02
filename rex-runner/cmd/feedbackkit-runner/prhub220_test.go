@@ -14,7 +14,7 @@ import (
 // that app is, so "Approve" in a review app is not read as a sign-in. All names and texts here are made up.
 func TestPrhub220NewChatTriageShowsTheJudgeTheScreenshotAndTheApp(t *testing.T) {
 	s := &claimServer{text: "I tapped Approve and the screen jumped up like this", images: []map[string]any{
-		{"media_type": "image/jpeg", "data": base64.StdEncoding.EncodeToString([]byte("a still"))},
+		{"media_type": "image/jpeg", "data": base64.StdEncoding.EncodeToString([]byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00"))},
 	}}
 	cfg, wc := s.start(t)
 	gh := issuestest.NewGitHub(map[string]bool{"owner/repo": false})

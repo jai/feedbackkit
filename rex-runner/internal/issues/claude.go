@@ -57,10 +57,11 @@ func claudeInput(prompt string, images []string) ([]byte, error) {
 	content := []block{{Type: "text", Text: prompt}}
 	for _, path := range images {
 		data, err := os.ReadFile(path)
-		if err != nil {
-			continue // a screenshot gone since it was picked: judge without it
+		mediaType := sniffImageType(data)
+		if err != nil || mediaType == "" {
+			continue // a screenshot gone or changed since it was picked: judge without it
 		}
-		content = append(content, block{Type: "image", Source: &source{Type: "base64", MediaType: judgeImageType(path), Data: base64.StdEncoding.EncodeToString(data)}})
+		content = append(content, block{Type: "image", Source: &source{Type: "base64", MediaType: mediaType, Data: base64.StdEncoding.EncodeToString(data)}})
 	}
 	line, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
 	return append(line, '\n'), err

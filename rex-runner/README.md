@@ -156,7 +156,10 @@ roll back.
   are dropped. Only the final message reaches the existing classification and matching parsers. The classify prompt
   names the chat's app and its repo's GitHub description, so the message's words are read in that app's sense, and
   the first message's screenshots go with it as images (Codex `--image`; Claude as image blocks of one stream-json
-  message): up to four JPEG, PNG, GIF or WebP files of at most 3.75 MB each. The live judge eval
+  message): up to four JPEG, PNG, GIF or WebP files (by name and by their bytes) of at most 3.75 MB each. The judge
+  uses a screenshot only to tell which screen and control it shows and never copies its other text; a judge that
+  refuses the screenshots (anything but a usage limit, sign-in, timeout or missing CLI) is asked once more with the
+  words alone. The live judge eval
   (`internal/issues/judgeeval_test.go`, off unless `FEEDBACKKIT_JUDGE_EVAL` names the judges) checks the prompt
   against reports it got wrong and controls it must keep passing. Requests get no issue. A failed or invalid answer leaves triage pending, and its status names each judge's reason
   (`usage limit until <time>`, `not signed in`, `not installed`, `timed out`, or the exit status), never the CLI's
@@ -169,7 +172,7 @@ roll back.
   takes off `regression`, and opens the chat's own issue. The override is kept in the chat record.
 - **Public repos.** The issue text is a fixed template (symptom, expected, where, first seen, the chat ID), never the
   agent's. On a public repo, or one whose visibility is unknown, every field passes a deny-list gate: emails, phone
-  numbers, @-names, URLs, host names, IP addresses, home paths, money, health words, and the private
+  numbers, @-names, URLs, host names, IP addresses, home paths, owner/repo and branch names, money, health words, and the private
   `issues.deny_names` and `issues.deny_patterns`. Anything found, and the issue says only "A bug reported from the
   app. The details are private." Private repos also get the first message as sent. No issue gets screenshots.
 - **Gates.** `delegate` and `spawn` refuse a chat whose triage is pending. `report --status done` refuses a bug chat

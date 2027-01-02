@@ -9,11 +9,16 @@ import (
 	"testing"
 )
 
+const (
+	jpegHead = "\xff\xd8\xff\xe0\x00\x10JFIF\x00"
+	pngHead  = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+)
+
 // jai/prhub#220: the Claude judge sends each screenshot as an image block of its one stream-json message.
 func TestPrhub220ClaudeJudgeSendsScreenshotsAsImageBlocks(t *testing.T) {
 	dir := t.TempDir()
 	shot := filepath.Join(dir, "m_1-1.jpg")
-	if err := os.WriteFile(shot, []byte("jpeg bytes"), 0o644); err != nil {
+	if err := os.WriteFile(shot, []byte(jpegHead), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got := filepath.Join(dir, "stdin.json")
@@ -57,7 +62,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{
 		t.Fatalf("%s", raw)
 	}
 	img := content[1]
-	if img.Type != "image" || img.Source.Type != "base64" || img.Source.MediaType != "image/jpeg" || img.Source.Data != base64.StdEncoding.EncodeToString([]byte("jpeg bytes")) {
+	if img.Type != "image" || img.Source.Type != "base64" || img.Source.MediaType != "image/jpeg" || img.Source.Data != base64.StdEncoding.EncodeToString([]byte(jpegHead)) {
 		t.Fatalf("image block %+v", img)
 	}
 }
@@ -68,5 +73,53 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"Cl
 `)
 	if _, err := (ClaudeJudge{Bin: bin}).Ask(context.Background(), "x"); err == nil || err.Error()[:20] != "claude: usage limit " {
 		t.Fatal(err)
+	}
+}
+
+// The app's declared type names the saved file; the bytes name the media type the judge is told.
+func TestPrhub220ClaudeJudgeNamesAScreenshotsTypeFromItsBytes(t *testing.T) {
+	dir := t.TempDir()
+	mislabeled := filepath.Join(dir, "m_1-1.jpg")
+	if err := os.WriteFile(mislabeled, []byte(pngHead), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	line, err := claudeInput("p", []string{mislabeled, filepath.Join(dir, "gone.png")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg struct {
+		Message struct {
+			Content []struct {
+				Source struct {
+					MediaType string `json:"media_type"`
+				} `json:"source"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(line, &msg); err != nil || len(msg.Message.Content) != 2 || msg.Message.Content[1].Source.MediaType != "image/png" {
+		t.Fatalf("%v %s", err, line)
+	}
+}
+
+// Stream endings that carry no answer, and a failed exit after one.
+func TestClaudeJudgeStreamEdgeCases(t *testing.T) {
+	for name, tc := range map[string]struct{ script, want string }{
+		"exit 0, stream cut before its result": {`cat >/dev/null
+printf '%s\n' '{"type":"system","subtype":"init"}' '{"type":"assistant","message":{"content":[{"type":"text","text":"{\"kind\":"}]}}' '{"type":"res'
+`, "claude: empty answer"},
+		"exit 0, plain text from an older CLI": {`cat >/dev/null
+printf '%s\n' '{"kind":"request","confidence":0.9,"fields":{}}'
+`, "claude: empty answer"},
+		"a failed exit after a success result": {`cat >/dev/null
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"kind\":\"request\"}"}'
+exit 3
+`, "claude: exit status 3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := (ClaudeJudge{Bin: fakeBin(t, "claude", tc.script)}).Ask(context.Background(), "x")
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %s", err, tc.want)
+			}
+		})
 	}
 }

@@ -101,7 +101,7 @@ func evalCheck(c evalCase, got issues.Classification) []string {
 	}
 	if c.Want.Never != "" {
 		never := regexp.MustCompile(c.Want.Never)
-		for name, text := range map[string]string{"title": got.Fields.Title, "area": got.Fields.Area, "symptom": got.Fields.Symptom} {
+		for name, text := range map[string]string{"title": got.Fields.Title, "area": got.Fields.Area, "symptom": got.Fields.Symptom, "expected": got.Fields.Expected} {
 			if m := never.FindString(text); m != "" {
 				bad = append(bad, fmt.Sprintf("%s says %q", name, m))
 			}
