@@ -131,6 +131,7 @@ extension FeedbackRequestsModel {
             displayedVisibleUserIDs: remainingVisibleIDs,
             allUserThreadIDs: Set(feedbackThreads.map(\.id)),
             coordinatorThreadID: coordinatorThread?.id,
+            startedUnlistedIDs: Set(startedUnlisted.keys).subtracting(archived),
             mostRecentID: mostRecentID(among: needsYouIDs + remainingVisibleIDs),
             isIssueMode: isIssueMode,
             hasActiveSearch: hasActiveSearchQuery,

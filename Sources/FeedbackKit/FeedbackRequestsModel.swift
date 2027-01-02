@@ -48,7 +48,14 @@ public final class FeedbackRequestsModel {
     static func pollDelay(working: Bool) -> Duration { working ? pollInterval : idlePollInterval }
 
     var list = FeedbackList(threads: [], builderOnline: false) {
-        didSet { if list != oldValue { handleThreadsCorpusChanged() } }
+        didSet {
+            guard list != oldValue else { return }
+            if !startedUnlisted.isEmpty {
+                let listed = Set(list.threads.map(\.id))
+                keepStartedUnlisted { !listed.contains($0.key) }
+            }
+            handleThreadsCorpusChanged()
+        }
     }
     /// The list has been read since launch. Until then it is what the device kept, or nothing: whether the builder is
     /// taking work is not known yet, so the list does not say it is offline.
@@ -72,6 +79,12 @@ public final class FeedbackRequestsModel {
     var pending: [String: PendingMessage] = [:]
     /// The thread each new conversation became with its first message.
     private(set) var started: [UUID: String] = [:]
+    /// The threads new conversations became here that no list has had yet, with the number of list reads begun when
+    /// each was made (`ListReads.begun`). A read begun before then may not have it, nor can the list shown while the
+    /// read after the send is on its way: the conversation stays open meanwhile (jai/prhub#231). Each leaves when a
+    /// list has it, or when a read begun after it answers without it: then the Worker does not list it. Kept in memory
+    /// only, with `started`.
+    private(set) var startedUnlisted: [String: Int] = [:]
     /// The persistent Coordinator thread started from this launch before the next list read returns it.
     private(set) var startedCoordinatorID: String? {
         didSet { if startedCoordinatorID != oldValue { handleThreadsCorpusChanged() } }
@@ -338,9 +351,12 @@ extension FeedbackRequestsModel {
         attempted[route.box] = nil
         videosSent(route.box, taken, in: chat, message)
         if case .new(let id) = route, existingThread == nil {
+            if !list.threads.contains(where: { $0.id == chat.id }) { startedUnlisted[chat.id] = listReads.begun }
             started[id] = chat.id
             carryModelSelection(from: route, to: chat.id)
             await refresh(applyingOrder: true)
+            // That read began before the Worker had the chat (it joined one under way) or failed: read once more.
+            if startedUnlisted[chat.id] != nil { await refresh(applyingOrder: true) }
         } else if case .coordinator = route, existingThread == nil {
             startedCoordinatorID = chat.id
             carryModelSelection(from: route, to: chat.id)
@@ -348,6 +364,12 @@ extension FeedbackRequestsModel {
         } else {
             answered(chat.id)
         }
+    }
+
+    /// Keeps the started threads still waiting for a list that `isIncluded` keeps.
+    func keepStartedUnlisted(_ isIncluded: ((key: String, value: Int)) -> Bool) {
+        let kept = startedUnlisted.filter(isIncluded)
+        if kept.count != startedUnlisted.count { startedUnlisted = kept }
     }
 
     /// `FeedbackSamples`: a send the agent answers a moment later, so a test and a recording see the whole round.

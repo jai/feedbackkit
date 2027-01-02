@@ -55,6 +55,9 @@ enum FeedbackSelectionPolicy {
         var displayedVisibleUserIDs: [String]
         var allUserThreadIDs: Set<String>
         var coordinatorThreadID: String?
+        /// Threads that new conversations on this device became that no list has had yet, while a list read could
+        /// still bring them (`FeedbackRequestsModel.startedUnlisted`): still open, not gone (jai/prhub#231).
+        var startedUnlistedIDs: Set<String> = []
         /// The shown chat with the newest message.
         var mostRecentID: String? = nil
         var isIssueMode: Bool = false
@@ -209,7 +212,9 @@ private extension FeedbackSelectionPolicy {
     static func shouldPreserveSelection(_ current: FeedbackRoute, state: State, context: Context) -> Bool {
         if case .new = current {
             if let startedID = context.resolvedCurrentThreadID {
-                return context.list.allUserThreadIDs.contains(startedID) || !context.list.hasLoadedList
+                return context.list.allUserThreadIDs.contains(startedID)
+                    || context.list.startedUnlistedIDs.contains(startedID)
+                    || !context.list.hasLoadedList
             }
             return state.origin == .user
         }
