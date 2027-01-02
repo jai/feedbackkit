@@ -21,6 +21,9 @@ struct ListReads {
     var appliesOrder = false
     /// When the answer last put in the list was read: callers that shared its read put it in once.
     var appliedAt: Date?
+    /// How many list requests have begun, and the number of the one under way: an answer says which it is.
+    var begun = 0
+    var current = 0
 }
 
 extension Error {
@@ -79,8 +82,9 @@ extension FeedbackRequestsModel {
         let inbox = listInbox
         let (done, finish) = AsyncStream<Void>.makeStream()
         Task { [weak self] in
+            let read = self?.beginListRead(joining: inbox.isRefreshing) ?? 0
             await inbox.refresh()
-            await self?.applyListRead(from: inbox)
+            await self?.applyListRead(from: inbox, read: read)
             finish.finish()
         }
         for await _ in done {}
@@ -89,8 +93,17 @@ extension FeedbackRequestsModel {
         }
     }
 
-    /// The inbox's answer, or why it brought none, into the list.
-    private func applyListRead(from inbox: Inbox<FeedbackList>) async {
+    /// The number of the list request this read waits on: the one under way when it joins it, else a new one.
+    private func beginListRead(joining: Bool) -> Int {
+        if !joining {
+            listReads.begun += 1
+            listReads.current = listReads.begun
+        }
+        return listReads.current
+    }
+
+    /// The inbox's answer, or why it brought none, into the list. `read` is the number of the request that answered.
+    private func applyListRead(from inbox: Inbox<FeedbackList>, read number: Int) async {
         // The connection changed meanwhile (`connect`): this answer is the old one's.
         guard inbox === listInbox else { return }
         guard case .fresh(let answered, let readAt) = inbox.state else {
@@ -119,6 +132,8 @@ extension FeedbackRequestsModel {
             pinCurrentPresentation()
         }
         applyRead(read, prepared: prepared)
+        // A thread started before this request began and still not in it is not on the Worker's list.
+        keepStartedUnlisted { $0.value >= number }
         seedUnreadBaselineIfNeeded(from: read.threads)
         pruneUnreadWatermarks(toLive: read.threads)
         listPresentation.resetIfUnmatched(in: feedbackThreads, isEligible: pinnedThreadSurvivesInList)
