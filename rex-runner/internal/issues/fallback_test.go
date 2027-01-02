@@ -108,3 +108,25 @@ func TestFallbackSharesAShortBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type failJudge struct{ err error }
+
+func (j failJudge) Ask(context.Context, string, ...string) (string, error) { return "", j.err }
+
+// jai/prhub#220: a real fallback's error says whether a judge refused the call, which decides the words-only retry.
+func TestPrhub220AFallbackErrorSaysWhetherAJudgeRefused(t *testing.T) {
+	limit := failJudge{&JudgeError{Judge: "codex", Reason: FailUsageLimit}}
+	refused := failJudge{&JudgeError{Judge: "claude", Reason: FailOther, Detail: "empty answer"}}
+	_, err := FallbackJudge{{"codex", limit}, {"claude", refused}}.Ask(context.Background(), "x", "shot.png")
+	if err == nil || err.Error() != "codex: usage limit; claude: empty answer" || !RejectedByJudge(err) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := (FallbackJudge{{"codex", limit}, {"claude", limit}}).Ask(context.Background(), "x"); RejectedByJudge(err) {
+		t.Fatal("two usage limits are not a refusal")
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (FallbackJudge{{"codex", refused}}).Ask(cancelled, "x"); err == nil || RejectedByJudge(err) {
+		t.Fatalf("a canceled call is not a refusal: %v", err)
+	}
+}

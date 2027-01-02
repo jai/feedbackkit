@@ -44,7 +44,7 @@ func TestPrhub220TriageGivesTheJudgeTheAppWhatItIsAndItsScreenshots(t *testing.T
 	if out.Triage.Status != issues.StatusDone || out.Triage.Issue == 0 {
 		t.Fatalf("%+v", out.Triage)
 	}
-	for _, want := range []string{`"app":"reviewer"`, `"about":"Review your pull requests on a phone."`, `"screenshots":1`, `in the sense of the app it came from`, `"Approve" approves a change, not a sign-in`} {
+	for _, want := range []string{`"app":"reviewer"`, `"about":"Review your pull requests on a phone."`, `"screenshots":1`, `in the sense of the app it came from`, `"Approve" approves a change, not a sign-in`, `never copy other text from it`, `Never join two words with a slash`} {
 		if !strings.Contains(j.Prompts[0], want) {
 			t.Errorf("classify prompt lacks %s:\n%s", want, j.Prompts[0])
 		}
@@ -141,6 +141,36 @@ func TestPrhub220AJudgeThatRefusesTheScreenshotsStillGetsTheWords(t *testing.T) 
 	if len(j.Images) < 2 || len(j.Images[0]) != 1 || len(j.Images[1]) != 0 || !strings.Contains(j.Prompts[1], `"screenshots":0`) {
 		t.Fatalf("want one try with the screenshot, then one with none: %v", j.Images)
 	}
+	if !strings.HasSuffix(out.Triage.Reason, "(screenshots dropped)") {
+		t.Fatalf("a words-only answer is marked for audit: %q", out.Triage.Reason)
+	}
+}
+
+func TestPrhub220WhenTheWordsAloneFailTooBothReasonsAreNamed(t *testing.T) {
+	dir := t.TempDir()
+	shot := writeFile(t, filepath.Join(dir, "m_1-1.jpg"), jpegBytes)
+	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+	tr, j := tracker(t, gh, issuestest.Answer{When: "You sort in-app feedback", Err: &issues.JudgeError{Judge: "claude", Reason: issues.FailTimeout}})
+	j.FailWithImages = &issues.JudgeError{Judge: "claude", Reason: issues.FailOther, Detail: "empty answer"}
+	r := report("tapped Approve")
+	r.Images = []string{shot}
+	out := tr.Triage(context.Background(), r, "owner/app", nil, issues.Options{})
+	if out.Triage.Status != issues.StatusPending || out.Triage.Error != "claude: empty answer; words only: claude: timed out" {
+		t.Fatalf("%q", out.Triage.Error)
+	}
+}
+
+func TestPrhub220TheTriageRecordNamesWhatTheGateFoundButNotTheText(t *testing.T) {
+	gh := issuestest.NewGitHub(map[string]bool{"owner/app": false})
+	tr, _ := tracker(t, gh, issuestest.Bug("Diff of sample-org/sample-app hides comments", "Comments cover the code.", "Diff view"), issuestest.MatchAnswer(0, 0))
+	out := tr.Triage(context.Background(), report("the comments cover the code"), "owner/app", nil, issues.Options{})
+	tg := out.Triage
+	if !tg.Gated || strings.Join(tg.GateFound, ",") != "an owner/repo name" {
+		t.Fatalf("gated %v found %v", tg.Gated, tg.GateFound)
+	}
+	if i := gh.Issue("owner/app", tg.Issue); strings.Contains(i.Title+i.Body, "sample-org") || i.Title != "Bug in Diff view" {
+		t.Fatalf("%q\n%s", i.Title, i.Body)
+	}
 }
 
 func TestPrhub220NoWordsOnlyRetryWhenEveryJudgeWasUnavailable(t *testing.T) {
@@ -165,7 +195,14 @@ func TestPrhub220TheGateHoldsBackOwnerRepoNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"Diff of acme/web-app hides comments", "On quillworks/ledger-sync the box fills the screen", "Branch feature/avatar-cache", "octo/widgets review box", "EWA-Example/api diff"} {
+	for _, s := range []string{"Diff of acme/web-app hides comments", "On example-org/sample-app the box fills the screen", "Branch feature/avatar-cache", "octo/widgets review box", "Acme-Labs/api diff"} {
+		if why := g.Check(s); !slices.Contains(why, "an owner/repo name") {
+			t.Errorf("passed %q: %v", s, why)
+		}
+	}
+	// The trade-off, pinned: everyday lowercase pairs outside the short list are held back too (the judge is told
+	// never to write them), so the issue falls back to the minimal text rather than risk a real name.
+	for _, s := range []string{"Works on client/server setups", "The approve/reject buttons overlap"} {
 		if why := g.Check(s); !slices.Contains(why, "an owner/repo name") {
 			t.Errorf("passed %q: %v", s, why)
 		}

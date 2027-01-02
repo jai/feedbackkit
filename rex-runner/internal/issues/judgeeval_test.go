@@ -99,6 +99,13 @@ func evalCheck(c evalCase, got issues.Classification) []string {
 	if c.Want.Area != "" && !regexp.MustCompile(c.Want.Area).MatchString(got.Fields.Area) {
 		bad = append(bad, fmt.Sprintf("area does not match %s", c.Want.Area))
 	}
+	// A field the public-repo gate holds back turns the whole public issue into the minimal one.
+	gate, _ := issues.NewGate(nil, nil)
+	for name, text := range map[string]string{"title": got.Fields.Title, "symptom": got.Fields.Symptom, "expected": got.Fields.Expected, "area": got.Fields.Area, "platform": got.Fields.Platform} {
+		if why := gate.Check(text); len(why) > 0 {
+			bad = append(bad, fmt.Sprintf("the gate holds back the %s (%s)", name, strings.Join(why, ", ")))
+		}
+	}
 	if c.Want.Never != "" {
 		never := regexp.MustCompile(c.Want.Never)
 		for name, text := range map[string]string{"title": got.Fields.Title, "area": got.Fields.Area, "symptom": got.Fields.Symptom, "expected": got.Fields.Expected} {

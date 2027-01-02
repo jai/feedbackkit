@@ -38,11 +38,13 @@ var wordPairs = map[string]bool{"and/or": true, "on/off": true, "yes/no": true, 
 
 // repoName says whether s names a repo or branch as owner/repo: two slash-joined words, each with a letter, where a
 // side has a digit, a hyphen, an underscore or a dot (as names do), or both are lowercase and not an everyday pair.
-// "Approve/Cancel", "iPhone/iPad" and "24/7" pass; "acme/web-app", "feature/login" and "octo/widgets" do not.
+// "Approve/Cancel", "iPhone/iPad" and "24/7" pass; "acme/web-app", "feature/login" and "octo/widgets" do not. So
+// do lowercase word pairs outside wordPairs, such as "client/server": the judge is told never to join words with a
+// slash, and a hit makes the whole public issue the minimal one, which fails closed.
 func repoName(s string) bool {
 	for _, m := range slashWords.FindAllString(s, -1) {
 		owner, name, _ := strings.Cut(m, "/")
-		if strings.Contains(name, "/") || !strings.ContainsFunc(owner, isLetter) || !strings.ContainsFunc(name, isLetter) {
+		if !strings.ContainsFunc(owner, isLetter) || !strings.ContainsFunc(name, isLetter) {
 			continue
 		}
 		if strings.ContainsAny(m, "0123456789-_.") || (m == strings.ToLower(m) && !wordPairs[m]) {

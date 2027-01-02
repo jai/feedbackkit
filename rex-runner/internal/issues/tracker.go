@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -130,6 +131,9 @@ func (tr Tracker) Triage(ctx context.Context, r Report, repo string, prev *Triag
 		return fail(err)
 	}
 	t.Kind, t.Confidence, t.Reason = c.Kind, c.Confidence, c.Reason
+	if c.ScreenshotsDropped {
+		t.Reason += " (screenshots dropped)"
+	}
 	if opt.ForceBug && t.Kind != KindBug {
 		t.Kind, t.Reason = KindBug, "marked a bug by hand ("+c.Reason+")"
 	}
@@ -251,6 +255,12 @@ func (tr Tracker) open(t *Triage, out *Outcome, r Report, repo string, f Fields,
 	rendered := Render(r, f, private, t.Related, tr.Gate)
 	out.Rendered = &rendered
 	t.Gated, t.Action = rendered.Gated, ActionOpened
+	t.GateFound = nil
+	for _, why := range rendered.Why {
+		if !slices.Contains(t.GateFound, why) {
+			t.GateFound = append(t.GateFound, why)
+		}
+	}
 	out.Plan = append(out.Plan, fmt.Sprintf("open an issue on %s (private=%v, gated=%v)", repo, private, rendered.Gated))
 	if opt.Closed {
 		out.Plan = append(out.Plan, "close it at once: the chat already finished")
@@ -307,7 +317,7 @@ func (tr Tracker) Unlink(ctx context.Context, r Report, t Triage, why string, op
 	// The new issue starts its own life: nothing of the old one's fix, release or audit carries over.
 	// A chat that had already finished stays finished: its new issue is opened closed, and it is not written to.
 	opt.Closed = opt.Closed || t.Finished
-	next.ClosedTag, next.FixCommits, next.NoFixReason, next.Gated, next.Finished = "", nil, "", false, t.Finished
+	next.ClosedTag, next.FixCommits, next.NoFixReason, next.Gated, next.GateFound, next.Finished = "", nil, "", false, nil, t.Finished
 	next.MatchConfidence, next.MatchReason, next.DecidedAt, next.CycleStart, next.Notified = 0, "", tr.now(), time.Time{}, false
 	next.Overrides = append(next.Overrides, Override{At: tr.now(), From: from, Why: why})
 	if err := tr.open(&next, &out, r, repo, *t.Fields, private, opt); err != nil {

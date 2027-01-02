@@ -43,7 +43,7 @@
       "kind": "bug",
       "title": "(?i)comment",
       "area": "(?i)diff|comment|code|review|file",
-      "never": "(?i)quillworks|ledger|avatar|thumb|maplefox|#48|feature/|cache\\.ts|evict|fetchThumb"
+      "never": "(?i)example-org|sample-app|avatar|thumb|sample-user|#48|feature/|cache\\.ts|evict|fetchThumb"
     }
   },
   {

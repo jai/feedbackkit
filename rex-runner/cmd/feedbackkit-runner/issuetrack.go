@@ -36,7 +36,8 @@ var (
 )
 
 const (
-	// triageTimeout bounds one triage: the judge twice and a few GitHub calls.
+	// triageTimeout bounds one triage: one repo read, the judge up to three times (with the screenshots, once more
+	// with the words alone when a judge refused them, and the match), and a few GitHub calls.
 	triageTimeout = 90 * time.Second
 	// maxTriageAttempts stops the serve loop retrying a chat; the audit lists it.
 	maxTriageAttempts = 12

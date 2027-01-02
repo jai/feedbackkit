@@ -84,10 +84,12 @@ type Triage struct {
 	// PriorState and PriorReason are the matched issue's state before triage reopened it, so an undo restores them.
 	PriorState  string `json:"prior_state,omitempty"`
 	PriorReason string `json:"prior_reason,omitempty"`
-	// Gated says the model's text failed the public-repo gate and the minimal body went out instead.
-	Gated       bool   `json:"gated,omitempty"`
-	SkipReason  string `json:"skip_reason,omitempty"`
-	NoFixReason string `json:"no_fix_reason,omitempty"`
+	// Gated says the model's text failed the public-repo gate and the minimal body went out instead; GateFound names
+	// what the gate found, by category only ("an owner/repo name"), never the text.
+	Gated       bool     `json:"gated,omitempty"`
+	GateFound   []string `json:"gate_found,omitempty"`
+	SkipReason  string   `json:"skip_reason,omitempty"`
+	NoFixReason string   `json:"no_fix_reason,omitempty"`
 	// FixCommits are owner/repo@sha commits that reference the issue and touch a test, as `report --status done` found them.
 	FixCommits []string `json:"fix_commits,omitempty"`
 	ClosedTag  string   `json:"closed_tag,omitempty"`
@@ -201,6 +203,8 @@ type Classification struct {
 	Confidence float64 `json:"confidence"`
 	Reason     string  `json:"reason"`
 	Fields     Fields  `json:"fields"`
+	// ScreenshotsDropped says the answer came from the words alone, after a judge refused the screenshots.
+	ScreenshotsDropped bool `json:"-"`
 }
 
 const classifyPrompt = `You sort in-app feedback that a person sent to the coding agent that builds the app.
@@ -217,7 +221,7 @@ Then write a GitHub issue for it, in plain neutral English, as fields:
 - expected: what should happen, at most 2 sentences.
 - area: the screen or feature, as the app and the screenshots show it, at most 4 words.
 - platform: iPhone, iPad, Mac, web or server, when the message says it; else empty.
-Never put in a field: a person's name, an email, a GitHub @name, a host or machine name, a URL, a file path, an amount of money, anything about health, words quoted from the message, or text shown in a screenshot.
+Never put in a field: a person's name, an email, a GitHub @name, a host or machine name, a URL, a file path, an amount of money, anything about health, words quoted from the message, or text shown in a screenshot. Never join two words with a slash: write "read or write", not "read/write".
 
 Answer ONLY one JSON object, no prose:
 {"kind":"bug|request","confidence":0.0-1.0,"reason":"one short sentence","fields":{"title":"","symptom":"","expected":"","area":"","platform":""}}
@@ -239,14 +243,21 @@ func Classify(ctx context.Context, j Judge, r Report) (Classification, error) {
 		return j.Ask(ctx, classifyPrompt+string(in), images...)
 	}
 	out, err := ask(images)
+	dropped := false
 	if err != nil && len(images) > 0 && RejectedByJudge(err) && ctx.Err() == nil {
 		// A judge that refused the screenshots (corrupt, mislabeled or too large for it) still gets the words.
+		first := err
 		out, err = ask(nil)
+		dropped = err == nil
+		if err != nil {
+			err = &FallbackError{Summary: first.Error() + "; words only: " + err.Error(), Errs: []error{first, err}}
+		}
 	}
 	if err != nil {
 		return Classification{}, err
 	}
 	var c Classification
+	c.ScreenshotsDropped = dropped
 	if err := decodeObject(out, &c); err != nil {
 		return Classification{}, fmt.Errorf("classify: %w", err)
 	}
